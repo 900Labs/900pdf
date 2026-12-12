@@ -1,0 +1,115 @@
+name: Installer checks
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/installer-checks.yml"
+      - ".github/workflows/release.yml"
+      - "scripts/release/**"
+      - "scripts/quality/check-release-workflow.mjs"
+      - "scripts/*pdfium*"
+      - "scripts/tauri-staged*.mjs"
+      - "package.json"
+      - "package-lock.json"
+      - "src-tauri/Cargo.lock"
+      - "src-tauri/tauri*.json"
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/linux/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the source version and select all four targets
+        id: plan
+        run: |
+          set -euo pipefail
+          tag="v$(jq -er .version package.json)"
+          python3 scripts/release/verify.py version "$tag"
+          matrix="$(python3 scripts/release/verify.py matrix all)"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  rehearse:
+    name: Installer (${{ matrix.label }})
+    needs: plan
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      TAURI_TARGET: ${{ matrix.target }}
+      PDFIUM_TARGET: ${{ matrix.pdfium_target }}
+      PDFIUM_STAGING_DIR: src-tauri/resources/pdfium-bundle
+      RELEASE_TARGET: ${{ matrix.label }}
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+      RELEASE_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Linux packaging and offline launch tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev libgtk-3-dev binutils gnupg squashfs-tools \
+            xvfb xauth xdotool imagemagick dbus-daemon iproute2 util-linux
+
+      - name: Build the release executable without publisher credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add "$TAURI_TARGET"
+          npm ci --include=optional --no-audit --no-fund
+          bash scripts/install-pdfium.sh
+          npm run tauri build -- --target "$TAURI_TARGET" --no-bundle -- --locked
+          npm run guardrails:bundle:ci
+
+      - name: Sign and test both Linux packages with a disposable key
+        if: runner.os == 'Linux'
+        run: |
+          npm run tauri bundle -- --target "$TAURI_TARGET" --bundles deb,appimage
+          python -B scripts/release/appimage.py
+          bash scripts/release/rehearse-linux.sh
+
+      - name: Test Windows signing and installation with an untrusted certificate
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/release/rehearse-windows.ps1
+
+      - name: Check the macOS disk image without Developer ID credentials
+        if: runner.os == 'macOS'
+        run: |
+          npm run tauri bundle -- --target "$TAURI_TARGET" --bundles dmg
+          python -B scripts/release/rehearse_macos.py

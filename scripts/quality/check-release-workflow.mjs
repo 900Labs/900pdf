@@ -23,20 +23,35 @@ check(
     preflight.includes('.conclusion == "success"')
 )
 check('Build waits for preflight', build.includes('needs: preflight'))
-for (const [label, target] of [
-  ['linux-x64', 'linux-x86_64'],
-  ['windows-x64', 'windows-x86_64'],
-  ['macos-x64', 'macos-x86_64'],
-  ['macos-arm64', 'macos-aarch64'],
-]) {
-  check(
-    `Matrix selects ${label} PDFium`,
-    build.includes(`label: ${label}\n            pdfium_target: ${target}`)
-  )
-}
+check(
+  'One validated platform selection controls the builds and the required downloads',
+  preflight.includes("vars.RELEASE_PROFILE || 'all'") &&
+    preflight.includes('verify.py matrix "$RELEASE_PROFILE"') &&
+    build.includes('matrix: ${{ fromJSON(needs.preflight.outputs.matrix) }}') &&
+    build.includes('PDFIUM_TARGET: ${{ matrix.pdfium_target }}') &&
+    draft.includes('RELEASE_PROFILE: ${{ needs.preflight.outputs.profile }}') &&
+    draft.includes(
+      'collect downloads draft-assets "$RELEASE_TAG" "$RELEASE_COMMIT" --profile "$RELEASE_PROFILE"'
+    )
+)
+const rehearsal = fs
+  .readFileSync('.github/workflows/installer-checks.yml', 'utf8')
+  .replace(/\r\n?/g, '\n')
+check(
+  'Installer checks build every target without release credentials or uploads',
+  rehearsal.includes('permissions:\n  contents: read') &&
+    rehearsal.includes('verify.py matrix all') &&
+    rehearsal.includes('matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}') &&
+    ['rehearse-linux.sh', 'rehearse-windows.ps1', 'rehearse_macos.py'].every(name =>
+      rehearsal.includes('scripts/release/' + name)
+    ) &&
+    !/secrets(?:\.|\[)|: write|upload-artifact|gh release|pull_request_target/i.test(rehearsal) &&
+    !workflow.includes('scripts/release/rehearse')
+)
 const ci = fs.readFileSync('.github/workflows/ci.yml', 'utf8')
 for (const [name, source] of [
   ['CI', ci],
+  ['Installer checks', rehearsal],
   ['Release', workflow],
 ]) {
   // The workflows use one block-style uses field per action step.
@@ -62,6 +77,19 @@ check(
   'Build packages locally with Tauri',
   build.includes('npm run tauri build') &&
     ['deb,appimage', 'dmg', 'msi'].every(format => build.includes('--bundles ' + format))
+)
+check(
+  'Linux release and rehearsal use the same AppImage packaging before signing',
+  [build, rehearsal].every(job => {
+    const bundle = job.indexOf('--bundles deb,appimage')
+    const packageStep = job.indexOf('python -B scripts/release/appimage.py')
+    const sign = job.indexOf(
+      job === build ? 'LINUX_GPG_PRIVATE_KEY:' : 'bash scripts/release/rehearse-linux.sh'
+    )
+    return (
+      bundle >= 0 && packageStep > bundle && sign > packageStep && job.includes('squashfs-tools')
+    )
+  })
 )
 const azureDownload = build.indexOf('Get-FileHash -LiteralPath $signer -Algorithm SHA256')
 const azureCredentials = build.indexOf('secrets.AZURE_CLIENT_SECRET')
@@ -94,7 +122,7 @@ check(
     [...workflow.matchAll(/gh release /g)].length === 1
 )
 check(
-  'Draft requires the full matrix and rechecks artifacts before attachment',
+  'Draft requires the selected matrix and rechecks artifacts before attachment',
   draft.includes('needs: [preflight, build]') &&
     draft.indexOf('verify.py collect') >= 0 &&
     draft.indexOf('verify.py collect') < draft.indexOf('gh release create')

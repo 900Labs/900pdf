@@ -8,7 +8,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Release operators can select Linux, Windows, both, or all platforms including
+  macOS. Every selected installer still requires its production signature.
+- Installer rehearsals exercise Linux and Windows signing and installation
+  with disposable keys and check both Mac disk images without publishing them.
+
 ### Fixed
+
+- Release AppImages use system GTK 3 and WebKitGTK 4.1 to stay within the
+  installer size limit. Install these dependencies before offline use.
 
 - The toolbar and keyboard now support annotation Undo and Redo in all six
   languages. When you switch tabs during Undo or Redo, the viewer waits for

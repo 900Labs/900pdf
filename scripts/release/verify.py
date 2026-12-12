@@ -22,11 +22,36 @@ TARGETS = {
     "macos-x64": ("macos-x86_64", "macos", "libpdfium.dylib", ("dmg",)),
     "macos-arm64": ("macos-aarch64", "macos", "libpdfium.dylib", ("dmg",)),
 }
+BUILD_TARGETS = {
+    "linux-x64": ("ubuntu-24.04", "x86_64-unknown-linux-gnu"),
+    "windows-x64": ("windows-latest", "x86_64-pc-windows-msvc"),
+    "macos-x64": ("macos-15-intel", "x86_64-apple-darwin"),
+    "macos-arm64": ("macos-latest", "aarch64-apple-darwin"),
+}
+PROFILES = {
+    "all": tuple(TARGETS),
+    "linux-windows": ("linux-x64", "windows-x64"),
+    "linux-only": ("linux-x64",),
+    "windows-only": ("windows-x64",),
+}
 
 
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def profile_labels(profile):
+    require(profile in PROFILES, f"Unknown release profile: {profile!r}")
+    return PROFILES[profile]
+
+
+def release_matrix(profile):
+    include = []
+    for label in profile_labels(profile):
+        runner, target = BUILD_TARGETS[label]
+        include.append({"platform": runner, "target": target, "label": label, "pdfium_target": TARGETS[label][0]})
+    return {"include": include}
 
 
 def run(*command, **kwargs):
@@ -327,15 +352,21 @@ def verify_packages(bundle, label, tag, destination, commit):
     (destination / "verified.json").write_text(json.dumps(manifest), encoding="utf-8")
 
 
-def collect_assets(downloads, destination, tag, commit):
+def collect_assets(downloads, destination, tag, commit, *, profile="all"):
+    labels = profile_labels(profile)
     version = release_version(tag)
-    require(
-        {entry.name for entry in downloads.iterdir()} == {f"verified-{label}" for label in TARGETS},
-        "Incomplete or unexpected platform set",
-    )
+    # download-artifact v8 flattens a single match, even with a pattern.
+    # Only a one-platform profile may put its manifest at the download root.
+    entries = {entry.name for entry in downloads.iterdir()}
+    flat = len(labels) == 1 and "verified.json" in entries
+    if flat:
+        expected_entries = set(asset_names(labels[0], version)) | {"verified.json"}
+    else:
+        expected_entries = {f"verified-{label}" for label in labels}
+    require(entries == expected_entries, "Incomplete or unexpected platform set")
     assets = {}
-    for label in TARGETS:
-        directory = downloads / f"verified-{label}"
+    for label in labels:
+        directory = downloads if flat else downloads / f"verified-{label}"
         names = asset_names(label, version)
         expected = set(names) | {"verified.json"}
         require(files_below(directory).keys() == expected, f"Wrong downloaded asset set for {label}")
@@ -362,6 +393,8 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     version = commands.add_parser("version")
     version.add_argument("tag")
+    matrix = commands.add_parser("matrix")
+    matrix.add_argument("profile", choices=PROFILES)
     staged = commands.add_parser("staged-pdfium")
     staged.add_argument("label", choices=TARGETS)
     install = commands.add_parser("verify")
@@ -375,16 +408,19 @@ def main():
     collect.add_argument("destination", type=Path)
     collect.add_argument("tag")
     collect.add_argument("commit")
+    collect.add_argument("--profile", choices=PROFILES, default="all")
     args = parser.parse_args()
     try:
         if args.command == "version":
             print(release_version(args.tag))
+        elif args.command == "matrix":
+            print(json.dumps(release_matrix(args.profile), separators=(",", ":")))
         elif args.command == "staged-pdfium":
             require_binary_arch(verify_pdfium(STAGED_PDFIUM, args.label), args.label)
         elif args.command == "verify":
             verify_packages(args.bundle, args.label, args.tag, args.destination, args.commit)
         else:
-            collect_assets(args.downloads, args.destination, args.tag, args.commit)
+            collect_assets(args.downloads, args.destination, args.tag, args.commit, profile=args.profile)
     except subprocess.CalledProcessError as error:
         # Commands such as notarytool may contain secrets in their arguments.
         parser.exit(1, f"Release check failed: {error.cmd[0]} exited with code {error.returncode}\n")

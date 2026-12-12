@@ -127,7 +127,7 @@ Before claiming a product supports a platform, verify:
 | --- | --- | --- | --- |
 | macOS | 12+ | x86_64, arm64 | Signed and notarized DMG builds, bundled PDFium, native PDF smoke test on macOS CI, SHA-256 release checksum. |
 | Windows | 10, 11 | x86_64 | Signed MSI build, bundled PDFium, Rust unit/bin checks, SHA-256 release checksum. |
-| Linux | Ubuntu 24.04/22.04 LTS | x86_64 | `.deb` and signed AppImage builds, bundled PDFium, native PDF smoke test, SHA-256 release checksum. |
+| Linux | Ubuntu 24.04/22.04 LTS | x86_64 | `.deb` and signed AppImage builds with system GTK 3 and WebKitGTK 4.1, bundled PDFium, native PDF smoke test, SHA-256 release checksum. |
 | Linux | Debian 12 | x86_64 | Manual or VM compatibility verification before advertising a release. |
 
 The pinned PDFium libraries for Intel and Apple Silicon both declare a macOS

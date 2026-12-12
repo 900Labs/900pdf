@@ -304,6 +304,8 @@ This will:
 | Windows | `src-tauri/target/release/bundle/msi/` | `.msi` installer |
 | macOS | `src-tauri/target/release/bundle/dmg/` | `.dmg` disk image |
 
+The release AppImage uses the system GTK 3 and WebKitGTK 4.1 runtime. Install these dependencies before offline use. The [Linux installer guide](./docs/RELEASE.md#installed-linux-compatibility) covers packaging and the launch option without FUSE.
+
 Bundle formats and locations depend on the target and installed tooling. A locally generated bundle is not evidence of signing, notarization, offline installation, or release readiness; verify those on each target before distribution.
 
 ---
@@ -433,7 +435,8 @@ Run `npm run test:e2e` and `npm run test:e2e:production` after installation. Bot
 ├── .github/
 │   ├── workflows/
 │   │   ├── ci.yml              # Continuous integration
-│   │   └── release.yml         # Automated release builds
+│   │   ├── installer-checks.yml # Optimized test packages with no uploads
+│   │   └── release.yml         # Verified installer drafts
 │   ├── CODEOWNERS              # Contract and source-area ownership map
 │   ├── ISSUE_TEMPLATE/
 │   │   ├── bug_report.md
@@ -580,7 +583,7 @@ Shared TypeScript contracts and wrappers with high fan-in (for example `src/lib/
 
 The Rust runtime dependency budget is capped at 15 direct crates. File writers use the previously locked `same-file` crate to recognize when two paths point to the same file. The PDF structure editor uses `lopdf` with default features disabled to edit pages without rasterizing documents. Redaction searches use bounded Rust regular expressions and run locally.
 
-The release workflow checks Linux x64, Windows x64, macOS Intel and macOS Apple Silicon installers before attaching them to a draft. Each build stages its target’s PDFium library and notices. Release operators can find the required signing credentials, signer fingerprints and platform checks in the [installer guide](./docs/RELEASE.md).
+The installer checks build test packages for Linux x64, Windows x64, Intel Macs and Apple Silicon Macs. These builds stay on the test runners. A release draft can include Linux, Windows, both, or all platforms including macOS. Each selected installer must pass signature and package verification. See the [installer guide](./docs/RELEASE.md) for signing and installed tests.
 
 The baseline compatibility policy is documented in [COMPATIBILITY_MATRIX.md](./COMPATIBILITY_MATRIX.md). Current release verification should target macOS 12+ (Intel and Apple Silicon), Windows 10/11 x86_64, Ubuntu 24.04/22.04 LTS, and Debian 12 before those platforms are advertised on a release.
 
