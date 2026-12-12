@@ -229,6 +229,46 @@ describe('annotationStore', () => {
     expect(store.canRedo).toBe(false)
   })
 
+  it.each([true, false])(
+    'reads shared annotations after Undo settles on another tab (success %s)',
+    async success => {
+      const row = buildAnnotation('shared')
+      let rows: Annotation[] = []
+      const deletion = createDeferred()
+      mockedGetAnnotations.mockImplementation(async docId => rows.map(item => ({ ...item, docId })))
+      mockedCreateAnnotation.mockImplementationOnce(async () => {
+        rows = [row]
+        return row
+      })
+      mockedDeleteAnnotation.mockImplementationOnce(async () => {
+        await deletion.promise
+        if (!success) throw new Error('Busy')
+        rows = []
+      })
+      const store = createAnnotationStore()
+      await store.loadAnnotations(row.docId)
+      await store.createAnnotation({
+        pageIndex: row.pageIndex,
+        annotationType: row.annotationType,
+        bounds: row.bounds,
+      })
+
+      const undoing = store.undo()
+      const loading = store.loadAnnotations('identical-copy')
+      deletion.resolve()
+      if (success) await undoing
+      else await expect(undoing).rejects.toThrow('Busy')
+      await loading
+
+      expect(store.currentDocId).toBe('identical-copy')
+      expect(store.items).toEqual(success ? [] : [{ ...row, docId: 'identical-copy' }])
+      expect(store.isLoading).toBe(false)
+      expect(store.isHistoryBusy).toBe(false)
+      expect(store.canUndo).toBe(false)
+      expect(store.canRedo).toBe(false)
+    }
+  )
+
   it('ignores a late undo response after the tab is rekeyed', async () => {
     const original = buildAnnotation('original')
     const other = { ...buildAnnotation('other', 1), docId: 'rekeyed' }
@@ -638,10 +678,11 @@ describe('annotationStore', () => {
     await store.undo()
     const redoing = store.redo()
 
-    await store.loadAnnotations('other-tab')
-    expect(store.items).toEqual([other])
+    const loading = store.loadAnnotations('other-tab')
+    expect(store.isLoading).toBe(true)
+    expect(mockedGetAnnotations).toHaveBeenCalledTimes(1)
     pending.resolve({ ...original, id: 'recreated' })
-    await redoing
+    await Promise.all([redoing, loading])
 
     expect(store.items).toEqual([other])
     expect(store.canUndo).toBe(false)
@@ -775,9 +816,10 @@ describe('annotationStore', () => {
     await store.createAnnotations([input, input])
     const undoing = store.undo()
 
-    await store.loadAnnotations('other-tab')
+    const loading = store.loadAnnotations('other-tab')
+    expect(mockedGetAnnotations).toHaveBeenCalledTimes(1)
     pending.resolve()
-    await undoing
+    await Promise.all([undoing, loading])
 
     expect(mockedDeleteAnnotations).toHaveBeenCalledExactlyOnceWith('doc-1', [first.id, second.id])
     expect(mockedDeleteAnnotation).not.toHaveBeenCalled()

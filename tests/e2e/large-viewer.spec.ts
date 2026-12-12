@@ -27,6 +27,7 @@ type FixtureWindow = Window & {
   fixturePrints: PrintCapture[]
   fixtureAnnotationDeletes: Array<{ docId: string; annotationId: string }>
   fixtureAnnotationReads: string[]
+  fixtureSharedCopy?: boolean
   fixtureHoldDelete: boolean
   fixtureFailDelete: boolean
   fixtureReleaseDelete?: () => void
@@ -262,6 +263,10 @@ async function installPdfFixture(
                 return null
               case 'get_annotations':
                 fixture.fixtureAnnotationReads.push(args.docId!)
+                // A byte-identical copy has its own tab ID but shares the same SQLite rows.
+                if (fixture.fixtureSharedCopy) {
+                  return [...annotations.values()].map(item => ({ ...item, docId: args.docId! }))
+                }
                 return withOverlays
                   ? [
                       {
@@ -649,6 +654,56 @@ test('undoes and redoes freehand annotations using the toolbar and keyboard', as
   await expect(savedStroke).toHaveAttribute('points', points!)
 })
 
+test('uses the typed shortcut letter on AZERTY and QWERTZ layouts', async ({ page }) => {
+  await installPdfFixture(page, 1)
+  await page.goto('/')
+  await page.locator('.welcome-screen .welcome-open-btn').click()
+  const { savedStroke } = await drawFreehandStroke(page)
+  const pageImage = page.locator('.screen-page-frame .page-image')
+
+  // AZERTY Z occupies the physical W position. The capture listener for Close Tab runs first.
+  await page.locator('body').dispatchEvent('keydown', { key: 'z', code: 'KeyW', ctrlKey: true })
+  await expect(page.getByRole('button', { name: 'Redo annotation' })).toBeEnabled()
+  await expect(pageImage).toBeVisible()
+  await expect(savedStroke).toHaveCount(0)
+
+  // QWERTZ Y occupies the physical Z position.
+  await page.locator('body').dispatchEvent('keydown', { key: 'y', code: 'KeyZ', ctrlKey: true })
+  await expect(savedStroke).toBeVisible()
+  await expect(pageImage).toBeVisible()
+})
+
+test('loads the latest annotations when switching to an identical copy during Undo', async ({
+  page,
+}) => {
+  await installPdfFixture(page, 1)
+  await page.goto('/')
+  await page.locator('.welcome-screen .welcome-open-btn').click()
+  const { savedStroke } = await drawFreehandStroke(page)
+  const undo = page.getByRole('button', { name: 'Undo annotation' })
+  await page.evaluate(() => {
+    const fixture = window as FixtureWindow
+    fixture.fixtureSharedCopy = true
+    fixture.fixtureHoldDelete = true
+  })
+  await undo.click()
+  await expect(undo).toHaveAttribute('aria-busy', 'true')
+  await page.getByRole('button', { name: 'File', exact: true }).hover()
+  await page.getByRole('button', { name: 'Open PDF', exact: true }).click()
+  await expect(page.getByRole('tab', { name: 'Second.pdf' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  await expect(page.locator('.screen-page-frame .page-image')).toBeVisible()
+  await page.evaluate(() => (window as FixtureWindow).fixtureReleaseDelete!())
+  await expect(undo).toHaveAttribute('aria-busy', 'false')
+  await expect
+    .poll(() => page.evaluate(() => (window as FixtureWindow).fixtureAnnotationReads))
+    .toEqual(['cb95dea2-1997-4250-b8ac-5e842d490969', '13be6144-4cfa-49e1-93f5-cc9983fba606'])
+  await expect(savedStroke).toHaveCount(0)
+  await expect(undo).toBeDisabled()
+})
+
 test('keeps history shortcuts out of text fields and modal dialogs', async ({ page }) => {
   await installPdfFixture(page, 1)
   await page.goto('/')
@@ -724,8 +779,8 @@ test('handles a failed undo, then keeps its retry bound to the original tab', as
   const annotationReads = () =>
     page.evaluate(() => (window as FixtureWindow).fixtureAnnotationReads)
   const originalDocId = 'cb95dea2-1997-4250-b8ac-5e842d490969'
-  const secondDocId = '13be6144-4cfa-49e1-93f5-cc9983fba606'
-  await expect.poll(annotationReads).toEqual([originalDocId, secondDocId])
+  // The unselected tab must cancel its pending annotation read.
+  await expect.poll(annotationReads).toEqual([originalDocId])
 
   const deletes = await page.evaluate(() => {
     const fixture = window as FixtureWindow
@@ -735,7 +790,7 @@ test('handles a failed undo, then keeps its retry bound to the original tab', as
   expect(deletes).toHaveLength(2)
   expect(deletes[1]).toEqual(deletes[0])
   expect(deletes[0].docId).toBe(originalDocId)
-  await expect.poll(annotationReads).toEqual([originalDocId, secondDocId, originalDocId])
+  await expect.poll(annotationReads).toEqual([originalDocId, originalDocId])
   await expect(undo).toHaveAttribute('aria-busy', 'false')
   await expect(savedStroke).toHaveCount(0)
   await expect(undo).toBeDisabled()

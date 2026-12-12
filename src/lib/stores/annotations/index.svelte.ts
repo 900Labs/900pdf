@@ -127,7 +127,7 @@ class AnnotationStore {
 
   private pendingDeleteIds = new Set<string>()
   private inFlightMutations = $state(0)
-  private historyReplay = $state<{ docId: string; completion: Promise<void> } | null>(null)
+  private historyReplay = $state<Promise<void> | null>(null)
 
   // ── State ──────────────────────────────────────────────────────────────────
 
@@ -201,10 +201,11 @@ class AnnotationStore {
     this.loadTargetDocId = docId
     const requestId = this.loadRequestId
     const replay = this.historyReplay
-    if (replay && (replay.docId === docId || rekey)) {
-      // A reopened tab or rekey may read rows that the pending replay is changing.
+    if (replay) {
+      // Different tab IDs can share annotation rows when the PDFs are byte-identical.
+      // Let the page render, but read annotations only after the pending write settles.
       this.isLoading = true
-      await replay.completion
+      await replay
       if (requestId !== this.loadRequestId) return
     }
 
@@ -411,14 +412,12 @@ class AnnotationStore {
   private async runHistoryAction(
     apply: (isCurrent: () => boolean) => Promise<void>
   ): Promise<void> {
-    const docId = this.currentDocId
-    if (!docId || this.isHistoryBusy) return
+    if (!this.currentDocId || this.isHistoryBusy) return
 
     let settle!: () => void
-    const completion = new Promise<void>(resolve => {
+    this.historyReplay = new Promise<void>(resolve => {
       settle = resolve
     })
-    this.historyReplay = { docId, completion }
     const requestId = this.loadRequestId
     try {
       await apply(() => requestId === this.loadRequestId)

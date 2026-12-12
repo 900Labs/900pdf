@@ -499,7 +499,7 @@ The database stores:
 - User preferences (theme, language, recent files)
 - Bookmarks added by the user
 
-The content hash lets local annotations follow a PDF when you move it. Opening identical copies from different paths creates separate tabs. The copies initially share local notes and bookmarks. If Save or Reorder changes one file while both are open, each keeps its own notes, replies and bookmarks.
+The content hash lets local annotations follow a PDF when you move it. Opening identical copies from different paths creates separate tabs. The copies initially share local notes and bookmarks. If you switch tabs during Undo or Redo, the new tab loads its annotations after the edit finishes. If Save or Reorder changes one file while both are open, each keeps its own notes, replies and bookmarks.
 Use **Save As** to embed supported annotations in the PDF for other readers. Choosing the open file updates its working annotations and bookmarks to the new content hash. If another application has changed the file, choose a separate destination or reopen the newer version.
 
 Typed signatures, initials, stamps and watermarks use the PDF WinAnsi character set. If Save As reports an unsupported character, it identifies the page and annotation. To preserve the lettering, replace that annotation with a PNG or JPEG using **Signatures → Source → Image**.

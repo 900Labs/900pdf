@@ -10,9 +10,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
-- Annotation Undo and Redo are available from the toolbar and keyboard in
-  all six languages. Concurrent edits and tab changes during a history
-  operation can no longer leave the viewer showing an outdated stroke.
+- The toolbar and keyboard now support annotation Undo and Redo in all six
+  languages. When you switch tabs during Undo or Redo, the viewer waits for
+  the change before loading annotations, including on an identical copy.
+- Ctrl+Z on AZERTY now undoes an annotation without closing the tab.
+  Ctrl+Y on QWERTZ correctly selects Redo.
 - Language changes and annotation history work on WebViews without
   `Array.prototype.at`. Missing startup assets show an error message
   in production builds without exposing a file path.

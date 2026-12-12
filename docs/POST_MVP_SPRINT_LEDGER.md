@@ -1121,8 +1121,9 @@ test command with `TMPDIR="$PWD/.tmp"`.
 ### Desktop release preparation
 
 - The toolbar and keyboard exercise annotation history across six locales.
-  Browser regressions cover concurrent edits, switching tabs during Undo,
-  text fields, failed operations and older WebViews without `Array.prototype.at`.
+  Browser regressions cover concurrent edits, switching between identical
+  copies during Undo, AZERTY and QWERTZ shortcuts, text fields, failed
+  operations and older WebViews without `Array.prototype.at`.
 - Chromium checks the development server and the built frontend. The production
   tests also block generated JavaScript and CSS separately during startup.
 - Staging checks the pinned Intel and Apple Silicon libraries against macOS

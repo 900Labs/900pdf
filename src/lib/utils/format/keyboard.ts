@@ -19,8 +19,11 @@ export function matchesShortcut(
   key: string,
   modifiers: { ctrl?: boolean; shift?: boolean; alt?: boolean } = {}
 ): boolean {
+  // A printed Latin letter takes priority over its physical US keyboard position.
+  // On AZERTY, for example, Ctrl+Z reports KeyW and must never close the tab.
   const keyMatch =
-    event.key.toLowerCase() === key.toLowerCase() || event.code === `Key${key.toUpperCase()}`
+    event.key.toLowerCase() === key.toLowerCase() ||
+    (!/^[a-z]$/i.test(event.key) && event.code === `Key${key.toUpperCase()}`)
   if (!keyMatch) {
     return false
   }
