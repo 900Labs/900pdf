@@ -6,6 +6,7 @@ from pathlib import Path
 import plistlib
 import tempfile
 
+from smoke_packaged_export import smoke_export
 from verify import (
     check_size,
     release_version,
@@ -37,6 +38,7 @@ def inspect_image(installer, label, version, mount):
         library = verify_pdfium(contents / "Resources" / "pdfium", label)
         require_binary_arch(library, label)
         verify_macos_minimum(info, executable, library)
+        smoke_export(executable, label)
     finally:
         run("hdiutil", "detach", mount)
 

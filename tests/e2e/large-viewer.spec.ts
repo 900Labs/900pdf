@@ -1,9 +1,15 @@
 import { expect, test, type Page } from '@playwright/test'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type {
   Annotation,
   AnnotationInput,
 } from '../../src/lib/api/contracts/commands/annotations.js'
 import type { PdfFormField } from '../../src/lib/api/pdf/index.js'
+
+const popplerOptions = { env: { ...process.env, LC_ALL: 'C' }, timeout: 60_000 }
 
 const LAST_PAGE = 1000
 const PAGE_PREVIEW =
@@ -39,10 +45,11 @@ async function installPdfFixture(
   page: Page,
   pageCount: number,
   withOverlays = false,
-  rotation = 0
+  rotation = 0,
+  numberedPages = false
 ) {
   await page.addInitScript(
-    ({ pageCount, preview, withOverlays, rotation }) => {
+    ({ pageCount, preview, withOverlays, rotation, numberedPages }) => {
       const dimensionRequests: number[] = []
       const fixturePrints: PrintCapture[] = []
       const docId = 'cb95dea2-1997-4250-b8ac-5e842d490969'
@@ -126,6 +133,19 @@ async function installPdfFixture(
                   ? { width: 792, height: 612 }
                   : { width: 612, height: 792 }
               case 'render_thumbnail': {
+                if (numberedPages) {
+                  const canvas = document.createElement('canvas')
+                  canvas.width = 120
+                  canvas.height = 160
+                  const ctx = canvas.getContext('2d', { alpha: false })!
+                  const number = (args.pageIndex ?? 0) + 1
+                  ctx.fillStyle = `rgb(${number}, 100, 200)`
+                  ctx.fillRect(0, 0, 120, 160)
+                  ctx.fillStyle = 'black'
+                  ctx.font = 'bold 22px sans-serif'
+                  ctx.fillText(`Page ${number}`, 10, 80)
+                  return canvas.toDataURL('image/png').split(',')[1]
+                }
                 if (rotation !== 0) {
                   // A dark saved appearance must be removed from the image itself.
                   const canvas = document.createElement('canvas')
@@ -295,7 +315,7 @@ async function installPdfFixture(
         },
       })
     },
-    { pageCount, preview: PAGE_PREVIEW, withOverlays, rotation }
+    { pageCount, preview: PAGE_PREVIEW, withOverlays, rotation, numberedPages }
   )
 }
 
@@ -491,6 +511,21 @@ for (const rotation of [90, 180, 270]) {
     await expect(printLayer.locator('input, select, textarea')).toHaveCount(0)
     const pdf = await page.pdf({ printBackground: rotation !== 180 })
     expect(pdf.toString('latin1').match(/\/Type\s*\/Page\b/g)).toHaveLength(1)
+    if (!spawnSync('pdftotext', ['-v'], popplerOptions).error) {
+      const directory = mkdtempSync(join(tmpdir(), '900pdf-rotated-form-'))
+      try {
+        const file = join(directory, 'output.pdf')
+        writeFileSync(file, pdf)
+        const text = execFileSync('pdftotext', ['-layout', file, '-'], {
+          ...popplerOptions,
+          encoding: 'utf8',
+        })
+        // Poppler may report glyphs in visual order for rotated text.
+        expect(text.includes('Åsa') || text.includes('asÅ')).toBe(true)
+      } finally {
+        rmSync(directory, { recursive: true, force: true })
+      }
+    }
     await page.evaluate(() => window.dispatchEvent(new Event('afterprint')))
   })
 }
@@ -522,6 +557,89 @@ test('paginates selected offscreen pages in the printed PDF', async ({ page }) =
   const pdf = await page.pdf({ format: 'Letter', printBackground: true })
   expect(pdf.toString('latin1').match(/\/Type\s*\/Page\b/g)).toHaveLength(3)
 })
+
+// Inspect Chromium's actual PDF with Poppler, including each synthetic page's
+// independently rasterized colour marker. This exercises page visibility and order,
+// rather than relying on the DOM or PDF page-object count alone.
+for (const selection of ['all', 'selected'] as const) {
+  test(`prints 112 numbered pages to PDF (${selection})`, async ({ page }) => {
+    test.setTimeout(120_000)
+    test.skip(
+      spawnSync('pdfinfo', ['-v'], popplerOptions).error !== undefined ||
+        spawnSync('pdftoppm', ['-v'], popplerOptions).error !== undefined,
+      'Poppler pdfinfo and pdftoppm are required for independent PDF inspection'
+    )
+    const start = new Date('2026-01-01T12:00:00Z')
+    await page.clock.install({ time: start })
+    await installPdfFixture(page, 112, false, 0, true)
+    await page.goto('/')
+    await page.locator('.welcome-screen .welcome-open-btn').click()
+    await expect(page.locator('.screen-page-frame .page-image').first()).toBeVisible()
+    await page.getByRole('button', { name: 'File', exact: true }).hover()
+    await page.getByRole('button', { name: 'Print', exact: true }).click()
+    if (selection === 'selected') await page.locator('#print-range').fill('1-2, 6, 100, 112')
+    await page.clock.pauseAt(new Date(start.getTime() + 60_000))
+    await page
+      .locator('.print-options-modal .modal-footer .primary')
+      .evaluate(button => (button as HTMLButtonElement).click())
+    await page.clock.runFor(250)
+    await expect(page.locator('html')).toHaveAttribute('data-print-requested', 'true', {
+      timeout: 60_000,
+    })
+    const pdf = await page.pdf({ format: 'Letter', printBackground: true })
+    const directory = mkdtempSync(join(tmpdir(), '900pdf-print-test-'))
+    try {
+      const file = join(directory, 'output.pdf')
+      writeFileSync(file, pdf)
+      const info = execFileSync('pdfinfo', [file], { ...popplerOptions, encoding: 'utf8' })
+      const expected =
+        selection === 'all' ? Array.from({ length: 112 }, (_, i) => i + 1) : [1, 2, 6, 100, 112]
+      expect(info).toMatch(new RegExp(`^Pages:\\s+${expected.length}$`, 'm'))
+      execFileSync('pdftoppm', ['-r', '36', '-png', file, join(directory, 'image')], popplerOptions)
+      const images = readdirSync(directory)
+        .filter(name => /^image-\d+\.png$/.test(name))
+        .sort()
+      expect(images).toHaveLength(expected.length)
+      for (const [index, image] of images.entries()) {
+        const data = readFileSync(join(directory, image)).toString('base64')
+        const fraction = await page.evaluate(
+          async ({ base64, number }) => {
+            const image = new Image()
+            image.src = `data:image/png;base64,${base64}`
+            await image.decode()
+            const canvas = document.createElement('canvas')
+            canvas.width = image.naturalWidth
+            canvas.height = image.naturalHeight
+            const ctx = canvas.getContext('2d')!
+            ctx.drawImage(image, 0, 0)
+            const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data
+            let matches = 0
+            let samples = 0
+            for (let y = 0; y < canvas.height; y += 4) {
+              for (let x = 0; x < canvas.width; x += 4) {
+                const offset = (y * canvas.width + x) * 4
+                if (
+                  pixels[offset] === number &&
+                  pixels[offset + 1] === 100 &&
+                  pixels[offset + 2] === 200
+                )
+                  matches++
+                samples++
+              }
+            }
+            return matches / samples
+          },
+          { base64: data, number: expected[index] }
+        )
+        // A tiny, hidden, or severely clipped marker cannot pass.
+        expect(fraction, `page ${index + 1} marker coverage`).toBeGreaterThan(0.5)
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+      await page.evaluate(() => window.dispatchEvent(new Event('afterprint')))
+    }
+  })
+}
 
 test('prints intrinsic page and overlay sizes independently of screen zoom', async ({ page }) => {
   await installPdfFixture(page, 1, true)

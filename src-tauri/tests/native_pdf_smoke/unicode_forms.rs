@@ -130,6 +130,8 @@ fn write_unicode_form(path: &Path) {
     write_form_pdf(path);
     let mut document = Document::load(path).unwrap();
     document.version = "2.0".to_string();
+    let page = document.get_pages()[&1];
+    document.get_dictionary_mut(page).unwrap().set("Rotate", 90);
     let ids = field_ids(&document);
 
     let swedish = document.get_dictionary_mut(ids[0]).unwrap();

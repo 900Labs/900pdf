@@ -225,6 +225,8 @@ print(f'Checked {msi.name} ({msi.stat().st_size:,} bytes), x64 executable and PD
 print(f'MSI SHA-256: {sha256(msi)}')
 '@ | & python -B - $msi $app.FullName $install $version
         if ($LASTEXITCODE -ne 0) { throw 'MSI package or installed-file verification failed' }
+        & python -B "$PSScriptRoot/smoke_packaged_export.py" (Join-Path $install $app.Name) windows-x64
+        if ($LASTEXITCODE -ne 0) { throw 'Installed 900PDF text export failed' }
     } finally {
         if ([RehearsalWinTrust]::MsiQueryProductStateW($product) -ne -1) {
             Invoke-Msi '/x' $msi (Join-Path $scratch 'uninstall.log')
