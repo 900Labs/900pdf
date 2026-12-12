@@ -8,6 +8,8 @@ on:
       - ".github/workflows/installer-checks.yml"
       - ".github/workflows/release.yml"
       - "scripts/release/**"
+      - "scripts/qa/lowram*"
+      - "scripts/qa/rehearse-lowram.sh"
       - "scripts/quality/check-release-workflow.mjs"
       - "scripts/*pdfium*"
       - "scripts/tauri-staged*.mjs"
@@ -105,6 +107,20 @@ jobs:
           npm run tauri bundle -- --target "$TAURI_TARGET" --bundles deb,appimage
           python -B scripts/release/appimage.py
           bash scripts/release/rehearse-linux.sh
+
+      - name: Exercise large documents with two virtual CPUs and 4 GiB
+        if: runner.os == 'Linux'
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          docker build -t 900pdf-lowram - < scripts/qa/lowram.Dockerfile
+          results="$RUNNER_TEMP/900pdf-lowram"
+          bash scripts/qa/rehearse-lowram.sh \
+            "src-tauri/target/$TAURI_TARGET/release/ninehundredpdf" \
+            "src-tauri/resources/pdfium/$PDFIUM_TARGET/libpdfium.so" "$results" 900pdf-lowram
+          for kind in text scan; do
+            jq '{case, pages, limits, memory_peak_bytes, total_ms, passed}' "$results/$kind/report.json"
+          done
 
       - name: Test Windows signing and installation with an untrusted certificate
         if: runner.os == 'Windows'

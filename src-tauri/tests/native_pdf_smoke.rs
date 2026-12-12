@@ -870,6 +870,7 @@ fn native_pdf_command_smoke_opens_renders_searches_and_exports_real_pdf() {
             .arg("-B")
             .arg(checker)
             .arg(&temp_dir)
+            .arg(env!("CARGO_BIN_EXE_ninehundredpdf"))
             .output()
             .expect("start the independent PDF output checker with Python 3 and Poppler on PATH");
         assert!(

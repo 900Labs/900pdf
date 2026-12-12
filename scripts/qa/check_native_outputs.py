@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read the native suite's synthetic PDFs independently with Poppler."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -186,10 +187,101 @@ def check_redaction(directory):
     print("Poppler confirmed redacted text and ink are gone at four rotations and unmarked content remains")
 
 
+def check_batch(directory, executable):
+    """Run a real CLI queue on native fixtures and independently reopen its outputs."""
+    root = directory / "Åsa batch"
+    root.mkdir()
+    plan = root / "plan.json"
+    source = directory / "conversion-source.pdf"
+    attachment = directory / "ocr-image-only.pdf"
+    use_ocr = attachment.exists()
+    if not use_ocr:
+        require("NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR" not in os.environ, "Missing OCR fixture")
+        attachment = directory / "office-source.pdf"
+    inputs = {path: path.read_bytes() for path in (source, attachment)}
+
+    def execute(operations, expected, *flags):
+        jobs = [{"id": str(i), "operation": op} for i, op in enumerate(operations)]
+        original_plan = json.dumps({"jobs": jobs}, default=str).encode()
+        plan.write_bytes(original_plan)
+        result = subprocess.run(
+            [executable, "batch", "--plan", plan, "--json", *flags],
+            capture_output=True, timeout=90, cwd=root,
+        )
+        require(plan.read_bytes() == original_plan, "CLI changed its input plan")
+        require(all(p.read_bytes() == data for p, data in inputs.items()), "CLI changed a source")
+        require(result.returncode == int("failed" in expected), f"Unexpected CLI result: {result!r}")
+        report = json.loads(result.stdout)
+        actual = [job["status"] for job in report["jobs"]]
+        require(actual == expected, f"Unexpected CLI job results: {report}")
+        return report["jobs"]
+
+    combined = root / "combined.pdf"
+    optimized = root / "optimized.pdf"
+    redacted = root / "redacted.pdf"
+    text = root / "text.txt"
+    table = root / "table.csv"
+    ocr = root / "scan.txt"
+    operations = [
+        dict(kind="merge", paths=[source, attachment], outputPath=combined),
+        dict(kind="optimize", inputPath=combined, outputPath=optimized),
+        dict(kind="split", path=optimized, ranges=[dict(start=0, end=1), dict(start=2, end=2)], outputDir=root),
+        dict(kind="exportText", inputPath=optimized, outputPath=text),
+        dict(kind="exportTables", inputPath=source, outputPath=table, pageIndices=[0]),
+        dict(kind="exportImages", inputPath=optimized, pageIndices=[0, 2], dpi=144, format="png", outputDir=root),
+        dict(kind="redact", inputPath=optimized, outputPath=redacted,
+             marks=[dict(pageIndex=0, bounds=dict(x=68, y=664, width=220, height=28))]),
+    ]
+    if use_ocr:
+        operations.append(dict(kind="ocrText", inputPath=attachment, language="eng", dpi=150, outputPath=ocr))
+    jobs = execute(operations, ["succeeded"] * len(operations))
+    pages = page_text(source) + page_text(attachment)
+    for path in (combined, optimized):
+        require(page_text(path) == pages, f"{path.name}: merge or optimization changed page text")
+    for idx, part in enumerate([pages[:2], pages[2:3]], start=1):
+        require(page_text(root / f"optimized_part_{idx}.pdf") == part, f"Split part {idx} changed")
+    require("Rice" in text.read_text(encoding="utf-8"), "Missing selectable text")
+    require("1,1,2,Rice,2,10" in table.read_text(encoding="utf-8"), "Missing table row")
+    images = jobs[5]["outputPaths"]
+    require(len(images) == 2, "Expected two exported images")
+    for image, phrase in zip(images, ("Rice", "OFFLINE READING TEST")):
+        require(Path(image).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), "Expected PNG output")
+        if use_ocr:
+            # Decode each PNG independently and check the requested pages, in order.
+            recognized = subprocess.check_output(
+                ["tesseract", image, "stdout", "-l", "eng", "--psm", "6"], timeout=30
+            ).decode("utf-8")
+            require(phrase in " ".join(recognized.split()), f"Expected {phrase!r} in {Path(image).name}")
+    require(page_text(redacted) == ["", *pages[1:]], "Unexpected text in redacted file")
+    width, _, pixels = raster(redacted, 1)
+    center = (width * (792 - 678) + 145) * 3
+    require(pixels[center:center + 3] == bytes(3), "Expected redaction on the selected row")
+    if use_ocr:
+        require("OFFLINE READING TEST" in " ".join(ocr.read_text(encoding="utf-8").split()), "Missing OCR output")
+
+    # The next job needs the source. Stop or continue as requested, but never overwrite it.
+    alias = root / "existing.txt"
+    os.link(source, alias)
+    later = root / "later.txt"
+    conflict = [
+        dict(kind="exportText", inputPath=attachment, outputPath=alias),
+        dict(kind="exportText", inputPath=source, outputPath=later),
+    ]
+    stopped = execute(conflict, ["failed", "skipped"])
+    require("conflicts with an input" in stopped[0]["message"], "First job failed for an unrelated reason")
+    require(not later.exists() and os.path.samefile(alias, source), "Stop-on-error changed files")
+    resumed = execute(conflict, ["failed", "succeeded"], "--continue-on-error")
+    require("conflicts with an input" in resumed[0]["message"], "Retry missed the input conflict")
+    require("Rice" in later.read_text(encoding="utf-8") and os.path.samefile(alias, source),
+            "Continue-on-error changed the wrong file")
+    print(f"Checked {len(operations)} CLI operations, protected inputs and both queue error modes")
+
+
 if __name__ == "__main__":
     try:
         directory = Path(sys.argv[1])
         for check in (check_office_workflow, check_annotation, check_form, check_redaction):
             check(directory)
+        check_batch(directory, Path(sys.argv[2]).resolve(strict=True))
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         sys.exit(f"Native PDF outputs: {error}")

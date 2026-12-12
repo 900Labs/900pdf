@@ -10,6 +10,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Poppler checks saved documents and printed pages independently, including page
+  order, crops, annotations, rotated form text and redaction. Batch tests check
+  output files and input preservation on both error paths.
+- Installer rehearsals exercise the packaged Windows and Mac executables,
+  Linux compatibility, direct AppImage startup where FUSE is available and
+  large documents in a constrained offline viewer.
+
 - Release operators can select Linux, Windows, both, or all platforms including
   macOS. Every selected installer still requires its production signature.
 - Installer rehearsals exercise Linux and Windows signing and installation

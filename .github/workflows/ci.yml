@@ -130,6 +130,10 @@ jobs:
         if: runner.os == 'Linux'
         run: python -B -m unittest discover -s scripts/release
 
+      - name: Test large document viewport detection
+        if: runner.os == 'Linux'
+        run: python -B -m unittest discover -s scripts/qa
+
       # ── Frontend checks ──────────────────────────────────────────────────────
       - name: TypeScript type check
         run: npm run check

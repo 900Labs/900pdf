@@ -30,11 +30,15 @@ For each installer, use a synthetic PDF with over 100 numbered pages. Reorder, e
 
 ## Installer rehearsals
 
-The [Installer checks workflow](../.github/workflows/installer-checks.yml) runs on pull requests that touch packaging and can be started manually in Actions. It builds optimized installers for all four targets independently of `RELEASE_PROFILE`. It has read-only repository access, receives no publisher credentials and uploads no packages. The version comes from the source checkout. No tag is needed.
+The [Installer checks workflow](../.github/workflows/installer-checks.yml) runs on pull requests that touch application code, packaging or the installer tests and can be started manually in Actions. It builds optimized installers for all four targets independently of `RELEASE_PROFILE`. It has read-only repository access, receives no publisher credentials and uploads no packages. The version comes from the source checkout. No tag is needed.
 
 - On Ubuntu 24.04 x64, a disposable GPG key signs the Debian package and AppImage. A separate public keyring verifies both downloads and the embedded signature, then checks that changed files fail. The runner installs and removes the Debian package and exercises the extracted AppImage without FUSE. For each format the runner opens a synthetic PDF offline. It checks for a two-color marker at document scale on the virtual display and verifies the words in the command-line text export. A sidebar thumbnail alone cannot pass the display check.
-- On Windows x64, the runner imports a temporary PFX and signs the MSI, executable and PDFium. It checks the untrusted signer, requires the production verifier to reject the MSI, installs it quietly, compares the installed files and uninstalls it. The rehearsal skips the timestamp service and leaves the trusted roots unchanged.
-- Both Mac runners verify and mount their DMGs read-only, check the app identity and PDF association, validate the executable and renderer and detach the image. Developer ID signing, notarization and Gatekeeper acceptance remain separate checks.
+- The runner also starts the AppImage directly when FUSE is available. The check requires a live FUSE mount containing the renderer used by the viewer. Read the log for an explicit pass or an untested result if access is unavailable.
+- The same signed test files run in fresh Ubuntu 22.04 and Debian 12 x64 containers. Dependencies are installed before disconnecting the network. Each format has its own container. These runs check the installed Debian package and extracted AppImage with a virtual display.
+- On Windows x64, the runner imports a temporary PFX and signs the MSI, executable and PDFium. It checks the untrusted signer, requires the production verifier to reject the MSI, installs it quietly, compares the installed files, exports text through the installed executable and uninstalls it. The rehearsal skips the timestamp service and leaves the trusted roots unchanged.
+- Both Mac runners verify and mount their DMGs read-only, check the app identity and PDF association, validate the executable and renderer, export text through the mounted app and detach the image. Developer ID signing, notarization and Gatekeeper acceptance remain separate checks.
+
+The Mac and Windows command-line tests check the exact exported text and unchanged source bytes. Finder, Explorer and graphical startup need separate desktop checks.
 
 Use these jobs only on disposable hosted runners. Record any failures before tagging. A passing run still requires a production signature and installed testing for every platform offered for download.
 
@@ -54,6 +58,19 @@ Use the signed candidate and record its SHA-256, OS version, architecture and re
 - **Constrained hardware.** On a dual-core machine with 4 GB of RAM, repeat long jumps through a 1,000-page text document and a large scanned document. Record peak memory, swap, crashes, missing pages and whether the same page still renders after repeated jumps. Label virtual resource limits separately.
 
 For each candidate, record the tag, commit, installer filename, SHA-256, OS and CPU, runtime version, offline launch result, file associations, edit and export results, and any failures. Use synthetic documents. Keep machine and account details out of shared reports.
+
+## Constrained viewer test
+
+The Linux installer job runs the optimized viewer in two fresh, offline Debian 12 containers with two CPUs, a 4 GiB memory limit and no swap. To repeat it, use a Linux release executable built for the Docker host architecture and its matching PDFium library. Docker needs cgroup v2 with memory and CPU controls. Use a new results directory.
+
+```bash
+docker build -t 900pdf-lowram - < scripts/qa/lowram.Dockerfile
+bash scripts/qa/rehearse-lowram.sh "$LINUX_EXECUTABLE" "$PDFIUM_LIBRARY" "$NEW_RESULTS_DIR" 900pdf-lowram
+```
+
+Set `LOWRAM_CPUSET` if the first two available CPUs differ from `0,1`. The test generates a 1,000-page text document and a 120-page image document outside the measured containers. It checks the first, last and middle pages and returns to earlier pages. Each visible page must match its marker twice. Scanned pages also carry a page-specific pattern inside the JPEG.
+
+Inspect `text/report.json` and `scan/report.json` under the results directory. First-visible timings include screen sampling. The memory peak includes the viewer, virtual display and test tools. These measurements do not establish performance on physical hardware.
 
 ## Signing setup
 

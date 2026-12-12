@@ -27,6 +27,7 @@ loader_diagnostics() {
 
 scratch=$(mktemp -d)
 chmod 0755 "$scratch"
+viewer=(setpriv --reuid 65534 --regid 65534 --clear-groups env -i PATH=/usr/bin:/bin)
 case "$format" in
     deb)
         installer=/probe/900PDF.deb
@@ -50,9 +51,14 @@ case "$format" in
     appimage)
         installer=/probe/900PDF.AppImage
         sha256sum -- "$installer"
-        (cd "$scratch" && "$installer" --appimage-extract >/dev/null)
-        launcher="$scratch/squashfs-root/AppRun"
-        library="$scratch/squashfs-root/usr/lib/900PDF/pdfium/linux-x86_64/libpdfium.so"
+        # AppImage extraction can create owner-only directories. The desktop
+        # user must own the extracted tree just as it would on a real machine.
+        install -d -o 65534 -g 65534 -m 0700 "$scratch/appimage"
+        (cd "$scratch/appimage" && "${viewer[@]}" "$installer" --appimage-extract >/dev/null)
+        launcher="$scratch/appimage/squashfs-root/AppRun"
+        library="$scratch/appimage/squashfs-root/usr/lib/900PDF/pdfium/linux-x86_64/libpdfium.so"
+        "${viewer[@]}" test -x "$launcher"
+        "${viewer[@]}" test -r "$library"
         ;;
     *)
         echo "Unknown installer format: $format" >&2
@@ -63,7 +69,7 @@ esac
 install -d -o 65534 -g 65534 -m 0700 "$scratch/profile"
 # Docker's default isolation blocks the nested WebKit sandbox. The synthetic
 # viewer runs as nobody with no network, credentials or writable host mounts.
-if ! setpriv --reuid 65534 --regid 65534 --clear-groups env -i PATH=/usr/bin:/bin \
+if ! "${viewer[@]}" \
     WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 bash /probe/linux-compat-smoke.sh \
     "$scratch/profile" "$launcher" "$library" /probe/rehearsal.pdf; then
     loader_diagnostics "$launcher" "$library"
