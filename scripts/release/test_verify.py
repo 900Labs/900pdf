@@ -29,9 +29,9 @@ class ReleaseGateTests(unittest.TestCase):
         return subprocess.run([sys.executable, "-B", "scripts/release/verify.py", *args],
                               capture_output=True, text=True)
 
-    def write_downloads(self, downloads, labels, tag, commit):
+    def write_downloads(self, downloads, labels, tag, commit, *, flat=False):
         for label in labels:
-            platform = downloads / f"verified-{label}"
+            platform = downloads if flat else downloads / f"verified-{label}"
             platform.mkdir(parents=True)
             checksums = {}
             for name in verify.asset_names(label, tag[1:]):
@@ -209,6 +209,55 @@ class ReleaseGateTests(unittest.TestCase):
                 self.assertEqual({path.name for path in destination.iterdir()}, names | {"checksums.txt"})
                 self.assertEqual((destination / "checksums.txt").read_text(encoding="ascii").splitlines(),
                                  [f"{verify.sha256(destination / name)}  {name}" for name in sorted(names)])
+
+    def test_draft_collects_flat_single_platform_downloads(self):
+        version = json.loads(Path("package.json").read_text(encoding="utf-8"))["version"]
+        tag, commit = "v" + version, "1" * 40
+        for profile in ("linux-only", "windows-only"):
+            with self.subTest(profile=profile):
+                downloads = self.directory / profile
+                destination = self.directory / f"draft-{profile}"
+                label, = EXPECTED_PROFILES[profile]
+                self.write_downloads(downloads, (label,), tag, commit, flat=True)
+                names = set(verify.asset_names(label, version))
+                result = self.run_verify_cli("collect", downloads, destination, tag, commit, "--profile", profile)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual({path.name for path in destination.iterdir()}, names | {"checksums.txt"})
+                self.assertEqual((destination / "checksums.txt").read_text(encoding="ascii").splitlines(),
+                                 [f"{verify.sha256(downloads / name)}  {name}" for name in sorted(names)])
+                for name in names:
+                    self.assertEqual((destination / name).read_bytes(), (downloads / name).read_bytes())
+
+    def test_draft_rejects_invalid_flat_single_platform_downloads_without_partial_output(self):
+        version = json.loads(Path("package.json").read_text(encoding="utf-8"))["version"]
+        tag, commit = "v" + version, "1" * 40
+        for profile in ("linux-only", "windows-only"):
+            label, = EXPECTED_PROFILES[profile]
+            for case in ("wrong-profile", "multiple-profile", "missing", "extra", "tampered", "stale-commit", "stale-tag"):
+                with self.subTest(profile=profile, case=case):
+                    downloads = self.directory / f"{profile}-{case}"
+                    destination = self.directory / f"draft-{profile}-{case}"
+                    self.write_downloads(downloads, (label,), tag, commit, flat=True)
+                    name = verify.asset_names(label, version)[0]
+                    selected = profile
+                    if case == "wrong-profile":
+                        selected = "windows-only" if profile == "linux-only" else "linux-only"
+                    elif case == "multiple-profile":
+                        selected = "linux-windows"
+                    elif case == "missing":
+                        (downloads / name).unlink()
+                    elif case == "extra":
+                        (downloads / "unexpected.txt").write_text("extra", encoding="utf-8")
+                    elif case == "tampered":
+                        (downloads / name).write_bytes(b"tampered")
+                    else:
+                        manifest_path = downloads / "verified.json"
+                        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                        manifest["commit" if case == "stale-commit" else "tag"] = "stale"
+                        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                    result = self.run_verify_cli("collect", downloads, destination, tag, commit, "--profile", selected)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(destination.exists(), result.stderr)
 
     def test_draft_rejects_wrong_platform_set_or_invalid_signature_inventory(self):
         version = json.loads(Path("package.json").read_text(encoding="utf-8"))["version"]

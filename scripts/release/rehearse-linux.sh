@@ -160,7 +160,7 @@ deadline=$((SECONDS + 60))
 until xdotool search --onlyvisible --name '900PDF' >/dev/null 2>&1 &&
     grep -Fq "pdfium library loaded from $library" gui.log &&
     grep -Fq "pages=1, title='900PDF offline rehearsal'" gui.log &&
-    grep -Eq 'render_(thumbnail|page): doc=[0-9a-f-]+ page=0 ' gui.log; do
+    grep -Eq 'render_page: doc=[0-9a-f-]+ page=0 dpi=' gui.log; do
     kill -0 "$app" && ((SECONDS < deadline)) || exit 1
     sleep 0.5
 done

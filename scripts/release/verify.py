@@ -355,13 +355,18 @@ def verify_packages(bundle, label, tag, destination, commit):
 def collect_assets(downloads, destination, tag, commit, *, profile="all"):
     labels = profile_labels(profile)
     version = release_version(tag)
-    require(
-        {entry.name for entry in downloads.iterdir()} == {f"verified-{label}" for label in labels},
-        "Incomplete or unexpected platform set",
-    )
+    # download-artifact v8 flattens a single match, even with a pattern.
+    # Only a one-platform profile may put its manifest at the download root.
+    entries = {entry.name for entry in downloads.iterdir()}
+    flat = len(labels) == 1 and "verified.json" in entries
+    if flat:
+        expected_entries = set(asset_names(labels[0], version)) | {"verified.json"}
+    else:
+        expected_entries = {f"verified-{label}" for label in labels}
+    require(entries == expected_entries, "Incomplete or unexpected platform set")
     assets = {}
     for label in labels:
-        directory = downloads / f"verified-{label}"
+        directory = downloads if flat else downloads / f"verified-{label}"
         names = asset_names(label, version)
         expected = set(names) | {"verified.json"}
         require(files_below(directory).keys() == expected, f"Wrong downloaded asset set for {label}")
