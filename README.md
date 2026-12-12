@@ -304,6 +304,8 @@ This will:
 | Windows | `src-tauri/target/release/bundle/msi/` | `.msi` installer |
 | macOS | `src-tauri/target/release/bundle/dmg/` | `.dmg` disk image |
 
+The release AppImage uses the system GTK 3 and WebKitGTK 4.1 runtime. Install these dependencies before offline use. The [Linux installer guide](./docs/RELEASE.md#installed-linux-compatibility) covers packaging and the launch option without FUSE.
+
 Bundle formats and locations depend on the target and installed tooling. A locally generated bundle is not evidence of signing, notarization, offline installation, or release readiness; verify those on each target before distribution.
 
 ---

@@ -17,6 +17,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- Release AppImages use system GTK 3 and WebKitGTK 4.1 to stay within the
+  installer size limit. Install these dependencies before offline use.
+
 - The toolbar and keyboard now support annotation Undo and Redo in all six
   languages. When you switch tabs during Undo or Redo, the viewer waits for
   the change before loading annotations, including on an identical copy.

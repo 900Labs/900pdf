@@ -93,7 +93,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev \
-            libayatana-appindicator3-dev librsvg2-dev libgtk-3-dev binutils gnupg
+            libayatana-appindicator3-dev librsvg2-dev libgtk-3-dev binutils gnupg squashfs-tools
 
       - name: Test release verification with synthetic artifacts
         if: runner.os == 'Linux'
@@ -124,7 +124,9 @@ jobs:
       - name: Bundle Linux installers locally
         if: runner.os == 'Linux'
         shell: bash
-        run: npm run tauri bundle -- --target "$TAURI_TARGET" --bundles deb,appimage
+        run: |
+          npm run tauri bundle -- --target "$TAURI_TARGET" --bundles deb,appimage
+          python -B scripts/release/appimage.py
 
       - name: Pin Windows signing certificate
         if: runner.os == 'Windows' && vars.WINDOWS_SIGNING_MODE != 'azure-key-vault'
@@ -289,7 +291,7 @@ jobs:
             echo "See the [changelog]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$RELEASE_COMMIT/CHANGELOG.md)."
             echo
             if compgen -G 'draft-assets/*.deb' >/dev/null; then
-              echo '- Linux x64: Debian package and AppImage with detached GPG signatures. The AppImage also has an embedded signature.'
+              echo '- Linux x64: Debian package and AppImage with detached GPG signatures. The AppImage also has an embedded signature. Both require system WebKitGTK 4.1 and GTK 3.'
             fi
             if compgen -G 'draft-assets/*.msi' >/dev/null; then
               echo '- Windows x64: Authenticode-signed MSI, application and PDFium library.'

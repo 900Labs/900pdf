@@ -78,6 +78,19 @@ check(
   build.includes('npm run tauri build') &&
     ['deb,appimage', 'dmg', 'msi'].every(format => build.includes('--bundles ' + format))
 )
+check(
+  'Linux release and rehearsal use the same AppImage packaging before signing',
+  [build, rehearsal].every(job => {
+    const bundle = job.indexOf('--bundles deb,appimage')
+    const packageStep = job.indexOf('python -B scripts/release/appimage.py')
+    const sign = job.indexOf(
+      job === build ? 'LINUX_GPG_PRIVATE_KEY:' : 'bash scripts/release/rehearse-linux.sh'
+    )
+    return (
+      bundle >= 0 && packageStep > bundle && sign > packageStep && job.includes('squashfs-tools')
+    )
+  })
+)
 const azureDownload = build.indexOf('Get-FileHash -LiteralPath $signer -Algorithm SHA256')
 const azureCredentials = build.indexOf('secrets.AZURE_CLIENT_SECRET')
 check(

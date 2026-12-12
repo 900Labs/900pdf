@@ -85,6 +85,10 @@ The bundling workflow can contact the package registries, timestamp service and 
 
 ## Installed Linux compatibility
 
+Both Linux downloads use the system GTK 3 and WebKitGTK 4.1 runtime. On Ubuntu 24.04 install `libwebkit2gtk-4.1-0` and its dependencies before going offline. Normal AppImage mounting also needs FUSE. On a machine without FUSE, extract the verified AppImage with `--appimage-extract` and launch `squashfs-root/AppRun` in a fresh directory.
+
+The release and rehearsal workflows run `python3 scripts/release/appimage.py` after Tauri creates both packages and before any signing. This requires `squashfs-tools` and the same `TAURI_TARGET` as the build. The script combines the unsigned Type 2 runtime with Tauri’s AppImage application files, icons, desktop entry, pinned PDFium and notices. This keeps the download within budget by leaving WebKitGTK and GTK to the distribution. A plain local Tauri bundle includes additional system libraries and can exceed the release limit.
+
 The release workflow builds Linux x64 packages on Ubuntu 24.04. Before advertising support for Ubuntu 22.04 or Debian 12, test both the signed Debian package and the AppImage in clean x64 environments for each distribution. Record the installer checksum, OS version and results.
 
 1. Install the package and its runtime dependencies. Disconnect the network, launch from the desktop and open a PDF with selectable text.

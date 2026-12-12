@@ -1,0 +1,60 @@
+"""AppImage packaging must retain the unsigned runtime and Tauri's app payload."""
+
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import appimage
+
+
+class AppImageTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def test_only_unsigned_type2_runtime_is_reusable(self):
+        image = self.root / "fixture.AppImage"
+        runtime = bytearray(256)
+        runtime[:6] = b"\x7fELF\x02\x01"
+        runtime[8:11] = b"AI\x02"
+        runtime[18:20] = b"\x3e\x00"
+        sections = {".sha256_sig": (80, 120), ".sig_key": (120, 160)}
+        with patch.object(appimage, "output", return_value="256"), \
+                patch.object(appimage, "appimage_sections", return_value=sections):
+            image.write_bytes(runtime + b"hsqsfixture")
+            self.assertEqual(appimage.unsigned_runtime(image), runtime)
+            for start, _ in sections.values():
+                changed = runtime.copy()
+                changed[start] = 1
+                image.write_bytes(changed + b"hsqsfixture")
+                with self.assertRaisesRegex(ValueError, "signed"):
+                    appimage.unsigned_runtime(image)
+            image.write_bytes(runtime + b"wrong offset")
+            with self.assertRaisesRegex(ValueError, "SquashFS"):
+                appimage.unsigned_runtime(image)
+
+    def test_retains_appimage_binary_and_pinned_renderer_without_host_libraries(self):
+        source = self.root / "squashfs-root/usr"
+        (source / "share/applications").mkdir(parents=True)
+        (source / "share/applications/900PDF.desktop").write_text(
+            "Icon=ninehundredpdf\nMimeType=application/pdf;\nExec=ninehundredpdf %F\n", encoding="utf-8")
+        (source / "bin").mkdir()
+        (source / "bin/ninehundredpdf").write_bytes(b"fixture")
+        (source / "bin/ninehundredpdf").chmod(0o755)
+        (source / "lib").mkdir()
+        (source / "lib/libwebkit.so").write_bytes(b"system")
+        staged = self.root / "pdfium"
+        staged.mkdir()
+        (staged / "LICENSE").write_bytes(b"notice")
+        root = self.root / "AppDir"
+        with patch.object(appimage, "require_binary_arch"), patch.object(appimage, "verify_pdfium") as verify, \
+                patch.object(appimage, "STAGED_PDFIUM", staged):
+            appimage.prepare_appdir(source.parent, root)
+            verify.assert_called_once_with(staged, "linux-x64")
+        self.assertEqual((root / "usr/lib/900PDF/pdfium/LICENSE").read_bytes(), b"notice")
+        self.assertEqual((root / "AppRun").read_bytes(), b"fixture")
+        self.assertTrue((root / "900PDF.desktop").is_file())
+        self.assertTrue((root / ".DirIcon").samefile(root / "ninehundredpdf.png"))
+        self.assertFalse((root / "usr/lib/libwebkit.so").exists())
