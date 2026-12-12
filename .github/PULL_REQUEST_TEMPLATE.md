@@ -1,79 +1,28 @@
-## Description
+## What changed and why?
 
-<!-- What does this PR do? Give a clear summary of the changes. -->
+<!-- Summarise the change and link any related issue, for example Fixes #123. Describe any breaking changes and what users need to do. -->
 
+See the [contribution guide](https://github.com/900Labs/900pdf/blob/main/CONTRIBUTING.md). Report security issues, data exposure and document loss privately via [SECURITY.md](https://github.com/900Labs/900pdf/blob/main/SECURITY.md).
 
+## How did you test it?
 
-## Motivation
+<!-- List the commands, platforms and manual checks you tried. Note any relevant checks you could not run. Use only synthetic examples and fixtures. Remove sensitive content, personal details, file names and local paths from logs and screenshots before posting. -->
 
-<!-- Why is this change needed? Link to any related issues using the syntax "Closes #123" or "Fixes #456". -->
+Run the checks relevant to your change from the repository root.
 
+| Area | Checks |
+| --- | --- |
+| Frontend | `npm run check`, `npm run lint`, `npm run lint:format`, `npm test -- --run` |
+| Browser | `npm run test:e2e` after [installing Chromium](https://github.com/900Labs/900pdf/blob/main/CONTRIBUTING.md#running-tests) |
+| Rust formatting | `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` |
+| Rust lint | `cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings` |
+| Rust unit tests | `cargo test --manifest-path src-tauri/Cargo.toml --lib --bins` |
+| Native PDF smoke and page structure tests | `npm run test:e2e:native` after installing PDFium |
 
-
-## Type of Change
-
-<!-- Check all that apply. -->
-
-- [ ] Bug fix (non-breaking change that fixes an issue)
-- [ ] New feature (non-breaking change that adds functionality)
-- [ ] Breaking change (fix or feature that would change existing behaviour)
-- [ ] Performance improvement
-- [ ] Documentation update
-- [ ] Translation / internationalisation
-- [ ] Refactor (no behaviour change)
-- [ ] CI / build system change
-- [ ] Tests only
-
-## How Was This Tested?
-
-<!-- Describe how you verified your changes work correctly.
-Include details of your test environment and the steps you took to confirm. -->
-
-
-
-## Screenshots / Screen Recording
-
-<!-- For any change that affects the user interface, please include before and after screenshots.
-Drag and drop images directly into this text area. -->
-
-| Before | After |
-|---|---|
-| | |
+For desktop changes, also follow the [desktop workflow checks](https://github.com/900Labs/900pdf/blob/main/CONTRIBUTING.md#desktop-pdf-workflow-gate).
 
 ## Checklist
 
-<!-- Go through each item. If something does not apply, check it and add "N/A" in a note. -->
-
-### Code Quality
-- [ ] My code follows the style guidelines in [CONTRIBUTING.md](CONTRIBUTING.md)
-- [ ] I have run `cargo fmt` and there are no formatting errors
-- [ ] I have run `cargo clippy -- -D warnings` and fixed all warnings
-- [ ] I have run `npm run lint` and fixed all lint errors
-- [ ] I have run `npm run check` and there are no TypeScript errors
-
-### Tests
-- [ ] I have added tests for the new behaviour
-- [ ] All existing tests pass (`cargo test` and `npm run check`)
-- [ ] I have tested on at least one platform (Linux / Windows / macOS)
-
-### Documentation
-- [ ] I have updated relevant documentation (README sections, inline comments, etc.)
-- [ ] New public Rust functions have `///` doc comments
-- [ ] New exported TypeScript functions have JSDoc comments
-- [ ] New Svelte components have a `@component` documentation header
-
-### UI Changes (if applicable)
-- [ ] I have included screenshots in this PR description
-- [ ] The change works correctly at various window sizes (including small laptop screens)
-- [ ] Keyboard navigation still works correctly
-- [ ] The change respects the user's theme (light/dark mode)
-- [ ] New user-facing strings are in the i18n translation files (not hardcoded)
-
-### Breaking Changes (if applicable)
-- [ ] I have described the breaking change in the PR description
-- [ ] I have updated the migration guide or relevant documentation
-- [ ] The commit message includes `BREAKING CHANGE:` in the footer
-
-## Additional Notes
-
-<!-- Anything else the reviewer should know about this PR. -->
+- [ ] Added or updated tests and documentation where applicable.
+- [ ] For UI changes, checked keyboard navigation, small windows, both themes and translations. Included screenshots with synthetic data.
+- [ ] For breaking changes, documented migration steps and added the `BREAKING CHANGE:` commit footer.

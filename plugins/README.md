@@ -4,7 +4,7 @@
 >
 > Current Sprint 12 builds do not load plugin JavaScript, do not register plugin UI, and do not provide a plugin registry/runtime. The implemented surface only discovers local `manifest.json` files, validates their metadata and declared capabilities, and reports a blocked load result unless a managed admin policy explicitly allows the plugin ID and every requested capability. Even allowlisted manifests remain blocked while signed-plugin verification and runtime execution are unimplemented.
 >
-> If you are interested in building a future plugin or contributing to the runtime implementation, please open a [discussion](https://github.com/900Labs/900pdf/discussions).
+> If you are interested in building a future plugin or contributing to the runtime implementation, please open an [issue](https://github.com/900Labs/900pdf/issues) describing your idea or question.
 
 ---
 
@@ -381,4 +381,4 @@ trust, or execute third-party plugins.
 
 ---
 
-If you have questions about the future plugin API or want to discuss the architecture, open a [GitHub Discussion](https://github.com/900Labs/900pdf/discussions) with the tag `plugins`.
+If you have questions about the future plugin API or want to discuss the architecture, open a [GitHub issue](https://github.com/900Labs/900pdf/issues) describing your question or proposal.

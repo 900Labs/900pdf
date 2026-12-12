@@ -34,12 +34,18 @@ for (const [label, target] of [
     build.includes(`label: ${label}\n            pdfium_target: ${target}`)
   )
 }
-check(
-  'All release actions are pinned to full commit SHAs',
-  [...workflow.matchAll(/^\s*-?\s*uses:\s+(\S+)/gm)].every(([, action]) =>
-    /@[a-f0-9]{40}$/.test(action)
+const ci = fs.readFileSync('.github/workflows/ci.yml', 'utf8')
+for (const [name, source] of [
+  ['CI', ci],
+  ['Release', workflow],
+]) {
+  // The workflows use one block-style uses field per action step.
+  const actions = [...source.matchAll(/^\s*-?\s*uses:\s+(\S+)/gm)]
+  check(
+    `${name} action references on uses lines are pinned to full commit SHAs`,
+    actions.length > 0 && actions.every(([, action]) => /@[a-f0-9]{40}$/.test(action))
   )
-)
+}
 check(
   'Release tests staging, native commands and build size',
   ['npm run guardrails\n', 'npm run test:e2e:native', 'npm run guardrails:bundle:ci'].every(

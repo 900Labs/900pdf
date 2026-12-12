@@ -106,6 +106,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- Issue and pull request templates ask for synthetic examples and explain
+  how to report document loss or data exposure privately. The contribution
+  guide lists checks to run from the project root. Plugin questions go to Issues.
 - Updated Tauri to 2.13 for the Windows origin checks and the GTK3 GLib fix.
   The source build now needs Rust 1.94 for the matching native file picker.
 - Updated the frontend build and test dependencies. Contributors can build with
@@ -141,6 +144,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Security
 
+- CI pins the Rust setup action to a specific commit and still installs stable
+  Rust. The workflow checks now verify pins on `uses` lines in CI and Release.
 - Updated cross-spawn and Vitest and removed Tinypool from the dependency
   graph. The full npm audit reports zero findings for the new lockfile.
 - The application Rust lockfile clears the reported Tauri, GLib, rand and

@@ -343,20 +343,15 @@ Users upgrading will have their annotations migrated automatically on first laun
 
 ### Before You Open a PR
 
-1. Run the relevant frontend and Rust tests from the repository root: `npm test -- --run` and `cargo test --manifest-path src-tauri/Cargo.toml`
+1. From the repository root, run `npm test -- --run` and `cargo test --manifest-path src-tauri/Cargo.toml --lib --bins` as applicable. For native PDF changes, follow the [desktop checks](#desktop-pdf-workflow-gate).
 2. Check types and lint: `npm run check`, `npm run lint`, and `cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings`
 3. Check formatting: `npm run lint:format` and `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check`
-4. If your change touches the UI, include a screenshot or screen recording in the PR description
+4. If your change touches the UI, include a screenshot or screen recording using synthetic data, with sensitive information and local paths removed
 5. Update relevant documentation (README sections, inline comments, etc.)
 
 ### PR Description
 
-Use the PR template (it will appear automatically). Fill in all sections:
-- What does this PR do?
-- Why is this change needed?
-- How was it tested?
-- Screenshots (for UI changes)
-- Checklist
+Use the [PR template](.github/PULL_REQUEST_TEMPLATE.md) to describe what changed and why. Link the relevant issue, list the platforms and commands you tested, and mention any checks you skipped. Complete the applicable checklist items and include screenshots with synthetic data for UI changes.
 
 ### Review Process
 
@@ -371,8 +366,12 @@ All PRs must pass the CI pipeline:
 - `npm run check` — TypeScript type checking
 - `npm run lint` — ESLint
 - `cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings` — Rust linting
-- `cargo test --manifest-path src-tauri/Cargo.toml` — Rust unit and integration tests
-- Build must succeed on Ubuntu, Windows, and macOS
+- `npm test -- --run` — frontend unit tests
+- `cargo test --manifest-path src-tauri/Cargo.toml --lib --bins` — Rust unit tests
+- `npm run test:e2e:native` — native PDF smoke and page-structure tests after PDFium setup
+- `npm run test:e2e` runs Playwright browser tests with Chromium on Ubuntu.
+
+The desktop jobs check formatting, guardrails and builds on Ubuntu, Windows and macOS.
 
 ---
 
@@ -380,15 +379,18 @@ All PRs must pass the CI pipeline:
 
 ### Bug Reports
 
-If you find a bug, please [open an issue](https://github.com/900Labs/900pdf/issues/new?template=bug_report.md) using the bug report template. Include:
+Report security problems, sensitive data exposure and document loss privately using [SECURITY.md](SECURITY.md).
+
+For other bugs, [open an issue](https://github.com/900Labs/900pdf/issues/new?template=bug_report.md) and include the following details.
 
 - What you expected to happen
 - What actually happened
 - Steps to reproduce (be as specific as possible)
-- Your operating system and version
-- A sample PDF file that triggers the bug (if applicable and not sensitive)
+- Your operating system, version, architecture and the commit you tested (`git rev-parse --short HEAD`)
+- A synthetic PDF that triggers the bug, if applicable
+- Sanitized logs or screenshots, with personal information and local paths removed
 
-The more detail you provide, the faster we can fix it.
+If you cannot reproduce the problem with a synthetic PDF, describe the document without sharing the original.
 
 ### Feature Requests
 
@@ -494,7 +496,8 @@ unavailable-engine path without installing Tesseract.
 ### Desktop PDF Workflow Gate
 
 Changes that touch native PDF commands, Tauri IPC contracts, or workflow wiring
-must pass the smallest desktop workflow gate before review:
+must pass the desktop workflow gate before review. Run these commands from the
+repository root after `npm ci` and `npm run pdfium:install`:
 
 ```bash
 npm run check
@@ -503,10 +506,10 @@ npm test -- --run
 npm run guardrails
 npm run build
 npm run guardrails:bundle:ci
-cd src-tauri
-cargo fmt --check
-cargo test
-cargo clippy -- -D warnings
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+cargo test --manifest-path src-tauri/Cargo.toml --lib --bins
+npm run test:e2e:native
+cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
 ```
 
 This gate keeps the frontend command contracts, production bundle, Rust command
