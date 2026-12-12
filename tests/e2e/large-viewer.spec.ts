@@ -1,0 +1,583 @@
+import { expect, test, type Page } from '@playwright/test'
+import type { AnnotationInput } from '../../src/lib/api/contracts/commands/annotations.js'
+import type { PdfFormField } from '../../src/lib/api/pdf/index.js'
+
+const LAST_PAGE = 1000
+const PAGE_PREVIEW =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQi1/1HwAEDQIvCWrZ6AAAAABJRU5ErkJggg=='
+
+interface PrintCapture {
+  width: number
+  height: number
+  imageWidth: number
+  frameOffset: number
+  imageVisible: boolean
+  screenImageVisible: boolean
+  formLeft: number
+  formTop: number
+  annotationLeft: number
+  annotationTop: number
+}
+
+type FixtureWindow = Window & {
+  fixtureDimensionRequests: number[]
+  fixturePrints: PrintCapture[]
+}
+
+test.use({ viewport: { width: 1200, height: 800 } })
+
+async function installPdfFixture(
+  page: Page,
+  pageCount: number,
+  withOverlays = false,
+  rotation = 0
+) {
+  await page.addInitScript(
+    ({ pageCount, preview, withOverlays, rotation }) => {
+      const dimensionRequests: number[] = []
+      const fixturePrints: PrintCapture[] = []
+      const docId = 'cb95dea2-1997-4250-b8ac-5e842d490969'
+      Object.assign(window, {
+        fixtureDimensionRequests: dimensionRequests,
+        fixturePrints,
+        print() {
+          document.documentElement.dataset.printRequested = 'true'
+          if (!withOverlays) return
+          const frame = document.querySelector('.print-page-frame')!
+          const image = frame.querySelector('.page-print-image')!
+          const screenImage = document.querySelector('.screen-page-frame .page-image')
+          const form = frame.querySelector('.form-widget-print')!
+          const annotation = frame.querySelector('.annotation-shape rect')!
+          const frameBounds = frame.getBoundingClientRect()
+          const formBounds = form.getBoundingClientRect()
+          const annotationBounds = annotation.getBoundingClientRect()
+          fixturePrints.push({
+            width: frameBounds.width,
+            height: frameBounds.height,
+            imageWidth: image.getBoundingClientRect().width,
+            frameOffset: frameBounds.left - frame.parentElement!.getBoundingClientRect().left,
+            imageVisible: image.getClientRects().length > 0,
+            screenImageVisible: Boolean(screenImage?.getClientRects().length),
+            formLeft: formBounds.left - frameBounds.left,
+            formTop: formBounds.top - frameBounds.top,
+            annotationLeft: annotationBounds.left - frameBounds.left,
+            annotationTop: annotationBounds.top - frameBounds.top,
+          })
+        },
+        __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
+        __TAURI_INTERNALS__: {
+          transformCallback: () => 1,
+          unregisterCallback() {},
+          metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
+          async invoke(
+            command: string,
+            args: { pageIndex?: number; annotation?: AnnotationInput; omitFormData?: boolean } = {}
+          ) {
+            switch (command) {
+              case 'plugin:dialog|open':
+                return '/tmp/Synthetic.pdf'
+              case 'open_file':
+                return {
+                  docId,
+                  fileName: 'Synthetic.pdf',
+                  title: 'Synthetic',
+                  author: '',
+                  pageCount,
+                  fileSize: 123456,
+                  hasForms: withOverlays,
+                  isEncrypted: false,
+                  pdfVersion: '1.7',
+                }
+              case 'get_api_contract_manifest':
+                return {
+                  commandContractVersion: 1,
+                  pdfContractVersion: 2,
+                  runtimeProtocolVersion: 1,
+                }
+              case 'get_page_dimensions':
+                if (args.pageIndex !== undefined) dimensionRequests.push(args.pageIndex)
+                return rotation % 180 === 90
+                  ? { width: 792, height: 612 }
+                  : { width: 612, height: 792 }
+              case 'render_thumbnail': {
+                if (rotation !== 0) {
+                  // A dark saved appearance must be removed from the image itself.
+                  const canvas = document.createElement('canvas')
+                  canvas.width = rotation === 180 ? 306 : 396
+                  canvas.height = rotation === 180 ? 396 : 306
+                  const ctx = canvas.getContext('2d')!
+                  ctx.fillStyle = args.omitFormData ? 'white' : 'black'
+                  ctx.fillRect(0, 0, canvas.width, canvas.height)
+                  // A preprinted line crosses the customer entry.
+                  ctx.fillStyle = 'red'
+                  ctx.fillRect(0, 44, canvas.width, 1)
+                  return canvas.toDataURL().split(',')[1]
+                }
+                return preview
+              }
+              case 'extract_page_text_layer':
+                return {
+                  pageIndex: args.pageIndex,
+                  rotation,
+                  spans:
+                    rotation !== 0
+                      ? [{ text: 'T', bounds: { x: 370, y: 575, width: 18, height: 14 } }]
+                      : [],
+                }
+              case 'get_form_fields': {
+                if (!withOverlays) return []
+                const extraFields: Pick<PdfFormField, 'name' | 'fieldType' | 'value'>[] = [
+                  { name: 'Paid date', fieldType: 'text', value: '01.02.2026' },
+                  { name: 'Signed date', fieldType: 'text', value: '' },
+                  { name: 'Listed option', fieldType: 'choice', value: 'standard' },
+                  { name: 'Custom option', fieldType: 'choice', value: 'Edited option' },
+                  { name: 'Approved', fieldType: 'checkbox', value: 'true' },
+                  { name: 'Payment method', fieldType: 'radio', value: 'cash' },
+                  { name: 'Digital signature', fieldType: 'signature', value: 'Signed PDF' },
+                  {
+                    name: 'Long field',
+                    fieldType: 'text',
+                    value: 'A very long value for a narrow field in the printed copy',
+                  },
+                ]
+                return [
+                  {
+                    name: 'Customer',
+                    fieldType: 'text',
+                    label: 'Customer name',
+                    value: 'Example value',
+                    defaultValue: null,
+                    required: false,
+                    readOnly: false,
+                    multiline: false,
+                    maxLength: null,
+                    options: [],
+                    widgets: [
+                      {
+                        pageIndex: 0,
+                        rotation,
+                        rect:
+                          rotation % 180 === 90
+                            ? { left: 650, right: 674, top: 540, bottom: 352 }
+                            : { left: 72, right: 216, top: 720, bottom: 690 },
+                        exportValue: null,
+                      },
+                    ],
+                  },
+                  ...(rotation === 0
+                    ? []
+                    : extraFields.map((field, index): PdfFormField => {
+                        const sideways = rotation !== 180
+                        const top = 677 - index * 28
+                        const left = 80 + index * 39
+                        const rect = sideways
+                          ? { left, right: left + 24, top: 470, bottom: 330 }
+                          : { left: 80, right: 220, top, bottom: top - 24 }
+                        const secondRadio = sideways
+                          ? { ...rect, top: 300, bottom: 160 }
+                          : { ...rect, left: 250, right: 390 }
+                        const widget = { pageIndex: 0, rotation: rotation as 90 | 180 | 270, rect }
+                        return {
+                          ...field,
+                          label: field.name,
+                          defaultValue: null,
+                          required: false,
+                          readOnly: true,
+                          multiline: false,
+                          maxLength: null,
+                          options:
+                            field.fieldType === 'choice'
+                              ? [
+                                  {
+                                    label: 'Standard option',
+                                    value: 'standard',
+                                    selected: field.value === 'standard',
+                                  },
+                                ]
+                              : [],
+                          widgets:
+                            field.fieldType === 'radio'
+                              ? [
+                                  { ...widget, exportValue: 'cash' },
+                                  { ...widget, rect: secondRadio, exportValue: 'card' },
+                                ]
+                              : [{ ...widget, exportValue: null }],
+                        }
+                      })),
+                ]
+              }
+              case 'create_annotation':
+                return {
+                  ...args.annotation,
+                  id: '32fcae42-633a-4a2d-b7a1-846e385aaa42',
+                  docId,
+                  status: 'open',
+                  content: args.annotation?.content ?? null,
+                  replies: [],
+                  createdAt: '2026-12-10T00:00:00Z',
+                  updatedAt: '2026-12-10T00:00:00Z',
+                }
+              case 'get_annotations':
+                return withOverlays
+                  ? [
+                      {
+                        id: '32fcae42-633a-4a2d-b7a1-846e385aaa42',
+                        docId,
+                        pageIndex: 0,
+                        annotationType: 'Rectangle',
+                        color: '#0000FF',
+                        content: null,
+                        bounds: { x: 72, y: 720, width: 36, height: 18 },
+                        status: 'open',
+                        replies: [],
+                        createdAt: '2026-12-10T00:00:00Z',
+                        updatedAt: '2026-12-10T00:00:00Z',
+                      },
+                    ]
+                  : []
+              case 'get_all_settings':
+                return {}
+              case 'plugin:event|listen':
+                return 1
+              default:
+                return []
+            }
+          },
+        },
+      })
+    },
+    { pageCount, preview: PAGE_PREVIEW, withOverlays, rotation }
+  )
+}
+
+test('opens a large PDF and jumps to a distant page through the toolbar', async ({ page }) => {
+  const pageErrors: string[] = []
+  page.on('pageerror', error => pageErrors.push(error.message))
+  await installPdfFixture(page, LAST_PAGE)
+
+  await page.goto('/')
+  const pageInput = page.getByRole('textbox', { name: 'Page', exact: true })
+  await expect(pageInput).toBeDisabled()
+  await page.locator('.welcome-screen .welcome-open-btn').click()
+
+  const firstImage = page.locator('.page-wrapper[data-page-index="0"] .page-image')
+  const lastImage = page.locator(`.page-wrapper[data-page-index="${LAST_PAGE - 1}"] .page-image`)
+
+  await expect(firstImage).toBeVisible()
+  await expect(firstImage).toHaveJSProperty('naturalWidth', 1)
+  await expect(pageInput).toBeEnabled()
+  await expect(pageInput).toHaveValue('1')
+  await expect(page.getByText(`/ ${LAST_PAGE}`, { exact: true })).toBeVisible()
+  await pageInput.fill(String(LAST_PAGE))
+  await expect(pageInput).toHaveValue(String(LAST_PAGE))
+  await pageInput.press('Enter')
+
+  await expect(lastImage).toBeVisible()
+  await expect(lastImage).toHaveJSProperty('naturalWidth', 1)
+
+  // Wait for the pages immediately above the viewport to finish sizing. Their
+  // estimates differ from the actual letter-page height and shift its origin.
+  const pagePosition = await page.waitForFunction(lastPage => {
+    const viewer = document.querySelector('.viewer-scroll')
+    const last = viewer?.querySelector(`[data-page-index="${lastPage - 1}"]`)
+    const before = viewer?.querySelector(`[data-page-index="${lastPage - 2}"]`)
+    const previous = viewer?.querySelector(`[data-page-index="${lastPage - 3}"]`)
+    if (!viewer || !last || !before || !previous) return false
+
+    const target = last.getBoundingClientRect()
+    if (
+      Math.abs(before.getBoundingClientRect().height - target.height) > 1 ||
+      Math.abs(previous.getBoundingClientRect().height - target.height) > 1
+    )
+      return false
+
+    return { top: target.top - viewer.getBoundingClientRect().top }
+  }, LAST_PAGE)
+  const position = await pagePosition.jsonValue()
+  const top = position && position.top
+  expect(top).toBeGreaterThanOrEqual(-1)
+  expect(top).toBeLessThanOrEqual(32)
+  await expect(pageInput).toHaveValue(String(LAST_PAGE))
+  await expect(firstImage).toHaveCount(0)
+
+  const dimensionRequests = await page.evaluate(
+    () => (window as FixtureWindow).fixtureDimensionRequests
+  )
+  const lastPageRequestIndex = dimensionRequests.indexOf(LAST_PAGE - 1)
+  expect(lastPageRequestIndex).toBeGreaterThanOrEqual(0)
+  expect(dimensionRequests.slice(0, lastPageRequestIndex)).not.toContain(LAST_PAGE / 2 - 1)
+
+  await pageInput.fill('1')
+  await pageInput.press('Enter')
+  await expect(firstImage).toBeVisible()
+  await expect(lastImage).toHaveCount(0)
+  expect(pageErrors).toEqual([])
+})
+
+for (const { menuName, actionName, dialogName } of [
+  { menuName: 'File', actionName: 'Print', dialogName: 'Print options' },
+  { menuName: 'Insert', actionName: 'Sign / initials', dialogName: 'Signatures and flattening' },
+]) {
+  test(`dismisses ${dialogName} with Escape immediately after opening`, async ({ page }) => {
+    await installPdfFixture(page, 1)
+    await page.goto('/')
+    await page.locator('.welcome-screen .welcome-open-btn').click()
+    await expect(page.locator('.screen-page-frame .page-image')).toBeVisible()
+
+    const menu = page.getByRole('button', { name: menuName, exact: true })
+    await menu.hover()
+    await page.getByRole('button', { name: actionName, exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: dialogName, exact: true })
+    await expect(dialog).toBeVisible()
+    await page.keyboard.press('Escape')
+
+    await expect(dialog).toHaveCount(0)
+    await expect(menu).toBeFocused()
+  })
+}
+
+for (const rotation of [90, 180, 270]) {
+  test(`positions selectable text on screen and form controls on screen and in print at ${rotation}°`, async ({
+    page,
+  }) => {
+    const sideways = rotation !== 180
+    const [pageWidth, pageHeight] = sideways ? [792, 612] : [612, 792]
+    const [fieldLeft, fieldWidth, fieldHeight] = sideways ? [650, 24, 188] : [72, 144, 30]
+    await installPdfFixture(page, 1, true, rotation)
+    await page.goto('/')
+    await page.locator('.welcome-screen .welcome-open-btn').click()
+    const frame = page.locator('.screen-page-frame')
+    const field = frame.getByRole('textbox', { name: 'Customer name' })
+    const text = frame.locator('.text-span')
+    await expect(field).toBeVisible()
+    await expect(text).toBeVisible()
+    await field.fill('Åsa')
+    await expect(field).toHaveValue('Åsa')
+    await expect(frame.getByRole('textbox', { name: 'Paid date' })).toHaveValue('01.02.2026')
+    await expect(frame.getByRole('combobox', { name: 'Custom option' })).toHaveValue(
+      'Edited option'
+    )
+    await expect(field.locator('..')).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+    await expect(
+      frame.locator('.form-widget').filter({ hasText: 'Digital signature' })
+    ).toHaveCount(0)
+    const transform = await text.evaluate(el => getComputedStyle(el).transform)
+    expect(transform).toBe(
+      rotation === 90
+        ? 'matrix(0, 1, -1, 0, 0, 0)'
+        : rotation === 180
+          ? 'matrix(-1, 0, 0, -1, 0, 0)'
+          : 'matrix(0, -1, 1, 0, 0, 0)'
+    )
+    const rect = await frame.boundingBox()
+    if (!rect) throw new Error('Expected the rotated page to be visible')
+    for (const [locator, left, top, width, height] of [
+      [field, fieldLeft, 72, fieldWidth, fieldHeight],
+      [text, 370, pageHeight - 589, 18, 14],
+    ] as const) {
+      const bounds = await locator.boundingBox()
+      if (!bounds) throw new Error('Missing overlay')
+      expect(((bounds.x - rect.x) / rect.width) * pageWidth).toBeCloseTo(left, 0)
+      expect(((bounds.y - rect.y) / rect.height) * pageHeight).toBeCloseTo(top, 0)
+      expect((bounds.width / rect.width) * pageWidth).toBeCloseTo(width, 0)
+      expect((bounds.height / rect.height) * pageHeight).toBeCloseTo(height, 0)
+    }
+    await page.getByRole('button', { name: 'File', exact: true }).hover()
+    await page.getByRole('button', { name: 'Print', exact: true }).click()
+    await page.locator('#print-fit').selectOption('actual-size')
+    await page.emulateMedia({ media: 'print' })
+    await page
+      .locator('.print-options-modal .modal-footer .primary')
+      .evaluate(button => (button as HTMLButtonElement).click())
+    const capture = await (
+      await page.waitForFunction(() => (window as FixtureWindow).fixturePrints[0])
+    ).jsonValue()
+    expect(capture.formLeft).toBeCloseTo((fieldLeft * 4) / 3, 1)
+    expect(capture.formTop).toBeCloseTo(96, 1)
+    const pixels = await page.locator('.page-print-image').evaluate(
+      async (element, { fieldLeft, sideways }) => {
+        const image = element as HTMLImageElement
+        await image.decode()
+        const canvas = document.createElement('canvas')
+        canvas.width = image.naturalWidth
+        canvas.height = image.naturalHeight
+        const ctx = canvas.getContext('2d')!
+        ctx.drawImage(image, 0, 0)
+        const pixel = (x: number, y: number) =>
+          Array.from(ctx.getImageData(x / 2, y / 2, 1, 1).data)
+        return {
+          replaced: pixel(fieldLeft + 10, 82),
+          preserved: pixel(fieldLeft + 10, 88),
+          beside: pixel(fieldLeft - 4, 82),
+          signature: sideways ? pixel(324, 160) : pixel(100, 294),
+        }
+      },
+      { fieldLeft, sideways }
+    )
+    expect(pixels.replaced).toEqual([255, 255, 255, 255])
+    expect(pixels.preserved).toEqual([255, 0, 0, 255])
+    expect(pixels.beside).toEqual([0, 0, 0, 255])
+    expect(pixels.signature).toEqual([0, 0, 0, 255])
+    const printLayer = page.locator('.print-page-frame .form-layer')
+    const printedWidget = (name: string) =>
+      printLayer.locator(`.form-widget-print[aria-label="${name}"]`)
+    const customer = printedWidget('Customer name')
+    await expect(customer).toHaveText('Åsa')
+    await expect(customer).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await expect(customer).toHaveCSS('print-color-adjust', 'exact')
+    await expect(customer.locator('.form-print-value')).toHaveCSS('color', 'rgb(0, 0, 0)')
+    await expect(printedWidget('Paid date')).toHaveText('01.02.2026')
+    await expect(printedWidget('Signed date').locator('.form-print-value')).toHaveText('')
+    await expect(printedWidget('Listed option')).toHaveText('Standard option')
+    await expect(printedWidget('Custom option')).toHaveText('Edited option')
+    const longField = printedWidget('Long field')
+    await expect(longField).toContainText('narrow field in the printed copy')
+    expect(await longField.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    await expect(printedWidget('Approved').locator('.form-print-mark.checked')).toBeVisible()
+    await expect(printedWidget('Payment method').locator('.form-print-mark.radio')).toHaveCount(2)
+    await expect(
+      printedWidget('Payment method').locator('.form-print-mark.radio.checked')
+    ).toHaveCount(1)
+    await expect(printedWidget('Digital signature')).toHaveCount(0)
+    await expect(printLayer.locator('input, select, textarea')).toHaveCount(0)
+    const pdf = await page.pdf({ printBackground: rotation !== 180 })
+    expect(pdf.toString('latin1').match(/\/Type\s*\/Page\b/g)).toHaveLength(1)
+    await page.evaluate(() => window.dispatchEvent(new Event('afterprint')))
+  })
+}
+
+test('paginates selected offscreen pages in the printed PDF', async ({ page }) => {
+  const start = new Date('2026-01-01T12:00:00Z')
+  await page.clock.install({ time: start })
+  await installPdfFixture(page, 12)
+  await page.goto('/')
+  await page.locator('.welcome-screen .welcome-open-btn').click()
+  await expect(page.locator('.screen-page-frame .page-image').first()).toBeVisible()
+  await page.getByRole('button', { name: 'File', exact: true }).hover()
+  await page.getByRole('button', { name: 'Print', exact: true }).click()
+  await page.locator('#print-range').fill('1, 6, 11')
+  // A native print dialog blocks cleanup until it closes. Keep the fixture
+  // inside the same window while Playwright requests the PDF separately.
+  await page.clock.pauseAt(new Date(start.getTime() + 60_000))
+  await page
+    .locator('.print-options-modal .modal-footer .primary')
+    .evaluate(button => (button as HTMLButtonElement).click())
+  await page.clock.runFor(250)
+  await expect(page.locator('html')).toHaveAttribute('data-print-requested', 'true')
+  const pages = await page
+    .locator('.page-wrapper.print-ready')
+    .evaluateAll(nodes => nodes.map(node => node.getAttribute('data-page-index')))
+  expect(pages).toEqual(['0', '5', '10'])
+  // A fixed-height ancestor clips the output to one page even when all
+  // requested rasters have loaded. Count the page objects Chromium emitted.
+  const pdf = await page.pdf({ format: 'Letter', printBackground: true })
+  expect(pdf.toString('latin1').match(/\/Type\s*\/Page\b/g)).toHaveLength(3)
+})
+
+test('prints intrinsic page and overlay sizes independently of screen zoom', async ({ page }) => {
+  await installPdfFixture(page, 1, true)
+  await page.goto('/')
+  await page.locator('.welcome-screen .welcome-open-btn').click()
+  const screenImage = page.locator('.screen-page-frame .page-image')
+  const zoomInput = page.locator('.zoom-input')
+  await expect(screenImage).toBeVisible()
+  const scenarios = [
+    { zoom: 10, mode: 'actual-size', scale: 1 },
+    { zoom: 100, mode: 'actual-size', scale: 1 },
+    { zoom: 10, mode: 'fit-width', scale: 720 / 816 },
+    { zoom: 10, mode: 'fit-page', scale: 720 / 816 },
+    { zoom: 10, mode: 'custom-scale', scale: 0.8 },
+  ]
+
+  for (const [index, { zoom, mode, scale }] of scenarios.entries()) {
+    await page.emulateMedia({ media: 'screen' })
+    await zoomInput.fill(String(zoom))
+    await zoomInput.press('Enter')
+    await expect
+      .poll(async () => (await screenImage.boundingBox())?.width)
+      .toBe(Math.round((816 * zoom) / 100))
+
+    await page.getByRole('button', { name: 'File', exact: true }).hover()
+    await page.getByRole('button', { name: 'Print', exact: true }).click()
+    await page.locator('#print-fit').selectOption(mode)
+    if (mode === 'custom-scale') await page.locator('#print-scale').fill(String(scale * 100))
+
+    // Measure the real print CSS synchronously when the toolbar hands off to the OS.
+    const printButton = page.locator('.print-options-modal .modal-footer .primary')
+    await page.emulateMedia({ media: 'print' })
+    await printButton.evaluate(button => (button as HTMLButtonElement).click())
+    const captureHandle = await page.waitForFunction(
+      index => (window as FixtureWindow).fixturePrints[index],
+      index
+    )
+    const capture = await captureHandle.jsonValue()
+
+    expect(capture.imageVisible).toBe(true)
+    expect(capture.screenImageVisible).toBe(false)
+    // Chromium rounds zoomed layout to fractions of a CSS pixel.
+    expect(capture.width).toBeCloseTo(816 * scale, 1)
+    expect(capture.height).toBeCloseTo(1056 * scale, 1)
+    expect(capture.imageWidth).toBeCloseTo(816 * scale, 1)
+    expect(capture.frameOffset).toBeCloseTo(0, 1)
+    expect(capture.formLeft).toBeCloseTo(96 * scale, 1)
+    expect(capture.formTop).toBeCloseTo(96 * scale, 1)
+    expect(capture.annotationLeft).toBeCloseTo(96 * scale, 1)
+    expect(capture.annotationTop).toBeCloseTo(72 * scale, 1)
+
+    await page.evaluate(() => window.dispatchEvent(new Event('afterprint')))
+    await page.emulateMedia({ media: 'screen' })
+    await expect(page.locator('.page-print-image')).toHaveCount(0)
+    await expect(screenImage).toBeVisible()
+  }
+})
+
+test('freehand retains the bend of a mouse stroke after the pointer is released', async ({
+  page,
+}) => {
+  await installPdfFixture(page, 1)
+  await page.goto('/')
+  await page.locator('.welcome-screen .welcome-open-btn').click()
+  const frame = page.locator('.screen-page-frame').first()
+  await expect(frame.locator('img.page-image')).toBeVisible()
+  await page.getByRole('button', { name: 'Annotate', exact: true }).hover()
+  await page.getByRole('button', { name: 'Freehand', exact: true }).click()
+  const layer = frame.locator('.annotation-layer')
+  const box = await layer.boundingBox()
+  if (!box) throw new Error('The active page must have a drawing surface')
+  const x = Math.round(box.x + 120)
+  const y = Math.round(box.y + 170)
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + 65, y + 40)
+  await page.mouse.move(x + 10, y + 70)
+  await page.mouse.up()
+  const savedStroke = layer.locator('.annotation-shape polyline')
+  await expect(savedStroke).toBeVisible()
+  const points = await savedStroke.evaluate(node => {
+    const line = node as SVGPolylineElement
+    const toScreen = line.getScreenCTM()!
+    return Array.from(line.points, point => {
+      const { x, y } = point.matrixTransform(toScreen)
+      return [Math.round(x), Math.round(y)]
+    })
+  })
+  expect(points).toContainEqual([x, y])
+  expect(points).toContainEqual([x + 65, y + 40])
+  expect(points).toContainEqual([x + 10, y + 70])
+})
+
+test('keeps the open document and annotations visible after a runtime error', async ({ page }) => {
+  await installPdfFixture(page, 1, true)
+  await page.goto('/')
+  await page.locator('.welcome-screen .welcome-open-btn').click()
+  await expect(page.locator('.screen-page-frame .page-image')).toBeVisible()
+  await expect(page.locator('.annotation-shape').first()).toBeVisible()
+  await page.evaluate(() => {
+    window.dispatchEvent(new ErrorEvent('error', { message: 'runtime probe' }))
+  })
+  await expect(page.locator('.screen-page-frame .page-image')).toBeVisible()
+  await expect(page.locator('.annotation-shape').first()).toBeVisible()
+  await expect(
+    page.getByText('900PDF failed during frontend startup.', { exact: false })
+  ).toHaveCount(0)
+})

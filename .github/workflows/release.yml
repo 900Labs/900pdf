@@ -1,0 +1,283 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RELEASE_TAG: ${{ github.ref_name }}
+
+jobs:
+  preflight:
+    name: Verify release tag and source CI
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      commit: ${{ steps.tag.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require matching version and green main CI
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release/verify.py version "$RELEASE_TAG"
+          commit="$(git rev-parse HEAD)"
+          runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f branch=main -f event=push -f head_sha="$commit")"
+          jq -e --arg commit "$commit" '
+            any(.workflow_runs[]; .head_sha == $commit and .head_branch == "main" and
+                .event == "push" and .conclusion == "success")
+          ' <<< "$runs" >/dev/null
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build and verify (${{ matrix.label }})
+    needs: preflight
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            label: linux-x64
+            pdfium_target: linux-x86_64
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            label: windows-x64
+            pdfium_target: windows-x86_64
+          - platform: macos-15-intel
+            target: x86_64-apple-darwin
+            label: macos-x64
+            pdfium_target: macos-x86_64
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            label: macos-arm64
+            pdfium_target: macos-aarch64
+    env:
+      TAURI_TARGET: ${{ matrix.target }}
+      RELEASE_TARGET: ${{ matrix.label }}
+      RELEASE_COMMIT: ${{ needs.preflight.outputs.commit }}
+      PDFIUM_STAGING_DIR: src-tauri/resources/pdfium-bundle
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Set up Rust
+        shell: bash
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add "$TAURI_TARGET"
+
+      - name: Install Linux build and verification tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev libgtk-3-dev binutils gnupg
+
+      - name: Test release verification with synthetic artifacts
+        if: runner.os == 'Linux'
+        run: python -B -m unittest discover -s scripts/release
+
+      - name: Install Node.js dependencies
+        run: npm ci --include=optional --no-audit --no-fund
+
+      - name: Install verified PDFium for this target
+        shell: bash
+        env:
+          PDFIUM_TARGET: ${{ matrix.pdfium_target }}
+        run: bash scripts/install-pdfium.sh
+
+      - name: Run guardrails and native PDF tests
+        shell: bash
+        run: |
+          npm run guardrails
+          npm run test:e2e:native
+
+      - name: Build frontend and executable locally without signing credentials
+        shell: bash
+        run: |
+          npm run tauri build -- --target "$TAURI_TARGET" --no-bundle -- --locked
+          npm run guardrails:bundle:ci
+          rm -rf "src-tauri/target/$TAURI_TARGET/release/bundle"
+
+      - name: Bundle Linux installers locally
+        if: runner.os == 'Linux'
+        shell: bash
+        run: npm run tauri bundle -- --target "$TAURI_TARGET" --bundles deb,appimage
+
+      - name: Pin Windows signing certificate
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_CERTIFICATE_SHA256: ${{ vars.WINDOWS_CERTIFICATE_SHA256 }}
+        run: ./scripts/release/windows.ps1 configure
+
+      - name: Sign and bundle Windows installer locally
+        if: runner.os == 'Windows'
+        shell: bash
+        run: npm run tauri bundle -- --target "$TAURI_TARGET" --bundles msi --config src-tauri/tauri.windows.signing.json
+
+      - name: Configure macOS Developer ID
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_CERTIFICATE_SHA256: ${{ vars.APPLE_CERTIFICATE_SHA256 }}
+        run: bash scripts/release/macos-sign.sh configure
+
+      - name: Sign and bundle macOS installer locally
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          npm run tauri bundle -- --target "$TAURI_TARGET" --bundles dmg \
+            --config '{"build":{"beforeBundleCommand":"bash scripts/release/macos-sign.sh pdfium"}}'
+
+      - name: Sign and verify Linux installers
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+          LINUX_GPG_FINGERPRINT: ${{ vars.LINUX_GPG_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="$(mktemp -d "$RUNNER_TEMP/900pdf-gpg.XXXXXX")"
+          trap 'gpgconf --kill gpg-agent; rm -rf "$GNUPGHOME"' EXIT
+          test -n "$LINUX_GPG_PRIVATE_KEY"
+          printf '%s' "$LINUX_GPG_PRIVATE_KEY" | gpg --batch --import
+          unset LINUX_GPG_PRIVATE_KEY
+          python scripts/release/verify.py verify "src-tauri/target/$TAURI_TARGET/release/bundle" \
+            "$RELEASE_TARGET" "$RELEASE_TAG" verified "$RELEASE_COMMIT"
+
+      - name: Verify Windows installer and installed executable
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          WINDOWS_CERTIFICATE_SHA256: ${{ vars.WINDOWS_CERTIFICATE_SHA256 }}
+        run: |
+          python scripts/release/verify.py verify "src-tauri/target/$TAURI_TARGET/release/bundle" \
+            "$RELEASE_TARGET" "$RELEASE_TAG" verified "$RELEASE_COMMIT"
+
+      - name: Verify macOS installer and contained application
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE_SHA256: ${{ vars.APPLE_CERTIFICATE_SHA256 }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          python scripts/release/verify.py verify "src-tauri/target/$TAURI_TARGET/release/bundle" \
+            "$RELEASE_TARGET" "$RELEASE_TAG" verified "$RELEASE_COMMIT"
+
+      - name: Remove macOS signing keychain
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          keychain="$RUNNER_TEMP/900pdf-signing.keychain-db"
+          if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi
+
+      - name: Stage verified files for the draft job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-${{ matrix.label }}
+          path: verified/
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    name: Attach verified installers to a draft
+    needs: [preflight, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      RELEASE_COMMIT: ${{ needs.preflight.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: verified-*
+          path: downloads/
+
+      - name: Recheck all downloaded installers and write checksums
+        run: python3 scripts/release/verify.py collect downloads draft-assets "$RELEASE_TAG" "$RELEASE_COMMIT"
+
+      - name: Create a draft with the fully verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Refuse to attach to an existing draft or release.
+          existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.tag_name == \"$RELEASE_TAG\") | .id")"
+          test -z "$existing"
+          ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG")"
+          while [[ "$(jq -r '.object.type' <<< "$ref")" == tag ]]; do
+            ref="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$(jq -r '.object.sha' <<< "$ref")")"
+          done
+          test "$(jq -r '.object.type' <<< "$ref")" = commit
+          test "$(jq -r '.object.sha' <<< "$ref")" = "$RELEASE_COMMIT"
+
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          See the [changelog]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$RELEASE_COMMIT/CHANGELOG.md).
+
+          - Linux x64: Debian package or AppImage. Both include detached GPG signatures. The AppImage also has an embedded GPG signature.
+          - Windows x64: Authenticode-signed MSI with a signed application executable.
+          - macOS Intel and Apple Silicon: Developer ID-signed and notarized disk images and applications.
+
+          SHA-256 checksums for the attached installers and detached signatures are in \`checksums.txt\`.
+          EOF
+          prerelease=()
+          if [[ "$RELEASE_TAG" == *-* ]]; then prerelease=(--prerelease); fi
+          gh release create "$RELEASE_TAG" draft-assets/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft "${prerelease[@]}" --title "900PDF $RELEASE_TAG" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"

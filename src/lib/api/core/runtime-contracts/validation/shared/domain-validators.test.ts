@@ -1,0 +1,180 @@
+import { describe, expect, it } from 'vitest'
+import {
+  isAnnotation,
+  isAnnotationBounds,
+  isArrayOfBookmarks,
+  isArrayOfPageRanges,
+  isDocumentInfo,
+  isOutlineEntry,
+  isPageTextLayer,
+  isPdfFormFieldWidget,
+  isPdfFileConversionResult,
+  isPdfImageBatchExportResult,
+  isPdfOptimizationResult,
+  isPdfTableCsvExportResult,
+  isPdfUnsupportedConversionResult,
+  isRecentFile,
+  isSearchResult,
+  isStringRecord,
+} from './domain-validators.js'
+
+describe('api/runtime-contracts/validation/shared/domain-validators', () => {
+  it('validates basic DTO shapes', () => {
+    expect(isStringRecord({ en: 'Hello', fr: 'Bonjour' })).toBe(true)
+    expect(isStringRecord({ en: 'Hello', count: 2 })).toBe(false)
+
+    expect(isAnnotationBounds({ x: 1, y: 2, width: 3, height: 4 })).toBe(true)
+    expect(isAnnotationBounds({ x: 1, y: 2, width: 3 })).toBe(false)
+
+    expect(
+      isDocumentInfo({
+        docId: 'd1',
+        pageCount: 10,
+        title: 'Doc',
+        author: 'Author',
+        fileName: 'doc.pdf',
+        fileSize: 1024,
+        hasForms: false,
+        isEncrypted: false,
+        pdfVersion: '1.7',
+      })
+    ).toBe(true)
+    expect(isRecentFile({ path: '/tmp/a.pdf', title: 'A', lastOpened: 'now', pageCount: 2 })).toBe(
+      true
+    )
+  })
+
+  it('validates recursive and array contracts', () => {
+    expect(
+      isOutlineEntry({
+        title: 'Root',
+        pageIndex: 0,
+        level: 0,
+        children: [{ title: 'Child', pageIndex: 1, level: 1, children: [] }],
+      })
+    ).toBe(true)
+    expect(isArrayOfPageRanges([{ start: 1, end: 2 }])).toBe(true)
+    expect(
+      isArrayOfBookmarks([{ id: 'b1', docId: 'd1', pageIndex: 0, label: 'A', createdAt: 'now' }])
+    ).toBe(true)
+  })
+
+  it('validates nested response entities', () => {
+    expect(
+      isAnnotation({
+        id: 'a1',
+        docId: 'd1',
+        pageIndex: 0,
+        annotationType: 'Highlight',
+        status: 'open',
+        color: '#ff0',
+        content: null,
+        bounds: { x: 1, y: 2, width: 10, height: 10 },
+        replies: [
+          {
+            id: 'r1',
+            annotationId: 'a1',
+            author: 'Reviewer',
+            content: 'Check this',
+            createdAt: 'now',
+          },
+        ],
+        createdAt: 'now',
+        updatedAt: 'now',
+      })
+    ).toBe(true)
+
+    expect(
+      isSearchResult({
+        pageIndex: 0,
+        text: 'needle',
+        bounds: [{ x: 1, y: 1, width: 3, height: 4 }],
+      })
+    ).toBe(true)
+  })
+
+  it('validates conversion and optimization response DTOs', () => {
+    expect(
+      isPdfImageBatchExportResult({
+        outputDir: '/tmp/pages',
+        files: ['/tmp/pages/page_001.png'],
+        pageCount: 1,
+        format: 'png',
+        dpi: 144,
+      })
+    ).toBe(true)
+    expect(isPdfImageBatchExportResult({ outputDir: '/tmp/pages', files: [12] })).toBe(false)
+
+    expect(
+      isPdfTableCsvExportResult({
+        outputPath: '/tmp/tables.csv',
+        pageCount: 2,
+        tableCount: 1,
+        rowCount: 3,
+        bestEffort: true,
+        heuristic: 'delimiter-based rows',
+      })
+    ).toBe(true)
+
+    expect(
+      isPdfFileConversionResult({
+        outputPath: '/tmp/out.pdf',
+        pageCount: 1,
+        sourceCount: 1,
+        warnings: ['Converted as plain text.'],
+      })
+    ).toBe(true)
+
+    expect(
+      isPdfOptimizationResult({
+        outputPath: '/tmp/optimized.pdf',
+        quality: 'lossless',
+        beforeBytes: 2000,
+        afterBytes: 1800,
+        bytesSaved: 200,
+        supported: true,
+        warnings: [],
+      })
+    ).toBe(true)
+
+    expect(
+      isPdfUnsupportedConversionResult({
+        outputPath: null,
+        supported: false,
+        reason: 'PDF-to-DOCX reconstruction is unsupported.',
+      })
+    ).toBe(true)
+    expect(
+      isPdfUnsupportedConversionResult({
+        supported: false,
+        reason: 'Missing explicit output path boundary.',
+      })
+    ).toBe(false)
+  })
+})
+
+it('validates whether a form widget was clipped by the page crop', () => {
+  const widget = {
+    pageIndex: 0,
+    rect: { left: 0, bottom: 20, right: 40, top: 50 },
+    exportValue: null,
+  }
+  expect(isPdfFormFieldWidget({ ...widget, clipped: true })).toBe(true)
+  expect(isPdfFormFieldWidget({ ...widget, clipped: false })).toBe(true)
+  expect(isPdfFormFieldWidget({ ...widget, clipped: 'false' })).toBe(false)
+})
+
+it('accepts quarter-turns only for text and form orientation', () => {
+  for (const rotation of [0, 90, 180, 270, -90, 45, 360, '90', null]) {
+    const valid = [0, 90, 180, 270].some(angle => angle === rotation)
+    expect(isPageTextLayer({ pageIndex: 0, spans: [], rotation })).toBe(valid)
+    expect(
+      isPdfFormFieldWidget({
+        pageIndex: 0,
+        rect: { left: 10, bottom: 20, right: 40, top: 50 },
+        exportValue: null,
+        rotation,
+      })
+    ).toBe(valid)
+  }
+})

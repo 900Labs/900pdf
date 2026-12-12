@@ -1,0 +1,97 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  API_COMPATIBILITY_MANIFEST,
+  API_MANIFEST_MISMATCH_CODE,
+  API_RUNTIME_PROTOCOL_VERSION,
+} from '$lib/contracts/governance/api.js'
+
+const invokeMock = vi.fn()
+const resultGuardMock = vi.fn()
+const schemaHandshakeMock = vi.fn()
+
+vi.mock('@tauri-apps/api', () => ({
+  core: {
+    invoke: (...args: unknown[]) => invokeMock(...args),
+  },
+}))
+
+vi.mock('../core/runtime-contracts/validation/schema-registry.js', () => ({
+  assertRuntimeSchemaHandshake: () => schemaHandshakeMock(),
+  getCommandSchema: () => ({
+    result: (value: unknown) => resultGuardMock(value),
+  }),
+}))
+
+function loadHandshakeModule() {
+  vi.resetModules()
+  return import('./handshake.js')
+}
+
+describe('api protocol handshake', () => {
+  beforeEach(() => {
+    invokeMock.mockReset()
+    resultGuardMock.mockReset()
+    resultGuardMock.mockReturnValue(true)
+    schemaHandshakeMock.mockReset()
+  })
+
+  it('loads and validates the runtime manifest shape', async () => {
+    const manifest = {
+      commandContractVersion: API_COMPATIBILITY_MANIFEST.commandContractVersion,
+      pdfContractVersion: API_COMPATIBILITY_MANIFEST.pdfContractVersion,
+      runtimeProtocolVersion: API_RUNTIME_PROTOCOL_VERSION,
+    }
+    invokeMock.mockResolvedValue(manifest)
+
+    const { fetchApiCompatibilityManifest } = await loadHandshakeModule()
+    await expect(fetchApiCompatibilityManifest()).resolves.toEqual(manifest)
+    expect(invokeMock).toHaveBeenCalledWith('get_api_contract_manifest')
+    expect(schemaHandshakeMock).toHaveBeenCalledTimes(1)
+    expect(resultGuardMock).toHaveBeenCalledWith(manifest)
+  })
+
+  it('rejects invalid manifest payloads before contract comparison', async () => {
+    invokeMock.mockResolvedValue({ invalid: true })
+    resultGuardMock.mockReturnValue(false)
+
+    const { fetchApiCompatibilityManifest } = await loadHandshakeModule()
+    await expect(fetchApiCompatibilityManifest()).rejects.toMatchObject({
+      code: 'runtime_contract_validation_failed',
+      details: {
+        kind: 'compatibility_manifest_payload_invalid',
+        command: 'get_api_contract_manifest',
+      },
+    })
+  })
+
+  it('caches a successful compatibility contract assertion', async () => {
+    invokeMock.mockResolvedValue({
+      commandContractVersion: API_COMPATIBILITY_MANIFEST.commandContractVersion,
+      pdfContractVersion: API_COMPATIBILITY_MANIFEST.pdfContractVersion,
+      runtimeProtocolVersion: API_RUNTIME_PROTOCOL_VERSION,
+    })
+
+    const { assertApiCompatibilityContract } = await loadHandshakeModule()
+    await assertApiCompatibilityContract()
+    await assertApiCompatibilityContract()
+
+    expect(invokeMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports manifest mismatches with the compatibility code', async () => {
+    invokeMock.mockResolvedValue({
+      commandContractVersion: API_COMPATIBILITY_MANIFEST.commandContractVersion + 1,
+      pdfContractVersion: API_COMPATIBILITY_MANIFEST.pdfContractVersion,
+      runtimeProtocolVersion: API_RUNTIME_PROTOCOL_VERSION,
+    })
+
+    const { assertApiCompatibilityContract } = await loadHandshakeModule()
+    await expect(assertApiCompatibilityContract()).rejects.toMatchObject({
+      code: 'runtime_contract_validation_failed',
+      details: {
+        kind: 'compatibility_manifest_mismatch',
+        sourceCode: API_MANIFEST_MISMATCH_CODE,
+      },
+    })
+  })
+})

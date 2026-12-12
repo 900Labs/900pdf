@@ -1,0 +1,18 @@
+/**
+ * app.css — Global stylesheet entrypoint for 900PDF.
+ *
+ * We keep this file intentionally small so the global style surface stays
+ * navigable. Each imported partial groups a coherent set of concerns:
+ * tokens, foundations, shared component primitives, and utility helpers.
+ */
+
+@import './styles/tokens.css';
+@import './styles/foundations.css';
+@import './styles/components.css';
+@import './styles/utilities.css';
+
+:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+  border-radius: var(--border-radius-sm);
+}

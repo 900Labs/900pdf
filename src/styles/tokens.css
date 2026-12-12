@@ -1,0 +1,8 @@
+/**
+ * Token entrypoint kept intentionally small.
+ * Split by concern so theme and scale changes stay reviewable.
+ */
+
+@import './tokens/light-theme.css';
+@import './tokens/dark-theme.css';
+@import './tokens/scale.css';

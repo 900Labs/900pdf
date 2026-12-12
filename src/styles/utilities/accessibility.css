@@ -1,0 +1,101 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   9d. ACCESSIBILITY AND OUTPUT GUARDS
+   ───────────────────────────────────────────────────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  @page {
+    margin: 0.35in;
+  }
+
+  .toolbar,
+  .sidebar,
+  .search-panel,
+  .app-shell > :not(.app-body),
+  .app-sidebar-region,
+  .toast-container,
+  .page-number-label,
+  .modal-backdrop {
+    display: none !important;
+  }
+
+  /* The desktop shell is a viewport-sized grid. Let the browser paginate
+     through every ancestor of the selected frames, including offscreen pages. */
+  body,
+  .app-shell,
+  .app-body,
+  .app-viewer-region,
+  .viewer-container,
+  .viewer-scroll,
+  .viewer-content {
+    display: block !important;
+    width: auto !important;
+    min-width: 0 !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: white !important;
+  }
+
+  .page-wrapper[data-print-hidden='true'] {
+    display: none !important;
+  }
+
+  .page-wrapper {
+    margin-inline: auto;
+    overflow: hidden;
+    break-inside: avoid;
+  }
+
+  /* The final selected page can be followed by hidden pages or spacers. */
+  .page-wrapper[data-print-hidden='false'] ~ .page-wrapper[data-print-hidden='false'] {
+    break-before: page;
+    page-break-before: always;
+  }
+
+  .page-frame {
+    box-shadow: none !important;
+    margin-inline: auto !important;
+  }
+
+  :root[data-print-fit='fit-page'] .page-frame,
+  :root[data-print-fit='fit-width'] .page-frame,
+  :root[data-print-fit='custom-scale'] .page-frame {
+    transform: scale(var(--print-scale, 1));
+    transform-origin: top center;
+  }
+
+  :root[data-print-fit='fit-page'] .page-frame {
+    max-width: calc(100vw - 0.7in);
+    max-height: calc(100vh - 0.7in);
+  }
+
+  :root[data-print-fit='fit-width'] .page-frame {
+    max-width: calc(100vw - 0.7in);
+  }
+
+  :root[data-print-fit='actual-size'] .page-frame {
+    max-width: none;
+    max-height: none;
+    transform: none;
+  }
+
+  /* Scaling only the painted frame can clip the end of a tall page when
+     it spans multiple sheets. Scale layout and overlays together instead. */
+  @supports (zoom: 1) {
+    :root[data-print-fit] .print-page-frame {
+      transform: none;
+      zoom: var(--print-scale, 1);
+    }
+  }
+}

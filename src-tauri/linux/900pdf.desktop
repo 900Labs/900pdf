@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=900PDF
+Comment=Offline PDF viewer and editor
+Exec={{exec}} %F
+Icon={{icon}}
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;

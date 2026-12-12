@@ -1,0 +1,10 @@
+/**
+ * Shared component styles are broken into smaller partials so the global UI
+ * surface stays reviewable as the app grows.
+ */
+
+@import './components/chrome.css';
+@import './components/forms.css';
+@import './components/overlays.css';
+@import './components/feedback.css';
+@import './components/navigation.css';

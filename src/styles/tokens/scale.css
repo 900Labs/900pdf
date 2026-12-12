@@ -1,0 +1,99 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   2. TYPOGRAPHY AND LAYOUT TOKENS
+   ───────────────────────────────────────────────────────────────────────────── */
+
+:root {
+  /**
+   * System font stack — ordered by platform preference.
+   * No external fonts. This is intentional for offline-first use.
+   *
+   * - macOS/iOS:   -apple-system, BlinkMacSystemFont
+   * - Windows:     'Segoe UI'
+   * - Android:     Roboto
+   * - Linux:       Ubuntu, Cantarell, 'Open Sans'
+   * - Fallback:    'Helvetica Neue', Arial, sans-serif
+   */
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Ubuntu, Cantarell, 'Open Sans',
+    'Helvetica Neue', Arial, sans-serif;
+
+  --font-mono:
+    'SF Mono', 'Fira Code', 'Fira Mono', 'Roboto Mono', 'Cascadia Code', 'Consolas',
+    'Liberation Mono', 'Courier New', Courier, monospace;
+
+  /* ── Type scale (fluid, clamped) ────────────────────────────────────────── */
+  --text-xs: 11px; /* Metadata, captions, badge counts */
+  --text-sm: 12px; /* Toolbar labels, list items, form labels */
+  --text-base: 13px; /* Primary body copy in panels */
+  --text-md: 14px; /* Slightly larger body copy */
+  --text-lg: 16px; /* Section headings, modal titles */
+  --text-xl: 20px; /* Welcome screen headline */
+  --text-2xl: 26px; /* App name display */
+
+  /* ── Line heights ────────────────────────────────────────────────────────── */
+  --leading-tight: 1.2;
+  --leading-snug: 1.35;
+  --leading-normal: 1.5;
+  --leading-relaxed: 1.65;
+
+  /* ── Font weights ────────────────────────────────────────────────────────── */
+  --weight-normal: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+
+  /* ── Letter spacing ─────────────────────────────────────────────────────── */
+  --tracking-tight: -0.02em;
+  --tracking-normal: 0em;
+  --tracking-wide: 0.04em;
+  --tracking-wider: 0.08em;
+
+  /* ── Spacing scale (4px base unit) ─────────────────────────────────────── */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 14px;
+  --space-8: 16px;
+  --space-9: 18px;
+  --space-10: 20px;
+  --space-12: 24px;
+  --space-16: 32px;
+  --space-20: 40px;
+  --space-24: 48px;
+  --space-32: 64px;
+
+  /* ── Layout geometry ─────────────────────────────────────────────────────── */
+  --toolbar-height: 44px;
+  --sidebar-width-default: 260px;
+  --sidebar-width-min: 180px;
+  --sidebar-width-max: 480px;
+  --thumbnail-width: 120px;
+  --page-gap: 24px; /* Gap between PDF pages in viewer */
+
+  /* ── Z-index layers ─────────────────────────────────────────────────────── */
+  --z-base: 0;
+  --z-raised: 10;
+  --z-sidebar: 20;
+  --z-toolbar: 30;
+  --z-overlay: 40;
+  --z-modal: 50;
+  --z-tooltip: 60;
+  --z-toast: 70;
+
+  /* ── Transition defaults ─────────────────────────────────────────────────── */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  --duration-fast: 120ms;
+  --duration-normal: 200ms;
+  --duration-slow: 320ms;
+  --duration-lazy: 480ms;
+
+  --transition-default: var(--duration-normal) var(--ease-out);
+}

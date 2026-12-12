@@ -1,0 +1,46 @@
+# EditorConfig — https://editorconfig.org
+# Ensures consistent indentation and line endings across editors and operating systems.
+
+root = true
+
+# ── Defaults for all files ──────────────────────────────────────────────────
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+# ── Rust ────────────────────────────────────────────────────────────────────
+[*.rs]
+indent_size = 4
+max_line_length = 100
+
+# ── Markdown ─────────────────────────────────────────────────────────────────
+# Trailing whitespace is significant in Markdown (two spaces = hard line break)
+[*.md]
+trim_trailing_whitespace = false
+max_line_length = off
+
+# ── YAML ─────────────────────────────────────────────────────────────────────
+[*.{yml,yaml}]
+indent_size = 2
+
+# ── JSON ─────────────────────────────────────────────────────────────────────
+[*.json]
+indent_size = 2
+insert_final_newline = false
+
+# ── TOML (Cargo.toml, tauri.conf.toml) ───────────────────────────────────────
+[*.toml]
+indent_size = 4
+
+# ── Shell scripts ────────────────────────────────────────────────────────────
+[*.{sh,bash}]
+indent_size = 2
+end_of_line = lf
+
+# ── Windows batch files ───────────────────────────────────────────────────────
+[*.{cmd,bat}]
+end_of_line = crlf

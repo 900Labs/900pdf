@@ -1,0 +1,12 @@
+* text=auto eol=lf
+
+*.pdf binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.icns binary
+
+# Preserve upstream PDFium notice bytes and their original whitespace.
+src-tauri/resources/pdfium/notices/** -text whitespace=-blank-at-eol,-blank-at-eof,cr-at-eol

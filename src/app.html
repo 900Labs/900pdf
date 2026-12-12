@@ -1,0 +1,186 @@
+<!doctype html>
+<!--
+  app.html — SvelteKit shell document for 900PDF.
+
+  This is the outermost HTML wrapper that SvelteKit injects all page content
+  into at build time via its body placeholder. Because 900PDF runs entirely
+  inside a Tauri WebView there is no remote server, no CDN, and no external
+  font loading — everything is local.
+
+  Security notes:
+  - No inline scripts other than what SvelteKit generates.
+  - Meta CSP hints are provided via the <meta> tag below; the stricter policy
+    is enforced by Tauri's allowlist in tauri.conf.json.
+  - theme-color is set to the primary teal to match OS chrome on supported
+    platforms.
+-->
+<html lang="en" data-theme="system">
+  <head>
+    <meta charset="utf-8" />
+
+    <!--
+      Content Security Policy for the WebView.
+      - default-src 'self'       : only local resources by default
+      - script-src 'self' 'unsafe-inline' : SvelteKit injects a small inline bootstrap script
+      - style-src 'self' 'unsafe-inline' : SvelteKit injects critical CSS inline
+      - img-src 'self' data:     : allow data: URIs for base64 page renders
+      - connect-src 'self' tauri: ipc:  : Tauri IPC bridge
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' tauri: ipc: https://ipc.localhost"
+    />
+
+    <!-- Responsive viewport — critical for Tauri window resizing -->
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <!--
+      Disable the iOS/macOS text size adjustment that kicks in after rotation.
+      Desktop-first app; we handle our own zoom.
+    -->
+    <meta name="format-detection" content="telephone=no" />
+
+    <!-- App title — also used by the OS window manager -->
+    <title>900PDF</title>
+
+    <script>
+      {
+        const startupGuardVersion = 'resize-startup-guard-v3'
+        let startupFailureReported = false
+        window.__NINEHUNDREDPDF_FRONTEND_READY__ = false
+
+        const toStartupErrorText = (error, depth = 0) => {
+          if (depth > 4 || error == null) return ''
+          if (error instanceof Error) {
+            return [error.name, error.message, error.stack].filter(Boolean).join('\n')
+          }
+          if (typeof error === 'string') return error
+          if (typeof error !== 'object') return String(error)
+
+          const record = error
+          const nested = [record.message, record.reason, record.error, record.cause]
+            .map(value => toStartupErrorText(value, depth + 1))
+            .filter(Boolean)
+            .join('\n')
+
+          let serialized = ''
+          try {
+            serialized = JSON.stringify(error)
+          } catch {
+            serialized = String(error)
+          }
+
+          return [nested, serialized].filter(Boolean).join('\n')
+        }
+
+        const isBenignResizeObserverLoopError = error => {
+          return toStartupErrorText(error).toLowerCase().includes('resizeobserver loop')
+        }
+
+        const showStartupError = (title, error) => {
+          if (isBenignResizeObserverLoopError(error)) {
+            console.debug(`[900PDF:${startupGuardVersion}] Ignored ResizeObserver loop notice`)
+            return
+          }
+
+          if (window.__NINEHUNDREDPDF_FRONTEND_READY__) {
+            console.error(`[900PDF:${startupGuardVersion}] Runtime error after startup:`, error)
+            return
+          }
+
+          // Preserve the first failure; follow-on module errors can obscure its cause.
+          if (startupFailureReported) return
+          startupFailureReported = true
+          const details = toStartupErrorText(error)
+
+          const renderError = () => {
+            if (window.__NINEHUNDREDPDF_FRONTEND_READY__) return
+            const main = document.createElement('main')
+            main.style.cssText =
+              'font-family: ui-monospace, SFMono-Regular, Menlo, monospace; padding: 24px; color: #f9fafb; background: #111827; min-height: 100vh; box-sizing: border-box;'
+
+            const heading = document.createElement('h1')
+            heading.style.cssText = 'font-size: 18px; margin: 0 0 12px;'
+            heading.textContent = title
+
+            const message = document.createElement('p')
+            message.style.cssText = 'margin: 0 0 16px; color: #d1d5db;'
+            message.textContent = `900PDF failed during frontend startup. ${startupGuardVersion}`
+
+            const detailBlock = document.createElement('pre')
+            detailBlock.style.cssText =
+              'white-space: pre-wrap; word-break: break-word; margin: 0; padding: 16px; border-radius: 8px; background: #030712; color: #fca5a5;'
+            detailBlock.textContent = details
+
+            main.append(heading, message, detailBlock)
+            document.body.replaceChildren(main)
+          }
+
+          if (document.body) {
+            renderError()
+          } else {
+            window.addEventListener('DOMContentLoaded', renderError, { once: true })
+          }
+        }
+
+        window.addEventListener(
+          'error',
+          event => {
+            if (
+              isBenignResizeObserverLoopError(event.message) ||
+              isBenignResizeObserverLoopError(event.error)
+            ) {
+              event.preventDefault()
+              event.stopImmediatePropagation()
+              return
+            }
+
+            showStartupError('Unhandled error', event.error ?? event.message)
+          },
+          { capture: true }
+        )
+
+        window.addEventListener('unhandledrejection', event => {
+          if (isBenignResizeObserverLoopError(event.reason)) {
+            event.preventDefault()
+            return
+          }
+
+          showStartupError('Unhandled promise rejection', event.reason)
+        })
+
+        window.onerror = (message, source, line, column, error) => {
+          if (isBenignResizeObserverLoopError(error ?? message)) {
+            return true
+          }
+
+          if (!window.__NINEHUNDREDPDF_FRONTEND_READY__) {
+            showStartupError('Unhandled error', error ?? message)
+            return true
+          }
+
+          return false
+        }
+
+        window.onunhandledrejection = event => {
+          if (isBenignResizeObserverLoopError(event.reason)) {
+            event.preventDefault()
+          }
+        }
+      }
+    </script>
+
+    <!--
+      Preload hint for the system-font stack.
+      No actual font files are fetched — the system fonts are already cached
+      by the OS. This comment documents the intent.
+    -->
+
+    %sveltekit.head%
+  </head>
+
+  <body data-sveltekit-preload-data="hover">
+    <!-- SvelteKit renders the application tree here -->
+    <div style="display: contents">%sveltekit.body%</div>
+  </body>
+</html>

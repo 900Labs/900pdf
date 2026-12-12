@@ -1,0 +1,67 @@
+{
+  "name": "900pdf",
+  "version": "1.0.0",
+  "description": "An offline-first PDF viewer & editor for developing nations",
+  "license": "Apache-2.0",
+  "author": "900 Labs <hello@900labs.com>",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/900Labs/900pdf"
+  },
+  "scripts": {
+    "dev": "vite dev",
+    "build": "vite build",
+    "preview": "vite preview",
+    "guardrails": "npm run guardrails:runtime && npm run guardrails:release && npm run guardrails:deps && npm run guardrails:policy && npm run guardrails:pdfium",
+    "guardrails:runtime": "node scripts/quality/check-runtime-compat.mjs",
+    "guardrails:release": "node scripts/quality/check-release-workflow.mjs",
+    "guardrails:deps": "node scripts/quality/check-dependency-budget.mjs",
+    "guardrails:pdfium": "node --test scripts/stage-pdfium.test.mjs",
+    "guardrails:policy": "node scripts/quality/check-policy-release-hardening.mjs",
+    "guardrails:bundle": "node scripts/quality/check-build-budget.mjs",
+    "guardrails:bundle:ci": "node scripts/quality/check-build-budget.mjs --ci",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+    "lint": "npm run lint:eslint",
+    "lint:eslint": "svelte-kit sync && eslint . --max-warnings=0",
+    "lint:format": "prettier --check .",
+    "format": "prettier --write .",
+    "tauri": "node scripts/tauri-staged.mjs",
+    "tauri:dev": "node scripts/tauri-staged.mjs dev",
+    "tauri:build": "node scripts/tauri-staged.mjs build",
+    "pdfium:install": "bash scripts/install-pdfium.sh",
+    "test": "vitest",
+    "test:e2e": "playwright test",
+    "test:e2e:native": "cargo test --manifest-path src-tauri/Cargo.toml --test native_pdf_smoke --test page_structure -- --test-threads=1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.58.2",
+    "@sveltejs/adapter-static": "^4.0.1",
+    "@sveltejs/kit": "^3.5.2",
+    "@sveltejs/vite-plugin-svelte": "^7.0.0",
+    "@tauri-apps/cli": "2.13.0",
+    "@types/node": "^20.0.0",
+    "@typescript-eslint/parser": "^8.56.1",
+    "eslint": "^10.16.0",
+    "eslint-config-prettier": "^10.1.8",
+    "eslint-plugin-svelte": "^3.15.0",
+    "globals": "^17.4.0",
+    "happy-dom": "^21.0.4",
+    "prettier": "^3.0.0",
+    "prettier-plugin-svelte": "^3.0.0",
+    "svelte": "^5.0.0",
+    "svelte-check": "^4.0.0",
+    "typescript": "^6.0.0",
+    "vite": "^8.0.12",
+    "vitest": "^4.1.12"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0",
+    "@tauri-apps/plugin-dialog": "2.9.0"
+  },
+  "type": "module",
+  "engines": {
+    "node": "^22.17.0 || ^24.0.0"
+  }
+}

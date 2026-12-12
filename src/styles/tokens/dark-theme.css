@@ -1,0 +1,72 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   1b. DARK MODE TOKENS
+   ───────────────────────────────────────────────────────────────────────────── */
+
+[data-theme='dark'] {
+  /* ── Surfaces ── */
+  --surface-app: #1a1d22;
+  --surface-panel: #20242b;
+  --surface-toolbar: #20242b;
+  --surface-viewer: #141720;
+  --surface-page: #ffffff;
+  --surface-modal: #282d35;
+  --surface-overlay: rgba(0, 0, 0, 0.65);
+  --surface-input: #2a2f38;
+  --surface-hover: rgba(255, 255, 255, 0.05);
+  --surface-active: rgba(32, 128, 141, 0.18);
+  --surface-selected: rgba(32, 128, 141, 0.28);
+  --surface-tooltip: #3a3f4a;
+
+  /* ── Borders ── */
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-default: rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.18);
+
+  /* ── Text ── */
+  --text-primary: #e8eaed;
+  --text-secondary: #9aa1a8;
+  --text-tertiary: #6c737a;
+  --text-disabled: #4e555c;
+  --text-inverse: #12181f;
+  --text-accent: var(--color-primary-300);
+  --text-danger: #ef9a9a;
+  --text-success: #a5d6a7;
+  --text-warning: #ffcc80;
+
+  /* ── Icons ── */
+  --icon-default: #9aa1a8;
+  --icon-muted: #6c737a;
+  --icon-accent: var(--color-primary-400);
+
+  /* ── Buttons ── */
+  --btn-primary-bg: var(--color-primary-500);
+  --btn-primary-bg-hover: var(--color-primary-400);
+  --btn-primary-bg-press: var(--color-primary-600);
+
+  --btn-secondary-bg: transparent;
+  --btn-secondary-bg-hover: rgba(255, 255, 255, 0.07);
+  --btn-secondary-bg-press: rgba(255, 255, 255, 0.12);
+  --btn-secondary-text: #c8cdd2;
+  --btn-secondary-border: rgba(255, 255, 255, 0.15);
+
+  --btn-ghost-bg: transparent;
+  --btn-ghost-bg-hover: rgba(255, 255, 255, 0.07);
+  --btn-ghost-bg-press: rgba(255, 255, 255, 0.12);
+  --btn-ghost-text: #9aa1a8;
+
+  /* ── Shadows ── */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.2);
+  --shadow-lg: 0 4px 16px rgba(0, 0, 0, 0.45), 0 2px 4px rgba(0, 0, 0, 0.25);
+  --shadow-xl: 0 8px 32px rgba(0, 0, 0, 0.55), 0 4px 8px rgba(0, 0, 0, 0.35);
+  --shadow-page: 0 2px 12px rgba(0, 0, 0, 0.55);
+
+  /* ── Scrollbar ── */
+  --scrollbar-track: #1a1d22;
+  --scrollbar-thumb: #3a3f4a;
+  --scrollbar-thumb-hover: #4a515c;
+
+  /* ── Selection ── */
+  --selection-bg: rgba(32, 128, 141, 0.35);
+  --selection-text: #e8eaed;
+}

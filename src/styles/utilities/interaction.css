@@ -1,0 +1,36 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   9c. INTERACTION STATES
+   ───────────────────────────────────────────────────────────────────────────── */
+
+.drag-over {
+  outline: 2px dashed var(--color-primary-400);
+  outline-offset: -2px;
+  background-color: var(--surface-active);
+}
+
+.dragging {
+  opacity: 0.5;
+  cursor: grabbing !important;
+}
+
+/*
+ * 900PDF minimum: 800px (Tauri minimum window width).
+ * No mobile layout — this is a desktop-only application.
+ * Breakpoints are for window resizing, not device types.
+ */
+@media (max-width: 1024px) {
+  .toolbar-btn .btn-label {
+    display: none;
+  }
+
+  :root {
+    --sidebar-width-default: 220px;
+  }
+}
+
+@media (max-width: 900px) {
+  :root {
+    --toolbar-height: 40px;
+    --space-8: 12px;
+  }
+}

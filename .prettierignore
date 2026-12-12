@@ -1,0 +1,33 @@
+# Prettier will not format these files.
+# Markdown is intentionally excluded — formatting prose automatically
+# tends to reflow sentences and break things. Keep markdown manual.
+
+# Build outputs
+build/
+dist/
+.svelte-kit/
+
+# Dependencies
+node_modules/
+
+# Rust build output
+target/
+src-tauri/target/
+
+# Vendored Rust dependencies
+src-tauri/vendor/
+
+# Test artifacts
+test-results/
+
+# Local editor state
+/.kilo/
+
+# Unmodified third-party notices
+/src-tauri/resources/pdfium/notices/
+
+# Markdown — format manually for better readability
+*.md
+
+# Auto-generated files
+src-tauri/gen/

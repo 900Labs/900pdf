@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "networkDisabled": true,
+  "allowedPaths": {
+    "mode": "explicitAllowlist",
+    "paths": ["/Users/Shared/900PDF"],
+    "locked": true
+  },
+  "ocrAvailability": {
+    "enabled": false,
+    "locked": true
+  },
+  "signingPolicy": {
+    "requireSignedReleases": true,
+    "requireSignedPlugins": true,
+    "allowUnsignedPlugins": false,
+    "locked": true
+  },
+  "updatePolicy": {
+    "mode": "manualOnly",
+    "automaticChecks": false,
+    "locked": true
+  },
+  "pluginPolicy": {
+    "runtimeEnabled": true,
+    "executionAllowed": true,
+    "allowedPluginIds": ["org.school.approved-sidebar"],
+    "allowedCapabilities": ["document.read", "ui.sidebar"],
+    "locked": true
+  }
+}

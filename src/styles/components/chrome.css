@@ -1,0 +1,109 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   8a. APP CHROME
+   ───────────────────────────────────────────────────────────────────────────── */
+
+.panel {
+  background-color: var(--surface-panel);
+  border-right: var(--border-width) solid var(--border-default);
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  height: var(--toolbar-height);
+  background-color: var(--surface-toolbar);
+  border-bottom: var(--border-width) solid var(--border-default);
+  padding: 0 var(--space-4);
+  gap: var(--space-2);
+  flex-shrink: 0;
+  z-index: var(--z-toolbar);
+}
+
+.toolbar-sep {
+  width: 1px;
+  height: 20px;
+  background-color: var(--border-default);
+  flex-shrink: 0;
+  margin: 0 var(--space-2);
+}
+
+.toolbar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: 30px;
+  min-width: 30px;
+  padding: 0 var(--space-3);
+  border-radius: var(--border-radius-sm);
+  color: var(--btn-ghost-text);
+  background-color: var(--btn-ghost-bg);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+  position: relative;
+}
+
+.toolbar-btn:hover {
+  background-color: var(--btn-ghost-bg-hover);
+  color: var(--text-primary);
+}
+
+.toolbar-btn:active {
+  background-color: var(--btn-ghost-bg-press);
+}
+
+.toolbar-btn:disabled,
+.toolbar-btn[aria-disabled='true'] {
+  opacity: 0.4;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.toolbar-btn.active,
+.toolbar-btn[aria-pressed='true'] {
+  background-color: var(--surface-active);
+  color: var(--text-accent);
+}
+
+.toolbar-btn.primary {
+  background-color: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+}
+
+.toolbar-btn.primary:hover {
+  background-color: var(--btn-primary-bg-hover);
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--border-radius-sm);
+  color: var(--icon-default);
+  background-color: transparent;
+  flex-shrink: 0;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.icon-btn:hover {
+  background-color: var(--btn-ghost-bg-hover);
+  color: var(--text-primary);
+}
+
+.icon-btn:active {
+  background-color: var(--btn-ghost-bg-press);
+}
+
+.icon-btn.active {
+  background-color: var(--surface-active);
+  color: var(--text-accent);
+}

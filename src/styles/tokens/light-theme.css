@@ -1,0 +1,130 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   1. DESIGN TOKENS — light mode (default)
+   ───────────────────────────────────────────────────────────────────────────── */
+
+:root,
+[data-theme='light'] {
+  /* ── Primary accent palette (teal) ───────────────────────────────────────── */
+  --color-primary-50: #e6f4f6;
+  --color-primary-100: #c2e4e8;
+  --color-primary-200: #96cfd5;
+  --color-primary-300: #63b9c2;
+  --color-primary-400: #3aa6b0;
+  --color-primary-500: #20808d; /* Brand primary */
+  --color-primary-600: #1a6d79;
+  --color-primary-700: #135965;
+  --color-primary-800: #0e4652;
+  --color-primary-900: #07323e;
+
+  /* ── Neutral surface palette (gray) ─────────────────────────────────────── */
+  --color-neutral-0: #ffffff;
+  --color-neutral-50: #f8f9fa;
+  --color-neutral-100: #f1f3f4;
+  --color-neutral-150: #eaecee;
+  --color-neutral-200: #e2e5e8;
+  --color-neutral-300: #c8cdd2;
+  --color-neutral-400: #9aa1a8;
+  --color-neutral-500: #6c737a;
+  --color-neutral-600: #4e555c;
+  --color-neutral-700: #363c42;
+  --color-neutral-800: #23282e;
+  --color-neutral-900: #12181f;
+
+  /* ── Semantic colors ─────────────────────────────────────────────────────── */
+  --color-success-50: #e8f5e9;
+  --color-success-500: #2e7d32;
+  --color-success-600: #1b5e20;
+
+  --color-warning-50: #fff8e1;
+  --color-warning-500: #f57c00;
+  --color-warning-600: #e65100;
+
+  --color-danger-50: #fce4ec;
+  --color-danger-500: #c62828;
+  --color-danger-600: #b71c1c;
+
+  --color-info-50: #e3f2fd;
+  --color-info-500: #1565c0;
+
+  /* ── Surfaces ────────────────────────────────────────────────────────────── */
+  --surface-app: var(--color-neutral-100); /* App background */
+  --surface-panel: var(--color-neutral-0); /* Sidebar, panels */
+  --surface-toolbar: var(--color-neutral-0); /* Top toolbar */
+  --surface-viewer: var(--color-neutral-200); /* PDF viewer background */
+  --surface-page: var(--color-neutral-0); /* PDF page background */
+  --surface-modal: var(--color-neutral-0); /* Modal dialogs */
+  --surface-overlay: rgba(0, 0, 0, 0.45); /* Modal backdrop */
+  --surface-input: var(--color-neutral-0); /* Form inputs */
+  --surface-hover: var(--color-neutral-100); /* Hover states */
+  --surface-active: var(--color-primary-50); /* Active/selected */
+  --surface-selected: var(--color-primary-100); /* Selected items */
+  --surface-tooltip: var(--color-neutral-800); /* Tooltips */
+
+  /* ── Borders ─────────────────────────────────────────────────────────────── */
+  --border-subtle: var(--color-neutral-150);
+  --border-default: var(--color-neutral-200);
+  --border-strong: var(--color-neutral-300);
+  --border-focus: var(--color-primary-500);
+  --border-radius-sm: 3px;
+  --border-radius-md: 6px;
+  --border-radius-lg: 10px;
+  --border-radius-xl: 16px;
+  --border-width: 1px;
+
+  /* ── Text colors ─────────────────────────────────────────────────────────── */
+  --text-primary: var(--color-neutral-900);
+  --text-secondary: var(--color-neutral-600);
+  --text-tertiary: var(--color-neutral-400);
+  --text-disabled: var(--color-neutral-300);
+  --text-inverse: var(--color-neutral-0);
+  --text-accent: var(--color-primary-600);
+  --text-danger: var(--color-danger-600);
+  --text-success: var(--color-success-600);
+  --text-warning: var(--color-warning-600);
+  --text-on-primary: #ffffff;
+  --text-tooltip: var(--color-neutral-0);
+
+  /* ── Icon colors ─────────────────────────────────────────────────────────── */
+  --icon-default: var(--color-neutral-600);
+  --icon-muted: var(--color-neutral-400);
+  --icon-accent: var(--color-primary-500);
+  --icon-on-dark: var(--color-neutral-0);
+
+  /* ── Interactive component colors ───────────────────────────────────────── */
+  --btn-primary-bg: var(--color-primary-500);
+  --btn-primary-bg-hover: var(--color-primary-600);
+  --btn-primary-bg-press: var(--color-primary-700);
+  --btn-primary-text: #ffffff;
+
+  --btn-secondary-bg: transparent;
+  --btn-secondary-bg-hover: var(--color-neutral-100);
+  --btn-secondary-bg-press: var(--color-neutral-200);
+  --btn-secondary-text: var(--color-neutral-700);
+  --btn-secondary-border: var(--color-neutral-300);
+
+  --btn-ghost-bg: transparent;
+  --btn-ghost-bg-hover: var(--color-neutral-100);
+  --btn-ghost-bg-press: var(--color-neutral-200);
+  --btn-ghost-text: var(--color-neutral-600);
+
+  --btn-danger-bg: var(--color-danger-500);
+  --btn-danger-bg-hover: var(--color-danger-600);
+  --btn-danger-text: #ffffff;
+
+  /* ── Shadows ─────────────────────────────────────────────────────────────── */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-lg: 0 4px 16px rgba(0, 0, 0, 0.1), 0 2px 4px rgba(0, 0, 0, 0.06);
+  --shadow-xl: 0 8px 32px rgba(0, 0, 0, 0.12), 0 4px 8px rgba(0, 0, 0, 0.08);
+  --shadow-page: 0 2px 12px rgba(0, 0, 0, 0.15); /* PDF page shadow */
+
+  /* ── Scrollbar ───────────────────────────────────────────────────────────── */
+  --scrollbar-track: var(--color-neutral-100);
+  --scrollbar-thumb: var(--color-neutral-300);
+  --scrollbar-thumb-hover: var(--color-neutral-400);
+  --scrollbar-width: 8px;
+
+  /* ── Selection highlight ─────────────────────────────────────────────────── */
+  --selection-bg: rgba(32, 128, 141, 0.25);
+  --selection-text: var(--color-neutral-900);
+}

@@ -1,0 +1,88 @@
+[package]
+name = "ninehundredpdf"
+version = "1.0.0"
+description = "An offline-first PDF viewer & editor for developing nations"
+authors = ["900 Labs <hello@900labs.com>"]
+license = "Apache-2.0"
+repository = "https://github.com/900Labs/900pdf"
+edition = "2021"
+rust-version = "1.94"
+
+[lib]
+name = "ninehundredpdf_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.0", features = [] }
+
+[dependencies]
+# Tauri core
+tauri = { version = "2.13.0", features = [] }
+tauri-plugin-dialog = "2.9.0"
+
+# PDF engine
+pdfium-render = "0.8"
+
+# Database
+rusqlite = { version = "0.41", default-features = false, features = ["bundled"] }
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+same-file = "1.0.6"
+regex = "1"
+
+# Image encoding (for page render export)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+# Logging
+log = "0.4"
+env_logger = "0.11"
+
+# Unique IDs for annotations
+uuid = { version = "1", features = ["v4", "serde"] }
+
+# Date/time for annotation timestamps
+chrono = { version = "0.4", features = ["serde"] }
+lopdf = { version = "0.44.0", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Use the existing windowing backend to intercept Dock Quit before termination.
+tao = { version = "=0.38.0", default-features = false }
+
+[dev-dependencies]
+tauri = { version = "2.13.0", features = ["test"] }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
+
+# ---------------------------------------------------------------------------
+# Vendored `tao` patch — DO NOT remove without re-verifying upstream parity.
+#
+# `tao` is the cross-platform windowing/input crate (the most security-sensitive
+# native surface in the Tauri stack). It is pinned to a local checkout instead
+# of crates.io via the `[patch.crates-io]` entry below.
+#
+# This is based on upstream tao 0.38.0 with local macOS callback lifetime
+# and termination patches. The digest, changes and review steps are documented in
+# vendor/tao/LOCAL_PATCH.md.
+#
+# Integrity note:
+#   - This patch overrides crates.io resolution. Local edits are therefore NOT
+#     covered by crates.io's published-build integrity guarantees. Any change to
+#     vendor/tao/ must be reviewed as native, security-sensitive code.
+#
+# Replacing this patch requires reviewing upstream callback ownership and
+# verifying a native macOS launch, dispatch and ordinary quit.
+# ---------------------------------------------------------------------------
+[patch.crates-io]
+tao = { path = "vendor/tao" }

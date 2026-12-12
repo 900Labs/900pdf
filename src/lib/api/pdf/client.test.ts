@@ -1,0 +1,400 @@
+import { describe, expect, it, vi } from 'vitest'
+import { createPdfApiClient } from './client.js'
+import type { ApiCommandRunner } from '../protocol/client.js'
+
+describe('pdf API command client', () => {
+  it('builds batch command payloads through the shared runner', async () => {
+    const runner = vi.fn(async () => undefined) as ApiCommandRunner
+    const client = createPdfApiClient(runner)
+    const job = {
+      id: 'job-1',
+      label: 'Optimize invoice packet',
+      operation: {
+        kind: 'optimize',
+        inputPath: '/tmp/input.pdf',
+        outputPath: '/tmp/output.pdf',
+      },
+    } as const
+
+    await client.runBatchJob(job)
+    await client.runBatchJob(job, ['/tmp/original.pdf', '/tmp/previous.pdf'])
+    await client.runBatchPlan({ name: 'Night queue', jobs: [job] }, { stopOnError: false })
+
+    expect(runner).toHaveBeenNthCalledWith(1, 'run_batch_job', { job })
+    expect(runner).toHaveBeenNthCalledWith(2, 'run_batch_job', {
+      job,
+      protectedPaths: ['/tmp/original.pdf', '/tmp/previous.pdf'],
+    })
+    expect(runner).toHaveBeenNthCalledWith(3, 'run_batch_plan', {
+      plan: { name: 'Night queue', jobs: [job] },
+      options: { stopOnError: false },
+    })
+  })
+
+  it('builds normalized PDF command payloads through the shared runner', async () => {
+    const runner = vi.fn(async () => undefined) as ApiCommandRunner
+    const client = createPdfApiClient(runner)
+
+    await client.openFile('/tmp/a.pdf')
+    await client.searchDocument('d1', 'needle')
+    await client.inspectOcrAvailability()
+    await client.analyzeOcrPages('d1')
+    await client.ocrPageText({
+      docId: 'd1',
+      pageIndex: 0,
+      language: 'eng',
+      pageSegmentationMode: 6,
+      dpi: 200,
+    })
+    await client.exportOcrText({
+      docId: 'd1',
+      pageIndices: null,
+      language: 'eng',
+      pageSegmentationMode: null,
+      dpi: 200,
+      outputPath: '/tmp/ocr.txt',
+    })
+    await client.exportOcrSearchablePdf({
+      docId: 'd1',
+      pageIndices: [0],
+      language: null,
+      pageSegmentationMode: null,
+      outputPath: null,
+    })
+    await client.rotatePages({
+      docId: 'd1',
+      pageIndices: [1],
+      degrees: 90,
+      outputPath: '/tmp/out.pdf',
+    })
+    await client.insertPdfPages({
+      docId: 'd1',
+      sourcePath: '/tmp/source.pdf',
+      sourcePageIndices: null,
+      afterPageIndex: 1,
+      outputPath: '/tmp/inserted.pdf',
+    })
+    await client.cropPages({
+      docId: 'd1',
+      pageIndices: [0],
+      margins: { top: 12, right: 12, bottom: 12, left: 12 },
+      outputPath: '/tmp/cropped.pdf',
+    })
+    await client.getFormFields('d1')
+    await client.saveFilledForm('d1', [{ fieldName: 'name', value: 'Sam' }], '/tmp/filled.pdf')
+    await client.flattenPdf({
+      docId: 'd1',
+      placements: [
+        {
+          id: 'sig-1',
+          pageIndex: 0,
+          kind: 'signatureText',
+          bounds: { x: 72, y: 96, width: 180, height: 48 },
+          text: 'Sam User',
+          imageData: null,
+          color: '#111111',
+          opacity: 1,
+        },
+      ],
+      annotations: [],
+      headerFooter: null,
+      bates: null,
+      outputPath: '/tmp/flattened.pdf',
+    })
+    await client.applyRedactions({
+      docId: 'd1',
+      marks: [{ pageIndex: 0, bounds: { x: 72, y: 72, width: 100, height: 20 } }],
+      outputPath: '/tmp/redacted.pdf',
+    })
+    await client.searchRedactionTargets({
+      docId: 'd1',
+      kind: 'email',
+      pattern: '',
+      caseSensitive: false,
+    })
+    await client.updateDocumentMetadata({
+      docId: 'd1',
+      updates: { title: 'Updated' },
+      outputPath: '/tmp/metadata.pdf',
+    })
+    await client.exportPagesAsImageBatch({
+      docId: 'd1',
+      pageIndices: [0, 2],
+      format: 'png',
+      dpi: 144,
+      outputDir: '/tmp/pages',
+      filePrefix: 'quarterly',
+    })
+    await client.exportTablesToCsv({
+      docId: 'd1',
+      pageIndices: null,
+      outputPath: '/tmp/tables.csv',
+    })
+    await client.convertImagesToPdf({
+      inputPaths: ['/tmp/a.png', '/tmp/b.jpg'],
+      outputPath: '/tmp/images.pdf',
+    })
+    await client.convertTextFileToPdf({
+      inputPath: '/tmp/source.md',
+      inputFormat: 'markdown',
+      outputPath: '/tmp/source.pdf',
+    })
+    await client.optimizePdfLossless({
+      docId: 'd1',
+      outputPath: '/tmp/optimized.pdf',
+    })
+    await client.exportPdfToDocx({
+      docId: 'd1',
+      outputPath: '/tmp/source.docx',
+    })
+    await client.applyDirectContentEdits({
+      docId: 'd1',
+      additions: [
+        {
+          kind: 'textBox',
+          pageIndex: 0,
+          bounds: { x: 72, y: 72, width: 180, height: 40 },
+          text: 'Sprint 8 note',
+          style: { fontSize: 14, color: '#111111' },
+        },
+        {
+          kind: 'image',
+          pageIndex: 0,
+          bounds: { x: 72, y: 170, width: 64, height: 64 },
+          imageData: 'data:image/png;base64,abc123',
+          imagePath: null,
+          altText: 'sample',
+        },
+        {
+          kind: 'link',
+          pageIndex: 0,
+          bounds: { x: 72, y: 120, width: 180, height: 24 },
+          url: 'https://example.com',
+        },
+      ],
+      linkDeletions: [],
+      outputPath: '/tmp/direct-edit.pdf',
+    })
+    await client.replaceDirectText({
+      docId: 'd1',
+      pageIndex: 0,
+      bounds: null,
+      searchText: 'old',
+      replacementText: 'new',
+      outputPath: '/tmp/replaced.pdf',
+    })
+    await client.inspectDirectPageObjects({
+      docId: 'd1',
+      pageIndex: 0,
+    })
+    await client.inspectPdfAccessibility('d1')
+    await client.inspectPdfTagTree('d1')
+    await client.inspectPageBoxes({
+      docId: 'd1',
+      pageIndex: 0,
+    })
+    await client.measurePdfGeometry({
+      kind: 'distance',
+      points: [
+        { x: 0, y: 0 },
+        { x: 72, y: 0 },
+      ],
+    })
+    await client.comparePdfs({
+      leftPath: '/tmp/left.pdf',
+      rightPath: '/tmp/right.pdf',
+      dpi: 96,
+    })
+
+    expect(runner).toHaveBeenNthCalledWith(1, 'open_file', {
+      path: '/tmp/a.pdf',
+      password: null,
+    })
+    expect(runner).toHaveBeenNthCalledWith(2, 'search_document', {
+      docId: 'd1',
+      query: 'needle',
+      caseSensitive: false,
+    })
+    expect(runner).toHaveBeenNthCalledWith(3, 'inspect_ocr_availability', undefined)
+    expect(runner).toHaveBeenNthCalledWith(4, 'analyze_ocr_pages', {
+      docId: 'd1',
+      minTextChars: null,
+    })
+    expect(runner).toHaveBeenNthCalledWith(5, 'ocr_page_text', {
+      docId: 'd1',
+      pageIndex: 0,
+      language: 'eng',
+      pageSegmentationMode: 6,
+      dpi: 200,
+    })
+    expect(runner).toHaveBeenNthCalledWith(6, 'export_ocr_text', {
+      docId: 'd1',
+      pageIndices: null,
+      language: 'eng',
+      pageSegmentationMode: null,
+      dpi: 200,
+      outputPath: '/tmp/ocr.txt',
+    })
+    expect(runner).toHaveBeenNthCalledWith(7, 'export_ocr_searchable_pdf', {
+      docId: 'd1',
+      pageIndices: [0],
+      language: null,
+      pageSegmentationMode: null,
+      outputPath: null,
+    })
+    expect(runner).toHaveBeenNthCalledWith(8, 'rotate_pages', {
+      docId: 'd1',
+      pageIndices: [1],
+      degrees: 90,
+      outputPath: '/tmp/out.pdf',
+    })
+    expect(runner).toHaveBeenNthCalledWith(9, 'insert_pdf_pages', {
+      docId: 'd1',
+      sourcePath: '/tmp/source.pdf',
+      sourcePageIndices: null,
+      afterPageIndex: 1,
+      outputPath: '/tmp/inserted.pdf',
+    })
+    expect(runner).toHaveBeenNthCalledWith(10, 'crop_pages', {
+      docId: 'd1',
+      pageIndices: [0],
+      margins: { top: 12, right: 12, bottom: 12, left: 12 },
+      outputPath: '/tmp/cropped.pdf',
+    })
+    expect(runner).toHaveBeenNthCalledWith(11, 'get_form_fields', {
+      docId: 'd1',
+    })
+    expect(runner).toHaveBeenNthCalledWith(12, 'save_filled_form', {
+      docId: 'd1',
+      values: [{ fieldName: 'name', value: 'Sam' }],
+      outputPath: '/tmp/filled.pdf',
+    })
+    expect(runner).toHaveBeenNthCalledWith(13, 'flatten_pdf', {
+      docId: 'd1',
+      placements: [
+        {
+          id: 'sig-1',
+          pageIndex: 0,
+          kind: 'signatureText',
+          bounds: { x: 72, y: 96, width: 180, height: 48 },
+          text: 'Sam User',
+          imageData: null,
+          color: '#111111',
+          opacity: 1,
+        },
+      ],
+      annotations: [],
+      headerFooter: null,
+      bates: null,
+      outputPath: '/tmp/flattened.pdf',
+    })
+    expect(runner).toHaveBeenNthCalledWith(14, 'apply_redactions', {
+      docId: 'd1',
+      marks: [{ pageIndex: 0, bounds: { x: 72, y: 72, width: 100, height: 20 } }],
+      outputPath: '/tmp/redacted.pdf',
+    })
+    expect(runner).toHaveBeenNthCalledWith(15, 'search_redaction_targets', {
+      docId: 'd1',
+      kind: 'email',
+      pattern: '',
+      caseSensitive: false,
+    })
+    expect(runner).toHaveBeenNthCalledWith(16, 'update_document_metadata', {
+      docId: 'd1',
+      updates: { title: 'Updated' },
+      outputPath: '/tmp/metadata.pdf',
+    })
+    expect(runner).toHaveBeenNthCalledWith(17, 'export_pages_as_image_batch', {
+      docId: 'd1',
+      pageIndices: [0, 2],
+      format: 'png',
+      dpi: 144,
+      outputDir: '/tmp/pages',
+      filePrefix: 'quarterly',
+    })
+    expect(runner).toHaveBeenNthCalledWith(18, 'export_tables_to_csv', {
+      docId: 'd1',
+      pageIndices: null,
+      outputPath: '/tmp/tables.csv',
+    })
+    expect(runner).toHaveBeenNthCalledWith(19, 'convert_images_to_pdf', {
+      inputPaths: ['/tmp/a.png', '/tmp/b.jpg'],
+      outputPath: '/tmp/images.pdf',
+    })
+    expect(runner).toHaveBeenNthCalledWith(20, 'convert_text_file_to_pdf', {
+      inputPath: '/tmp/source.md',
+      inputFormat: 'markdown',
+      outputPath: '/tmp/source.pdf',
+    })
+    expect(runner).toHaveBeenNthCalledWith(21, 'optimize_pdf_lossless', {
+      docId: 'd1',
+      outputPath: '/tmp/optimized.pdf',
+    })
+    expect(runner).toHaveBeenNthCalledWith(22, 'export_pdf_to_docx', {
+      docId: 'd1',
+      outputPath: '/tmp/source.docx',
+    })
+    expect(runner).toHaveBeenNthCalledWith(23, 'apply_direct_content_edits', {
+      docId: 'd1',
+      additions: [
+        {
+          kind: 'textBox',
+          pageIndex: 0,
+          bounds: { x: 72, y: 72, width: 180, height: 40 },
+          text: 'Sprint 8 note',
+          style: { fontSize: 14, color: '#111111' },
+        },
+        {
+          kind: 'image',
+          pageIndex: 0,
+          bounds: { x: 72, y: 170, width: 64, height: 64 },
+          imageData: 'data:image/png;base64,abc123',
+          imagePath: null,
+          altText: 'sample',
+        },
+        {
+          kind: 'link',
+          pageIndex: 0,
+          bounds: { x: 72, y: 120, width: 180, height: 24 },
+          url: 'https://example.com',
+        },
+      ],
+      linkDeletions: [],
+      outputPath: '/tmp/direct-edit.pdf',
+    })
+    expect(runner).toHaveBeenNthCalledWith(24, 'replace_direct_text', {
+      docId: 'd1',
+      pageIndex: 0,
+      bounds: null,
+      searchText: 'old',
+      replacementText: 'new',
+      outputPath: '/tmp/replaced.pdf',
+    })
+    expect(runner).toHaveBeenNthCalledWith(25, 'inspect_direct_page_objects', {
+      docId: 'd1',
+      pageIndex: 0,
+    })
+    expect(runner).toHaveBeenNthCalledWith(26, 'inspect_pdf_accessibility', {
+      docId: 'd1',
+    })
+    expect(runner).toHaveBeenNthCalledWith(27, 'inspect_pdf_tag_tree', {
+      docId: 'd1',
+    })
+    expect(runner).toHaveBeenNthCalledWith(28, 'inspect_page_boxes', {
+      docId: 'd1',
+      pageIndex: 0,
+    })
+    expect(runner).toHaveBeenNthCalledWith(29, 'measure_pdf_geometry', {
+      kind: 'distance',
+      points: [
+        { x: 0, y: 0 },
+        { x: 72, y: 0 },
+      ],
+    })
+    expect(runner).toHaveBeenNthCalledWith(30, 'compare_pdfs', {
+      leftPath: '/tmp/left.pdf',
+      rightPath: '/tmp/right.pdf',
+      dpi: 96,
+    })
+  })
+})

@@ -1,0 +1,81 @@
+{
+  "productName": "900PDF",
+  "version": "1.0.0",
+  "identifier": "org.ninehundredlabs.ninehundredpdf",
+  "build": {
+    "beforeDevCommand": "node scripts/stage-pdfium.mjs && npm run dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "node scripts/stage-pdfium.mjs && npm run build",
+    "beforeBundleCommand": "node scripts/stage-pdfium.mjs",
+    "frontendDist": "../build"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "900PDF",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 800,
+        "minHeight": 600,
+        "resizable": true,
+        "fullscreen": false,
+        "decorations": true,
+        "dragDropEnabled": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/icon.png", "icons/icon.ico", "icons/icon.icns"],
+    "resources": {
+      "resources/pdfium-bundle/": "pdfium/"
+    },
+    "fileAssociations": [
+      {
+        "ext": ["pdf"],
+        "name": "PDF document",
+        "mimeType": "application/pdf",
+        "role": "Editor",
+        "rank": "Alternate"
+      }
+    ],
+    "category": "Productivity",
+    "shortDescription": "Offline-first PDF viewer & editor",
+    "longDescription": "900PDF is a free, open-source PDF viewer and editor designed for developing nations. It works entirely offline, handles large files, and never uploads your documents to any cloud service.",
+    "linux": {
+      "deb": {
+        "depends": ["libwebkit2gtk-4.1-0", "libssl3"],
+        "desktopTemplate": "linux/900pdf.desktop",
+        "files": {
+          "/usr/share/doc/900pdf/tauri-gstreamer-plugin.txt": "linux/tauri-gstreamer-plugin.txt"
+        }
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      },
+      "rpm": {
+        "desktopTemplate": "linux/900pdf.desktop",
+        "files": {
+          "/usr/share/licenses/900pdf/tauri-gstreamer-plugin.txt": "linux/tauri-gstreamer-plugin.txt"
+        }
+      },
+      "pacman": {
+        "files": {
+          "/usr/share/licenses/900pdf-bin/tauri-gstreamer-plugin.txt": "linux/tauri-gstreamer-plugin.txt"
+        }
+      }
+    },
+    "windows": {
+      "wix": {
+        "language": ["en-US"]
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
+  }
+}
