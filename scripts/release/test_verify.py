@@ -11,11 +11,37 @@ import sys
 import verify
 
 
+EXPECTED_PROFILES = {
+    "all": ("linux-x64", "windows-x64", "macos-x64", "macos-arm64"),
+    "linux-windows": ("linux-x64", "windows-x64"),
+    "linux-only": ("linux-x64",),
+    "windows-only": ("windows-x64",),
+}
+
+
 class ReleaseGateTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name)
+
+    def run_verify_cli(self, *args):
+        return subprocess.run([sys.executable, "-B", "scripts/release/verify.py", *args],
+                              capture_output=True, text=True)
+
+    def write_downloads(self, downloads, labels, tag, commit):
+        for label in labels:
+            platform = downloads / f"verified-{label}"
+            platform.mkdir(parents=True)
+            checksums = {}
+            for name in verify.asset_names(label, tag[1:]):
+                path = platform / name
+                path.write_bytes(b"synthetic verified asset")
+                checksums[name] = verify.sha256(path)
+            (platform / "verified.json").write_text(
+                json.dumps({"commit": commit, "tag": tag, "sha256": checksums}),
+                encoding="utf-8",
+            )
 
     def test_release_version_rejects_mismatch_and_invalid_tags(self):
         versions = json.loads(Path("package.json").read_text(encoding="utf-8"))
@@ -23,6 +49,32 @@ class ReleaseGateTests(unittest.TestCase):
         for tag in ("v9.0.0", "v01.0.0", "v256.0.0", "v1.0.0-rc.1", "nightly"):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 verify.release_version(tag)
+
+    def test_release_matrix_emits_exact_runner_entries_for_each_profile(self):
+        expected = {
+            "linux-x64": ("ubuntu-24.04", "x86_64-unknown-linux-gnu", "linux-x86_64"),
+            "windows-x64": ("windows-latest", "x86_64-pc-windows-msvc", "windows-x86_64"),
+            "macos-x64": ("macos-15-intel", "x86_64-apple-darwin", "macos-x86_64"),
+            "macos-arm64": ("macos-latest", "aarch64-apple-darwin", "macos-aarch64"),
+        }
+        for profile, labels in EXPECTED_PROFILES.items():
+            with self.subTest(profile=profile):
+                include = []
+                for label in labels:
+                    runner, target, pdfium = expected[label]
+                    include.append({"platform": runner, "target": target, "label": label, "pdfium_target": pdfium})
+                result = self.run_verify_cli("matrix", profile)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, json.dumps({"include": include}, separators=(",", ":")) + "\n")
+
+    def test_release_cli_rejects_empty_and_unknown_profiles(self):
+        for profile in ("", "ALL", "linux", " all", "windows-only "):
+            for args in (("matrix", profile), ("collect", "downloads", "draft", "v1.0.0", "1" * 40, "--profile", profile)):
+                with self.subTest(command=args[0], profile=profile):
+                    result = self.run_verify_cli(*args)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("invalid choice", result.stderr)
+                    self.assertEqual(result.stdout, "")
 
     def test_mac_package_requires_compatible_app_and_renderer(self):
         def check(minimum="12.0"):
@@ -118,18 +170,7 @@ class ReleaseGateTests(unittest.TestCase):
         version = json.loads(Path("package.json").read_text(encoding="utf-8"))["version"]
         tag, commit = "v" + version, "1" * 40
         downloads = self.directory / "downloads"
-        for label in verify.TARGETS:
-            platform = downloads / f"verified-{label}"
-            platform.mkdir(parents=True)
-            checksums = {}
-            for name in verify.asset_names(label, version):
-                path = platform / name
-                path.write_bytes(b"synthetic verified asset")
-                checksums[name] = verify.sha256(path)
-            (platform / "verified.json").write_text(
-                json.dumps({"commit": commit, "tag": tag, "sha256": checksums}),
-                encoding="utf-8",
-            )
+        self.write_downloads(downloads, EXPECTED_PROFILES["all"], tag, commit)
         destination = self.directory / "draft"
         verify.collect_assets(downloads, destination, tag, commit)
         checksums = (destination / "checksums.txt").read_text(encoding="ascii").splitlines()
@@ -147,6 +188,51 @@ class ReleaseGateTests(unittest.TestCase):
         path.unlink()
         with self.assertRaisesRegex(ValueError, "Wrong downloaded asset set"):
             verify.collect_assets(downloads, self.directory / "missing", tag, commit)
+
+    def test_draft_collects_exact_assets_for_each_profile(self):
+        version = json.loads(Path("package.json").read_text(encoding="utf-8"))["version"]
+        tag, commit = "v" + version, "1" * 40
+        extensions = {
+            "linux-x64": ("deb", "deb.asc", "AppImage", "AppImage.asc"),
+            "windows-x64": ("msi",),
+            "macos-x64": ("dmg",),
+            "macos-arm64": ("dmg",),
+        }
+        for profile, labels in EXPECTED_PROFILES.items():
+            with self.subTest(profile=profile):
+                downloads = self.directory / profile
+                destination = self.directory / f"draft-{profile}"
+                self.write_downloads(downloads, labels, tag, commit)
+                result = self.run_verify_cli("collect", downloads, destination, tag, commit, "--profile", profile)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                names = {f"900PDF_{version}_{label}.{ext}" for label in labels for ext in extensions[label]}
+                self.assertEqual({path.name for path in destination.iterdir()}, names | {"checksums.txt"})
+                self.assertEqual((destination / "checksums.txt").read_text(encoding="ascii").splitlines(),
+                                 [f"{verify.sha256(destination / name)}  {name}" for name in sorted(names)])
+
+    def test_draft_rejects_wrong_platform_set_or_invalid_signature_inventory(self):
+        version = json.loads(Path("package.json").read_text(encoding="utf-8"))["version"]
+        tag, commit = "v" + version, "1" * 40
+        downloads = self.directory / "downloads"
+        destination = self.directory / "draft"
+        self.write_downloads(downloads, EXPECTED_PROFILES["linux-windows"], tag, commit)
+        for profile in ("all", "linux-only", "windows-only"):
+            with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, "Incomplete or unexpected platform set"):
+                verify.collect_assets(downloads, destination, tag, commit, profile=profile)
+        for signature in sorted((downloads / "verified-linux-x64").glob("*.asc")):
+            contents = signature.read_bytes()
+            with self.subTest(signature=signature.name):
+                signature.unlink()
+                with self.assertRaisesRegex(ValueError, "Wrong downloaded asset set"):
+                    verify.collect_assets(downloads, destination, tag, commit, profile="linux-windows")
+                signature.write_bytes(contents + b"changed")
+                with self.assertRaisesRegex(ValueError, "Checksum mismatch"):
+                    verify.collect_assets(downloads, destination, tag, commit, profile="linux-windows")
+                signature.write_bytes(contents)
+        (downloads / "verified-linux-x64" / "unexpected.asc").write_bytes(b"extra signature")
+        with self.assertRaisesRegex(ValueError, "Wrong downloaded asset set"):
+            verify.collect_assets(downloads, destination, tag, commit, profile="linux-windows")
+        self.assertFalse(destination.exists())
 
     def test_size_ceiling(self):
         path = self.directory / "oversized.dmg"

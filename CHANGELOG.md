@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Release operators can select Linux, Windows, both, or all platforms including
+  macOS. Every selected installer still requires its production signature.
+- Installer rehearsals exercise Linux and Windows signing and installation
+  with disposable keys and check both Mac disk images without publishing them.
+
 ### Fixed
 
 - The toolbar and keyboard now support annotation Undo and Redo in all six

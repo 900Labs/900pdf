@@ -2,7 +2,18 @@
 
 The Release workflow accepts an existing version tag after the exact tagged commit passes the main branch CI workflow. The tag and the versions in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json` must agree. Use `python3 scripts/release/verify.py version v1.0.0` to check the current version locally without credentials. WiX limits major and minor to 255 and patch to 65535. If the version has a prerelease or build suffix, WiX accepts one numeric suffix up to 65535 and stores it as the fourth MSI version component.
 
-The workflow builds and verifies the installers on the platform runners. The final job checks the complete artifact list and rehashes the downloads against the per-platform verification records before creating a draft with `checksums.txt`. It refuses an existing release or draft for the tag. Publication is a separate owner action.
+Before tagging, choose the intended downloads. The repository Actions variable `RELEASE_PROFILE` controls the selection and persists across runs. Its default is `all`. Preview a selection with `python3 scripts/release/verify.py matrix linux-windows`.
+
+| Profile | Required installers |
+| --- | --- |
+| `all` | Linux x64 Debian package and AppImage, Windows x64 MSI, Intel and Apple Silicon DMGs |
+| `linux-windows` | Both Linux packages and the Windows MSI |
+| `linux-only` | Both Linux packages |
+| `windows-only` | Windows MSI |
+
+Without Developer ID credentials, choose a profile that excludes macOS. No profile offers an unsigned download. An unknown profile, missing signing credentials for a selected platform or failed verification stops the draft. Confirm the selection again before each tag.
+
+Preflight records one selection for the builds and the draft. Each runner verifies its installers. The final job requires exactly the selected artifact sets, rehashes the downloads against the per-platform verification records and creates a draft with `checksums.txt`. It refuses an existing release or draft for the tag. Publication is a separate owner action.
 
 ## Source and installer checks
 
@@ -16,6 +27,16 @@ Before distributing installers, review the license and attribution, code ownersh
 Run `npm run test:e2e` and `npm run test:e2e:production` after installing Chromium per [CONTRIBUTING.md](../CONTRIBUTING.md#running-tests). The second command builds the frontend and checks startup with a missing generated stylesheet or script. Both runs use a simulated desktop bridge.
 
 For each installer, use a synthetic PDF with over 100 numbered pages. Reorder, extract, duplicate, crop and save a copy. Check every page number and crop in another reader. Print the full document and a range that skips pages. Check the first and last sheets and any repeated pages. Test a rotated form with non-ASCII values in the target reader and print it using the system dialog. Record the platform, reader and result.
+
+## Installer rehearsals
+
+The [Installer checks workflow](../.github/workflows/installer-checks.yml) runs on pull requests that touch packaging and can be started manually in Actions. It builds optimized installers for all four targets independently of `RELEASE_PROFILE`. It has read-only repository access, receives no publisher credentials and uploads no packages. The version comes from the source checkout. No tag is needed.
+
+- On Ubuntu 24.04 x64, a disposable GPG key signs the Debian package and AppImage. A separate public keyring verifies both downloads and the embedded signature, then checks that changed files fail. The runner installs and removes the Debian package and exercises the extracted AppImage without FUSE. Each runs in a separate offline environment with a synthetic PDF and a text export.
+- On Windows x64, the runner imports a temporary PFX and signs the MSI, executable and PDFium. It checks the untrusted signer, requires the production verifier to reject the MSI, installs it quietly, compares the installed files and uninstalls it. The rehearsal skips the timestamp service and leaves the trusted roots unchanged.
+- Both Mac runners verify and mount their DMGs read-only, check the app identity and PDF association, validate the executable and renderer and detach the image. Developer ID signing, notarization and Gatekeeper acceptance remain separate checks.
+
+Use these jobs only on disposable hosted runners. Record any failures before tagging. A passing run still requires a production signature and installed testing for every platform offered for download.
 
 ## Debug package checks
 
@@ -36,7 +57,7 @@ For each candidate, record the tag, commit, installer filename, SHA-256, OS and 
 
 ## Signing setup
 
-Configure these Actions secrets and variables in the repository before a signing run. Obtain the expected fingerprints from known certificates or the release key independently of the uploaded credentials. Use the full fingerprints with no spaces or separators.
+Configure the Actions secrets and variables for each selected platform before a signing run. Obtain the expected fingerprints from known certificates or the release key independently of the uploaded credentials. Use the full fingerprints with no spaces or separators.
 
 | Platform | Actions secrets | Actions variables |
 | --- | --- | --- |
@@ -58,7 +79,7 @@ For a PEM copy of a known signing certificate, run `openssl x509 -in certificate
 - macOS verifies the Developer ID chain, Team ID and pinned leaf certificate for the DMG, contained application and PDFium library. The application and DMG each need a valid stapled Apple notarization ticket. The macOS packaging hook signs a verified copy of PDFium immediately before Tauri bundles it.
 - Every installer must be at most 60 MiB, carry exactly the intended PDFium library and upstream notice files at their installed resource paths, and match the target architecture. The verifier compares resource bytes against the archive-verified source, or against the freshly signed staged library on Windows and macOS. `checksums.txt` lists each final installer and Linux signature sidecar.
 
-The synthetic verifier tests run without release credentials using `python3 -B -m unittest discover -s scripts/release`. GnuPG exercises status-based signer pinning and rejects changed bytes or a different key. Linux binutils are required for the embedded AppImage test. These tests do not establish that the real certificates, timestamp service, and Apple notarization credentials are available. Confirm each signed platform job succeeds before relying on its installer.
+The synthetic verifier tests run without release credentials using `python3 -B -m unittest discover -s scripts/release`. GnuPG exercises status-based signer pinning and rejects changed bytes or a different key. Linux binutils are required for the embedded AppImage test. These tests do not establish that the real certificates, timestamp service, and Apple notarization credentials are available. Confirm each selected signing job succeeds before relying on its installer.
 
 The bundling workflow can contact the package registries, timestamp service and Apple notarization service. The actual desktop app does not need those build-time services. If asset transfer is interrupted after draft creation, compare the draft against the completed workflow's verified asset list before deciding whether to recreate it.
 

@@ -1131,3 +1131,13 @@ test command with `TMPDIR="$PWD/.tmp"`.
 - The [release guide](RELEASE.md) covers Windows signing with a PFX or Azure
   Key Vault. Signed installers, oldest target systems and physical low-memory
   devices still need verification before distribution.
+
+### Installer verification
+
+- The [installer workflow](../.github/workflows/installer-checks.yml) exercises
+  optimized builds on all four runners. Disposable keys test Linux signatures
+  and Windows packaging. The Mac jobs check disk images without Developer ID.
+- The [release guide](RELEASE.md) lists the supported platform selections.
+  Regression tests require the exact downloads and signatures for each one.
+  Keep trusted publisher signing and installed tests on target operating systems
+  open until a production candidate passes them.
