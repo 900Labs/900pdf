@@ -369,7 +369,8 @@ All PRs must pass the CI pipeline:
 - `npm test -- --run` — frontend unit tests
 - `cargo test --manifest-path src-tauri/Cargo.toml --lib --bins` — Rust unit tests
 - `npm run test:e2e:native` — native PDF smoke and page-structure tests after PDFium setup
-- `npm run test:e2e` runs Playwright browser tests with Chromium on Ubuntu.
+- `npm run test:e2e` checks the development server with Chromium on Ubuntu.
+- `npm run test:e2e:production` builds the frontend and runs the same browser workflows against the preview, including failures to load generated JavaScript and CSS.
 
 The desktop jobs check formatting, guardrails and builds on Ubuntu, Windows and macOS.
 
@@ -482,6 +483,7 @@ npm run check
 # Install Chromium once, then run browser tests (see README for Linux dependencies)
 npx playwright install chromium
 npm run test:e2e
+npm run test:e2e:production
 
 # Run native PDF command smoke tests after installing PDFium
 npm run test:e2e:native

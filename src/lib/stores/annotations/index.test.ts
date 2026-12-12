@@ -229,6 +229,46 @@ describe('annotationStore', () => {
     expect(store.canRedo).toBe(false)
   })
 
+  it.each([true, false])(
+    'reads shared annotations after Undo settles on another tab (success %s)',
+    async success => {
+      const row = buildAnnotation('shared')
+      let rows: Annotation[] = []
+      const deletion = createDeferred()
+      mockedGetAnnotations.mockImplementation(async docId => rows.map(item => ({ ...item, docId })))
+      mockedCreateAnnotation.mockImplementationOnce(async () => {
+        rows = [row]
+        return row
+      })
+      mockedDeleteAnnotation.mockImplementationOnce(async () => {
+        await deletion.promise
+        if (!success) throw new Error('Busy')
+        rows = []
+      })
+      const store = createAnnotationStore()
+      await store.loadAnnotations(row.docId)
+      await store.createAnnotation({
+        pageIndex: row.pageIndex,
+        annotationType: row.annotationType,
+        bounds: row.bounds,
+      })
+
+      const undoing = store.undo()
+      const loading = store.loadAnnotations('identical-copy')
+      deletion.resolve()
+      if (success) await undoing
+      else await expect(undoing).rejects.toThrow('Busy')
+      await loading
+
+      expect(store.currentDocId).toBe('identical-copy')
+      expect(store.items).toEqual(success ? [] : [{ ...row, docId: 'identical-copy' }])
+      expect(store.isLoading).toBe(false)
+      expect(store.isHistoryBusy).toBe(false)
+      expect(store.canUndo).toBe(false)
+      expect(store.canRedo).toBe(false)
+    }
+  )
+
   it('ignores a late undo response after the tab is rekeyed', async () => {
     const original = buildAnnotation('original')
     const other = { ...buildAnnotation('other', 1), docId: 'rekeyed' }
@@ -245,13 +285,15 @@ describe('annotationStore', () => {
     })
     const undoing = store.undo()
 
-    await store.loadAnnotations('rekeyed', {
+    const reloading = store.loadAnnotations('rekeyed', {
       kind: 'rekeyed',
       previousId: 'doc-1',
       docId: 'rekeyed',
     })
+    expect(store.isLoading).toBe(true)
+    expect(mockedGetAnnotations).toHaveBeenCalledTimes(1)
     deletion.resolve()
-    await undoing
+    await Promise.all([undoing, reloading])
 
     expect(store.items).toEqual([other])
     expect(store.canUndo).toBe(false)
@@ -374,6 +416,84 @@ describe('annotationStore', () => {
     await store.redo()
     expect(store.items.map(item => item.id)).toEqual(['a2'])
     expect(mockedCreateAnnotation).toHaveBeenCalledTimes(2)
+  })
+
+  it('blocks overlapping history and mutations while exposing busy state', async () => {
+    const pendingCreate = createDeferred<Annotation>()
+    const pendingDelete = createDeferred<void>()
+    mockedGetAnnotations.mockResolvedValueOnce([])
+    mockedCreateAnnotation
+      .mockResolvedValueOnce(buildAnnotation('a1'))
+      .mockReturnValueOnce(pendingCreate.promise)
+    mockedDeleteAnnotation.mockReturnValueOnce(pendingDelete.promise)
+    const store = createAnnotationStore()
+    await store.loadAnnotations('doc-1')
+    const input: AnnotationInput = {
+      pageIndex: 0,
+      annotationType: 'Highlight',
+      bounds: { x: 1, y: 1, width: 20, height: 20 },
+    }
+    await store.createAnnotation(input)
+    const creating = store.createAnnotation(input)
+    expect(store.isHistoryBusy).toBe(true)
+    await store.undo()
+    expect(mockedDeleteAnnotation).not.toHaveBeenCalled()
+    pendingCreate.resolve(buildAnnotation('a2'))
+    await creating
+    expect(store.isHistoryBusy).toBe(false)
+
+    const undoing = store.undo()
+    expect(store.isHistoryBusy).toBe(true)
+    await store.undo()
+    store.selectAnnotation('a2')
+    await store.deleteSelected()
+    await expect(store.deleteAnnotation('a2')).rejects.toThrow('Annotation history is in progress')
+    await expect(store.createAnnotation(input)).rejects.toThrow('Annotation history is in progress')
+    expect(mockedDeleteAnnotation).toHaveBeenCalledTimes(1)
+    expect(mockedCreateAnnotation).toHaveBeenCalledTimes(2)
+    pendingDelete.resolve()
+    await undoing
+    expect(store.isHistoryBusy).toBe(false)
+    expect(store.items.map(item => item.id)).toEqual(['a1'])
+
+    const pendingRedo = createDeferred<Annotation>()
+    mockedCreateAnnotation.mockReturnValueOnce(pendingRedo.promise)
+    const redoing = store.redo()
+    await expect(store.updateAnnotation('a1', { content: 'busy' })).rejects.toThrow(
+      'Annotation history is in progress'
+    )
+    expect(mockedUpdateAnnotation).not.toHaveBeenCalled()
+    pendingRedo.resolve(buildAnnotation('a3'))
+    await redoing
+    expect(store.isHistoryBusy).toBe(false)
+    expect(store.items.map(item => item.id)).toEqual(['a1', 'a3'])
+  })
+
+  it('undoes and redoes without Array.prototype.at', async () => {
+    mockedGetAnnotations.mockResolvedValueOnce([])
+    mockedCreateAnnotation.mockResolvedValueOnce(buildAnnotation('a1'))
+    mockedDeleteAnnotation.mockResolvedValueOnce(undefined)
+    mockedCreateAnnotation.mockResolvedValueOnce(buildAnnotation('a2'))
+
+    const store = createAnnotationStore()
+    await store.loadAnnotations('doc-1')
+    await store.createAnnotation({
+      pageIndex: 0,
+      annotationType: 'Highlight',
+      bounds: { x: 1, y: 1, width: 20, height: 20 },
+    })
+
+    const at = Object.getOwnPropertyDescriptor(Array.prototype, 'at')!
+    try {
+      Reflect.deleteProperty(Array.prototype, 'at')
+      await store.undo()
+      expect(store.items).toHaveLength(0)
+      expect(store.canRedo).toBe(true)
+      await store.redo()
+      expect(store.items.map(item => item.id)).toEqual(['a2'])
+    } finally {
+      Object.defineProperty(Array.prototype, 'at', at)
+    }
   })
 
   it('undoes and redoes batch-created annotations as one history action', async () => {
@@ -549,11 +669,8 @@ describe('annotationStore', () => {
     const original = buildAnnotation('original')
     const other = { ...original, docId: 'other-tab' }
     const pending = createDeferred<Annotation>()
-    mockedGetAnnotations.mockResolvedValueOnce([]).mockResolvedValueOnce([])
-    mockedCreateAnnotation
-      .mockResolvedValueOnce(original)
-      .mockReturnValueOnce(pending.promise)
-      .mockResolvedValueOnce(other)
+    mockedGetAnnotations.mockResolvedValueOnce([]).mockResolvedValueOnce([other])
+    mockedCreateAnnotation.mockResolvedValueOnce(original).mockReturnValueOnce(pending.promise)
     mockedDeleteAnnotation.mockResolvedValue(undefined)
     const store = createAnnotationStore()
     await store.loadAnnotations('doc-1')
@@ -561,13 +678,16 @@ describe('annotationStore', () => {
     await store.undo()
     const redoing = store.redo()
 
-    await store.loadAnnotations('other-tab')
-    await store.createAnnotation(input)
+    const loading = store.loadAnnotations('other-tab')
+    expect(store.isLoading).toBe(true)
+    expect(mockedGetAnnotations).toHaveBeenCalledTimes(1)
     pending.resolve({ ...original, id: 'recreated' })
-    await redoing
+    await Promise.all([redoing, loading])
 
     expect(store.items).toEqual([other])
-    await store.undo()
+    expect(store.canUndo).toBe(false)
+    expect(store.canRedo).toBe(false)
+    await store.deleteAnnotation(other.id)
     expect(mockedDeleteAnnotation).toHaveBeenLastCalledWith('other-tab', other.id)
   })
 
@@ -696,9 +816,10 @@ describe('annotationStore', () => {
     await store.createAnnotations([input, input])
     const undoing = store.undo()
 
-    await store.loadAnnotations('other-tab')
+    const loading = store.loadAnnotations('other-tab')
+    expect(mockedGetAnnotations).toHaveBeenCalledTimes(1)
     pending.resolve()
-    await undoing
+    await Promise.all([undoing, loading])
 
     expect(mockedDeleteAnnotations).toHaveBeenCalledExactlyOnceWith('doc-1', [first.id, second.id])
     expect(mockedDeleteAnnotation).not.toHaveBeenCalled()

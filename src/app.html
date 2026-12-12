@@ -8,7 +8,7 @@
   font loading — everything is local.
 
   Security notes:
-  - No inline scripts other than what SvelteKit generates.
+  - Inline scripts are limited to the startup guard and the SvelteKit bootstrap.
   - Meta CSP hints are provided via the <meta> tag below; the stricter policy
     is enforced by Tauri's allowlist in tauri.conf.json.
   - theme-color is set to the primary teal to match OS chrome on supported
@@ -45,7 +45,7 @@
 
     <script>
       {
-        const startupGuardVersion = 'resize-startup-guard-v3'
+        const startupGuardVersion = 'resize-startup-guard-v4'
         let startupFailureReported = false
         window.__NINEHUNDREDPDF_FRONTEND_READY__ = false
 
@@ -91,7 +91,8 @@
           // Preserve the first failure; follow-on module errors can obscure its cause.
           if (startupFailureReported) return
           startupFailureReported = true
-          const details = toStartupErrorText(error)
+          const details =
+            toStartupErrorText(error).trim() || 'The browser did not provide error details.'
 
           const renderError = () => {
             if (window.__NINEHUNDREDPDF_FRONTEND_READY__) return
@@ -123,6 +124,20 @@
           }
         }
 
+        const describeFailedResource = target => {
+          // Element error events have no message. Report the type without exposing asset URLs.
+          if (target instanceof HTMLLinkElement && target.relList.contains('stylesheet')) {
+            return 'A startup stylesheet could not be loaded.'
+          }
+          if (
+            target instanceof HTMLScriptElement ||
+            (target instanceof HTMLLinkElement && target.relList.contains('modulepreload'))
+          ) {
+            return 'A startup script could not be loaded.'
+          }
+          if (target instanceof Element) return 'A startup resource could not be loaded.'
+        }
+
         window.addEventListener(
           'error',
           event => {
@@ -135,7 +150,10 @@
               return
             }
 
-            showStartupError('Unhandled error', event.error ?? event.message)
+            showStartupError(
+              'Unhandled error',
+              event.error ?? (event.message || describeFailedResource(event.target))
+            )
           },
           { capture: true }
         )

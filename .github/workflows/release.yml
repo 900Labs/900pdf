@@ -138,18 +138,45 @@ jobs:
         run: npm run tauri bundle -- --target "$TAURI_TARGET" --bundles deb,appimage
 
       - name: Pin Windows signing certificate
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && vars.WINDOWS_SIGNING_MODE != 'azure-key-vault'
         shell: pwsh
         env:
+          WINDOWS_SIGNING_MODE: ${{ vars.WINDOWS_SIGNING_MODE }}
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
           WINDOWS_CERTIFICATE_SHA256: ${{ vars.WINDOWS_CERTIFICATE_SHA256 }}
         run: ./scripts/release/windows.ps1 configure
 
       - name: Sign and bundle Windows installer locally
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && vars.WINDOWS_SIGNING_MODE != 'azure-key-vault'
         shell: bash
         run: npm run tauri bundle -- --target "$TAURI_TARGET" --bundles msi --config src-tauri/tauri.windows.signing.json
+
+      - name: Verify the pinned AzureSignTool before providing credentials
+        if: runner.os == 'Windows' && vars.WINDOWS_SIGNING_MODE == 'azure-key-vault'
+        shell: pwsh
+        run: |
+          $signer = Join-Path $env:RUNNER_TEMP 'AzureSignTool.exe'
+          Invoke-WebRequest 'https://github.com/vcsjones/AzureSignTool/releases/download/v7.0.1/AzureSignTool-x64.exe' -OutFile $signer
+          if ((Get-FileHash -LiteralPath $signer -Algorithm SHA256).Hash -ne 'dc85a3f24bcd5978c63fcfd167a9b41313af9116722b99b831400f05f387fcba') {
+            throw 'AzureSignTool checksum mismatch'
+          }
+
+      - name: Sign the Windows application and MSI using Azure Key Vault
+        if: runner.os == 'Windows' && vars.WINDOWS_SIGNING_MODE == 'azure-key-vault'
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_MODE: azure-key-vault
+          WINDOWS_AZURE_VAULT_NAME: ${{ vars.WINDOWS_AZURE_VAULT_NAME }}
+          WINDOWS_AZURE_CERTIFICATE_NAME: ${{ vars.WINDOWS_AZURE_CERTIFICATE_NAME }}
+          WINDOWS_CERTIFICATE_SHA256: ${{ vars.WINDOWS_CERTIFICATE_SHA256 }}
+          AZURE_TOKEN_CREDENTIALS: EnvironmentCredential
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: |
+          ./scripts/release/windows.ps1 configure
+          npm.cmd run tauri bundle -- --target $env:TAURI_TARGET --bundles msi --config src-tauri/tauri.windows.signing.json
 
       - name: Configure macOS Developer ID
         if: runner.os == 'macOS'

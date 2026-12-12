@@ -127,6 +127,9 @@ tsconfig.desloppify.json
 *.js.map
 *.d.ts.map
 
+# Generated Windows signing configuration
+/src-tauri/tauri.windows.signing.json
+
 # ── Release artifacts (handled by CI) ────────────────────────────────────────
 *.deb
 *.AppImage

@@ -6,7 +6,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $expected = $env:WINDOWS_CERTIFICATE_SHA256
-if ($expected -notmatch '^[0-9A-Fa-f]{64}$') {
+if ($expected -notmatch '\A[0-9A-Fa-f]{64}\z') {
     throw "WINDOWS_CERTIFICATE_SHA256 must be the full SHA-256 leaf certificate fingerprint"
 }
 
@@ -16,7 +16,9 @@ function Assert-ExpectedCertificate($Certificate) {
     }
 }
 
-if ($Mode -eq "configure") {
+$timestampUrl = "https://timestamp.digicert.com"
+
+function Get-PfxSigningConfig {
     if (-not $env:WINDOWS_CERTIFICATE -or -not $env:WINDOWS_CERTIFICATE_PASSWORD) {
         throw "WINDOWS_CERTIFICATE and WINDOWS_CERTIFICATE_PASSWORD are required"
     }
@@ -30,20 +32,64 @@ if ($Mode -eq "configure") {
             throw "Expected one private signing key in WINDOWS_CERTIFICATE"
         }
         Assert-ExpectedCertificate $cert[0]
-        @{
-            bundle = @{
-                windows = @{
-                    digestAlgorithm = "sha256"
-                    certificateThumbprint = $cert[0].Thumbprint
-                    timestampUrl = "https://timestamp.digicert.com"
-                    tsp = $true
-                }
-            }
-        } | ConvertTo-Json -Depth 10 | Set-Content -Path "src-tauri/tauri.windows.signing.json" -Encoding utf8
+        return @{
+            digestAlgorithm = "sha256"
+            certificateThumbprint = $cert[0].Thumbprint
+            timestampUrl = $timestampUrl
+            tsp = $true
+        }
     } finally {
         Remove-Item -LiteralPath $certPath -Force -ErrorAction SilentlyContinue
     }
-    exit
+}
+
+function Get-AzureSigningConfig {
+    $vaultName = $env:WINDOWS_AZURE_VAULT_NAME
+    if ($vaultName -notmatch '\A[A-Za-z][A-Za-z0-9-]{1,22}[A-Za-z0-9]\z' -or $vaultName -match '--') {
+        throw "WINDOWS_AZURE_VAULT_NAME must be a Key Vault name of 3 to 24 characters"
+    }
+    $certificateName = $env:WINDOWS_AZURE_CERTIFICATE_NAME
+    if ($certificateName -notmatch '\A[A-Za-z0-9-]{1,127}\z') {
+        throw "WINDOWS_AZURE_CERTIFICATE_NAME must be a Key Vault certificate name of 1 to 127 characters"
+    }
+    if ([string]::IsNullOrWhiteSpace($env:AZURE_TENANT_ID) -or
+        [string]::IsNullOrWhiteSpace($env:AZURE_CLIENT_ID) -or
+        [string]::IsNullOrWhiteSpace($env:AZURE_CLIENT_SECRET)) {
+        throw "AZURE_TENANT_ID, AZURE_CLIENT_ID and AZURE_CLIENT_SECRET are required"
+    }
+    $signer = Join-Path $env:RUNNER_TEMP "AzureSignTool.exe"
+    if (-not (Test-Path -LiteralPath $signer -PathType Leaf)) {
+        throw "AzureSignTool.exe was not found in RUNNER_TEMP"
+    }
+    return @{
+        signCommand = @{
+            cmd = $signer
+            args = @(
+                'sign'
+                '-kvm'
+                '-kvu', "https://$vaultName.vault.azure.net"
+                # Keep certificate names that start with a hyphen in the option value.
+                "--azure-key-vault-certificate=$certificateName"
+                '-fd', 'sha256'
+                '-tr', $timestampUrl
+                '-td', 'sha256'
+                '%1'
+            )
+        }
+    }
+}
+
+if ($Mode -eq "configure") {
+    $signingMode = $env:WINDOWS_SIGNING_MODE
+    if (-not $signingMode) { $signingMode = 'pfx' }
+    switch ($signingMode) {
+        'pfx' { $windows = Get-PfxSigningConfig }
+        'azure-key-vault' { $windows = Get-AzureSigningConfig }
+        default { throw "WINDOWS_SIGNING_MODE must be pfx or azure-key-vault" }
+    }
+    @{ bundle = @{ windows = $windows } } | ConvertTo-Json -Depth 10 |
+        Set-Content -LiteralPath "src-tauri/tauri.windows.signing.json" -Encoding utf8
+    return
 }
 
 $signTool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
@@ -90,3 +136,5 @@ if ($exe.Count -ne 1) {
     throw "Expected exactly one installed ninehundredpdf.exe"
 }
 Assert-Authenticode $exe[0].FullName
+# Tauri signs the unsigned PDFium DLL in the verified staging tree while building the MSI.
+Assert-Authenticode (Join-Path $exe[0].DirectoryName 'pdfium/windows-x86_64/pdfium.dll')

@@ -354,6 +354,9 @@
     "loadingPage": "Loading page…"
   },
   "annotations": {
+    "undo": "Undo annotation",
+    "redo": "Redo annotation",
+    "historyFailed": "Could not undo or redo the annotation. Try again.",
     "highlight": "Highlight",
     "underline": "Underline",
     "strikethrough": "Strikethrough",

@@ -205,6 +205,7 @@
       return
     }
 
+    if (annotationStore.isReplayingHistory) return
     isDrawing = true
     const pos = getRelativePos(e)
     const pdfPos = screenToPdf(pos.x, pos.y)
@@ -298,6 +299,7 @@
     freehandPoints = []
     lastDrawPdf = null
 
+    if (annotationStore.isReplayingHistory) return
     try {
       await annotationStore.createAnnotations(
         boundsToCreate.map(nextBounds => ({
@@ -342,7 +344,7 @@
     ann: Annotation,
     mode: 'move' | 'resize-nw' | 'resize-ne' | 'resize-sw' | 'resize-se'
   ): void {
-    if (annotationToolStore.activeTool !== 'select') return
+    if (annotationToolStore.activeTool !== 'select' || annotationStore.isReplayingHistory) return
     e.preventDefault()
     e.stopPropagation()
     annotationStore.selectAnnotation(ann.id)
@@ -400,7 +402,7 @@
     window.removeEventListener('mousemove', onAnnotationTransformMove)
     window.removeEventListener('mouseup', onAnnotationTransformUp)
 
-    if (!finalBounds) return
+    if (!finalBounds || annotationStore.isReplayingHistory) return
     const changed =
       finalBounds.x !== transform.originalBounds.x ||
       finalBounds.y !== transform.originalBounds.y ||

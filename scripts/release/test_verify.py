@@ -24,6 +24,28 @@ class ReleaseGateTests(unittest.TestCase):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 verify.release_version(tag)
 
+    def test_mac_package_requires_compatible_app_and_renderer(self):
+        def check(minimum="12.0"):
+            verify.verify_macos_minimum({"LSMinimumSystemVersion": minimum},
+                                        Path("ninehundredpdf"), Path("libpdfium.dylib"))
+
+        compatible = "  minos 12.0\n  sdk 27.1\n  tool LD\n  version 27106.1"
+        with mock.patch.object(verify, "output", return_value=compatible), mock.patch.object(verify, "run") as run:
+            check()
+            run.assert_called_once_with("xcrun", "dyld_info", "-validate_only",
+                                        Path("ninehundredpdf"), Path("libpdfium.dylib"))
+            run.side_effect = subprocess.CalledProcessError(1, "dyld_info")
+            with self.assertRaises(subprocess.CalledProcessError):
+                check()
+            with self.assertRaisesRegex(ValueError, "app minimum"):
+                check("11.0")
+        for app, library in [("minos 12.1", "minos 12.0"), ("minos 12.0", "minos 13.0"),
+                             ("minos 12.0", "sdk 12.0")]:
+            with self.subTest(app=app, library=library), mock.patch.object(
+                verify, "output", side_effect=[app, library]
+            ), self.assertRaisesRegex(ValueError, "deployment target"):
+                check()
+
     def test_pdfium_requires_exact_file_set_and_bytes(self):
         expected = self.directory / "upstream"
         actual = self.directory / "extracted"
@@ -49,6 +71,48 @@ class ReleaseGateTests(unittest.TestCase):
             (actual / "notices/linux/licenses/example").unlink()
             with self.assertRaisesRegex(ValueError, "Unexpected PDFium paths"):
                 verify.verify_pdfium(actual, "linux-x64")
+
+    def test_windows_package_matches_signed_staging_copy(self):
+        version = json.loads(Path("package.json").read_text(encoding="utf-8"))["version"]
+        bundle = self.directory / "bundle"
+        (bundle / "msi").mkdir(parents=True)
+        (bundle / "msi" / f"900PDF_{version}_x64.msi").write_bytes(b"synthetic MSI")
+
+        upstream = self.directory / "upstream"
+        staged = self.directory / "staged"
+        library = Path("windows-x86_64/pdfium.dll")
+        pe_header = b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0\x64\x86"
+        unsigned_bytes = pe_header + b"synthetic PDFium library"
+        signed_bytes = unsigned_bytes + b"synthetic Authenticode signature"
+        for root, contents in ((upstream, unsigned_bytes), (staged, signed_bytes)):
+            (root / library).parent.mkdir(parents=True)
+            (root / library).write_bytes(contents)
+        notices = upstream / "notices/windows"
+        (notices / "licenses").mkdir(parents=True)
+        (notices / "LICENSE").write_bytes(b"synthetic license")
+        (notices / "licenses/example").write_bytes(b"synthetic notice")
+
+        def verify_fixture(destination, installed_bytes):
+            def verify_and_extract_msi(*command):
+                self.assertEqual(command[:5], ("pwsh", "-NoProfile", "-File", "scripts/release/windows.ps1", "verify"))
+                app = command[-2] / "app" / "900PDF"
+                resources = app / "pdfium"
+                (resources / library).parent.mkdir(parents=True)
+                (resources / library).write_bytes(installed_bytes)
+                (app / "ninehundredpdf.exe").write_bytes(pe_header)
+                shutil.copytree(notices, resources / "notices/windows")
+
+            with mock.patch.object(verify, "run", side_effect=verify_and_extract_msi):
+                verify.verify_packages(bundle, "windows-x64", "v" + version,
+                                       self.directory / destination, "1" * 40)
+
+        with mock.patch.object(verify, "PDFIUM", upstream), mock.patch.object(
+            verify, "STAGED_PDFIUM", staged
+        ):
+            verify_fixture("signed", signed_bytes)
+            for name, installed_bytes in (("unsigned", unsigned_bytes), ("changed", signed_bytes + b"changed")):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "PDFium checksum mismatch"):
+                    verify_fixture(name, installed_bytes)
 
     def test_draft_requires_all_unchanged_files_from_same_commit_and_tag(self):
         version = json.loads(Path("package.json").read_text(encoding="utf-8"))["version"]

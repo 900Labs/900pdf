@@ -24,6 +24,11 @@ for the selected target under `resources/pdfium-bundle/`. A missing target or
 unsupported triple fails staging and clears any prior staged resources.
 The hook checks the installed library and complete notice tree against pinned
 SHA-256 digests before copying them.
+For both macOS architectures, staging checks the Mach-O deployment target
+against the minimum in `src-tauri/tauri.conf.json`. Both pinned libraries
+require macOS 12.0. When updating them, check the deployment target of each
+new library before changing the supported OS versions.
+
 For cross-builds, install the matching `PDFIUM_TARGET` before selecting that
 target with the Tauri CLI. The app and batch CLI look for the architecture-
 specific library in the bundle before falling back to the system library path.

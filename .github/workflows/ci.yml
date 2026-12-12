@@ -91,6 +91,11 @@ jobs:
       - name: Install Node.js dependencies
         run: npm ci --include=optional --no-audit --no-fund
 
+      - name: Test Windows signing configuration without credentials
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/release/test-windows.ps1
+
       - name: Frontend format check
         run: npm run lint:format
 
@@ -106,6 +111,16 @@ jobs:
       - name: Install bundled PDFium
         shell: bash
         run: bash scripts/install-pdfium.sh
+
+      - name: Check both pinned Mac renderers against the app minimum
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for arch in x86_64 aarch64; do
+            PDFIUM_TARGET="macos-$arch" bash scripts/install-pdfium.sh
+            TAURI_ENV_TARGET_TRIPLE="$arch-apple-darwin" node scripts/stage-pdfium.mjs
+          done
 
       - name: Guardrails (runtime compatibility + dependency budget)
         run: npm run guardrails
@@ -160,10 +175,10 @@ jobs:
           npm run tauri bundle -- --debug --bundles "$bundle"
           python -B scripts/release/smoke_bundle.py
 
-  # ── Playwright e2e (browser tests against the Vite dev server) ──────────────
+  # Browser tests against the dev server and the built app.
   # Linux-only to keep CI fast: full Tauri desktop e2e is heavy on macOS/Windows
-  # and these specs run against the Vite dev server (see playwright.config.ts
-  # `webServer`, which auto-starts `npm run dev`).
+  # and these specs run in Chromium (see playwright.config.ts
+  # and playwright.production.config.ts).
   #
   # The native PDF smoke spec (tests/e2e/native-pdf-smoke.spec.ts) calls real
   # Tauri IPC + PDFium, which are unavailable in a plain browser, so it cannot
@@ -196,6 +211,9 @@ jobs:
       # ── Tests ───────────────────────────────────────────────────────────────
       - name: Run Playwright e2e tests
         run: npm run test:e2e
+
+      - name: Test production assets and viewer workflows
+        run: npm run test:e2e:production
 
       - name: Upload Playwright report
         if: failure()

@@ -127,7 +127,9 @@
   let replyDrafts = $state<Record<string, string>>({})
   let isTransferringAnnotationFile = $state(false)
   const annotationFileActionsDisabled = $derived(
-    isTransferringAnnotationFile || annotationStore.currentDocId !== docId
+    isTransferringAnnotationFile ||
+      annotationStore.isReplayingHistory ||
+      annotationStore.currentDocId !== docId
   )
   let isComparing = $state<boolean>(false)
   const filteredAnnotationsByPage = $derived(
@@ -506,6 +508,7 @@
         !path ||
         Array.isArray(path) ||
         !isCurrent() ||
+        annotationStore.isReplayingHistory ||
         annotationStore.currentDocId !== targetDocId
       ) {
         return
@@ -552,7 +555,7 @@
 
   async function handleAddReply(annotationId: string): Promise<void> {
     const content = (replyDrafts[annotationId] ?? '').trim()
-    if (!content) return
+    if (!content || annotationStore.isReplayingHistory) return
 
     try {
       await annotationStore.addReply(annotationId, { content })
@@ -564,6 +567,7 @@
   }
 
   async function handleStatusChange(annotationId: string, status: AnnotationStatus): Promise<void> {
+    if (annotationStore.isReplayingHistory) return
     try {
       await annotationStore.updateAnnotationStatus(annotationId, status)
     } catch (error) {
@@ -1398,6 +1402,7 @@
                           </span>
                           <select
                             class="annotation-status-select"
+                            disabled={annotationStore.isReplayingHistory}
                             value={ann.status}
                             aria-label={t('annotations.statusFilter')}
                             onclick={event => event.stopPropagation()}
@@ -1440,7 +1445,8 @@
                             />
                             <button
                               class="annotation-reply-button"
-                              disabled={!(replyDrafts[ann.id] ?? '').trim()}
+                              disabled={annotationStore.isReplayingHistory ||
+                                !(replyDrafts[ann.id] ?? '').trim()}
                               onkeydown={stopAnnotationControlKeydown}
                               onclick={event => {
                                 event.stopPropagation()
@@ -1458,10 +1464,20 @@
                         <!-- Delete button (shown on hover) -->
                         <button
                           class="annotation-delete-btn icon-btn"
+                          disabled={annotationStore.isReplayingHistory}
                           onkeydown={stopAnnotationControlKeydown}
                           onclick={async event => {
                             event.stopPropagation()
-                            await annotationStore.deleteAnnotation(ann.id)
+                            if (annotationStore.isReplayingHistory) return
+                            try {
+                              await annotationStore.deleteAnnotation(ann.id)
+                            } catch (error) {
+                              presentSidebarError(
+                                error,
+                                '[Sidebar] Failed to delete annotation',
+                                'errors.database'
+                              )
+                            }
                           }}
                           aria-label="{t('annotations.delete')}: {ann.annotationType}"
                           tabindex={-1}

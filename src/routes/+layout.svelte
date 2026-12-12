@@ -20,7 +20,7 @@
 <script lang="ts">
   import '../app.css'
   import { t } from '$lib/i18n/index.js'
-  import { toastStore } from '$lib/stores/ui/index.js'
+  import { ensureDefaultToastStore } from '$lib/stores/ui/index.js'
   import type { Snippet } from 'svelte'
 
   interface Props {
@@ -29,6 +29,7 @@
   }
 
   const { children }: Props = $props()
+  const toastStore = ensureDefaultToastStore()
 </script>
 
 <!-- Route content -->

@@ -6,26 +6,33 @@ The workflow builds and verifies the installers on the platform runners. The fin
 
 ## Source and installer checks
 
-Before opening the source, review the license and attribution, code ownership, reporting inboxes, repository history and CI logs. Verify that the repository rules and contribution instructions match the intended review process. Keep signing credentials restricted to the release workflow.
+Before distributing installers, review the license and attribution, code ownership, reporting inboxes, repository history and CI logs. Verify that the repository rules and contribution instructions match the intended review process. Keep signing credentials restricted to the release workflow.
 
 1. Review author and committer addresses on all branches, pull request descriptions, comments, attachments and retained workflow logs. [GitHub describes what changes with visibility](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility). Record gaps where older logs have expired. Agree on any changes to history with the owner.
 2. Verify delivery through the two channels in [SECURITY.md](../SECURITY.md) and [CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md). Keep receipt evidence private.
 3. Check that [CODEOWNERS](../.github/CODEOWNERS) resolves and the named account can review changes. Keep workflow permissions read-only by default.
-4. Prepare a [main branch protection rule](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches) requiring pull requests and the four checks from [CI](../.github/workflows/ci.yml). Select `CI (ubuntu-24.04)`, `CI (windows-latest)`, `CI (macos-latest)` and `Playwright e2e` from GitHub Actions. Keep force pushes and deletion disabled. Verify the rule with a test PR before accepting outside changes.
+4. Maintain a [main branch protection rule](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches) requiring pull requests and the four checks from [CI](../.github/workflows/ci.yml). Select `CI (ubuntu-24.04)`, `CI (windows-latest)`, `CI (macos-latest)` and `Playwright e2e` from GitHub Actions. Keep force pushes and deletion disabled. Verify the rule with a test PR before accepting outside changes.
+
+Run `npm run test:e2e` and `npm run test:e2e:production` after installing Chromium per [CONTRIBUTING.md](../CONTRIBUTING.md#running-tests). The second command builds the frontend and checks startup with a missing generated stylesheet or script. Both runs use a simulated desktop bridge.
 
 For each installer, use a synthetic PDF with over 100 numbered pages. Reorder, extract, duplicate, crop and save a copy. Check every page number and crop in another reader. Print the full document and a range that skips pages. Check the first and last sheets and any repeated pages. Test a rotated form with non-ASCII values in the target reader and print it using the system dialog. Record the platform, reader and result.
 
 ## Debug package checks
 
-The desktop CI jobs build a local debug package and run `python -B scripts/release/smoke_bundle.py` with Python 3.12. The script inspects an extracted Windows MSI, an extracted Debian package or a macOS application. It checks the executable architecture, PDFium bytes and notices. No signing keys are used and these packages are never attached to a release. The release size limit applies to finished installers.
+The desktop CI jobs build a local debug package and run `python -B scripts/release/smoke_bundle.py` with Python 3.12. The script inspects an extracted Windows MSI, an extracted Debian package or a macOS application. It checks the executable architecture, PDFium bytes and notices. On macOS, staging checks both pinned libraries against the configured minimum. Package verification checks the application metadata and the deployment targets of the executable and bundled library. No signing keys are used and these packages are never attached to a release. The release size limit applies to finished installers.
+
+Use the npm Tauri commands on macOS. Their launcher sets `CARGO_PROFILE_RELEASE_STRIP=none` for the build because stripping can produce a misaligned Mach-O string table in a build helper or the executable. If invoking Cargo directly for a Mac release build, set that variable first. Both package checks run `xcrun dyld_info -validate_only` on the executable and PDFium. The 60 MiB installer limit still applies.
 
 ## Installed desktop checks
 
 Use the signed candidate and record its SHA-256, OS version, architecture and reader for each run. Keep print-to-file and physical output results separate.
 
 - **Windows 10 and 11 x64.** Test a clean system with and without WebView2. [Tauri's default installer](https://v2.tauri.app/distribute/windows-installer/#downloaded-bootstrapper) can need the network when this runtime is missing. For an offline setup, obtain the [Microsoft Evergreen Standalone Installer](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution#offline-deployment) for x64 separately, install it first, then run the MSI offline. Open a PDF from Explorer, try a second file with the app running, save a filled copy and reopen both.
-- **macOS 11 and newer, Intel and Apple Silicon.** Check the system WebView and Finder Open With. Edit two forms and test Close Tab, window close, Command-Q and Dock Quit. Cancel must leave drafts intact. Retry with Save Filled Copy, reopen the output, then verify Discard and clean quit.
+- **macOS 12 and newer, Intel and Apple Silicon.** Both pinned PDFium builds require macOS 12. On the oldest target, record the system WebView version, open a PDF from Finder, switch languages and undo and redo a freehand stroke. Edit two forms and test Close Tab, window close, Command-Q and Dock Quit. Cancel must leave drafts intact. Retry with Save Filled Copy, reopen the output, then verify Discard and clean quit.
+- **Linux x64.** Check both formats on Ubuntu 24.04, then follow the [older distribution checks](#installed-linux-compatibility).
 - **Constrained hardware.** On a dual-core machine with 4 GB of RAM, repeat long jumps through a 1,000-page text document and a large scanned document. Record peak memory, swap, crashes, missing pages and whether the same page still renders after repeated jumps. Label virtual resource limits separately.
+
+For each candidate, record the tag, commit, installer filename, SHA-256, OS and CPU, runtime version, offline launch result, file associations, edit and export results, and any failures. Use synthetic documents. Keep machine and account details out of shared reports.
 
 ## Signing setup
 
@@ -34,17 +41,22 @@ Configure these Actions secrets and variables in the repository before a signing
 | Platform | Actions secrets | Actions variables |
 | --- | --- | --- |
 | Linux x64 | `LINUX_GPG_PRIVATE_KEY` (ASCII-armored secret-key export), `LINUX_GPG_PASSPHRASE` | `LINUX_GPG_FINGERPRINT` (complete primary signing key fingerprint from `gpg --fingerprint <key>`) |
-| Windows x64 | `WINDOWS_CERTIFICATE` (base64-encoded password-protected PFX with one private signing key), `WINDOWS_CERTIFICATE_PASSWORD` | `WINDOWS_CERTIFICATE_SHA256` (64 hex digits from the signing leaf certificate) |
+| Windows x64 with PFX | `WINDOWS_CERTIFICATE` (base64-encoded password-protected PFX with one private signing key), `WINDOWS_CERTIFICATE_PASSWORD` | `WINDOWS_CERTIFICATE_SHA256` (64 hex digits from the signing leaf certificate) |
+| Windows x64 with Azure Key Vault | `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | `WINDOWS_SIGNING_MODE=azure-key-vault`, `WINDOWS_AZURE_VAULT_NAME`, `WINDOWS_AZURE_CERTIFICATE_NAME`, `WINDOWS_CERTIFICATE_SHA256` |
 | macOS Intel and Apple Silicon | `APPLE_CERTIFICATE` (base64-encoded password-protected Developer ID Application P12 with the private key and required intermediate), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` (Developer ID Application common name), `APPLE_ID`, `APPLE_PASSWORD` (Apple app-specific password), `APPLE_TEAM_ID` | `APPLE_CERTIFICATE_SHA256` (64 hex digits from the Developer ID Application leaf certificate) |
+
+Choose one Windows signing method. Leave `WINDOWS_SIGNING_MODE` unset or use `pfx` to import a PFX on the signing runner. For a non-exportable RSA key in Azure Key Vault, choose `azure-key-vault` and set the vault and certificate names without a URL. Grant the signing identity permission to read the public certificate and public key and to sign with that key. Keep the private key in the vault. Set the same 64-digit SHA-256 leaf certificate pin for either method.
+
+The vault path uses [Tauri's custom signing command](https://v2.tauri.app/distribute/sign/windows/#custom-sign-command). The workflow checks the [AzureSignTool v7.0.1](https://github.com/vcsjones/AzureSignTool/tree/v7.0.1) download against its pinned SHA-256 before passing credentials to the signing step. It restricts [Azure credential selection](https://learn.microsoft.com/en-us/dotnet/azure/sdk/authentication/credential-chains) to the supplied environment credentials. Keep credentials out of command arguments, configuration files and logs. A Windows runner can exercise both configurations without credentials using `pwsh -NoProfile -File scripts/release/test-windows.ps1`.
 
 For a PEM copy of a known signing certificate, run `openssl x509 -in certificate.pem -noout -fingerprint -sha256`. For a DER copy add `-inform DER`. Remove the colons from the output when setting the variable. Rotate credentials and fingerprints together.
 
 ## What the installer checks cover
 
 - Linux checks the Debian version and architecture, and extracts both the Debian package and AppImage. The AppImage includes a verified GPG signature over the AppImage digest with the signature and public key sections zeroed. Both Linux downloads have detached `.asc` signatures over the finished file bytes, verified against the pinned primary key. Use `gpg --verify installer.asc installer` with the independently trusted public key.
-- Windows checks the MSI version, verifies the trusted timestamped Authenticode signature on the MSI, extracts it through Windows Installer, and verifies the timestamped Authenticode signature on the application executable. Both signatures must use the pinned leaf certificate.
+- Windows checks the MSI version, verifies the trusted timestamped Authenticode signature on the MSI, extracts it through Windows Installer, and verifies timestamped Authenticode signatures on the application executable and bundled PDFium DLL. All three signatures must use the pinned leaf certificate.
 - macOS verifies the Developer ID chain, Team ID and pinned leaf certificate for the DMG, contained application and PDFium library. The application and DMG each need a valid stapled Apple notarization ticket. The macOS packaging hook signs a verified copy of PDFium immediately before Tauri bundles it.
-- Every installer must be at most 60 MiB, carry exactly the intended PDFium library and upstream notice files at their installed resource paths, and match the target architecture. The verifier compares resource bytes against the archive-verified source, or against the freshly signed staged library on macOS. `checksums.txt` lists each final installer and Linux signature sidecar.
+- Every installer must be at most 60 MiB, carry exactly the intended PDFium library and upstream notice files at their installed resource paths, and match the target architecture. The verifier compares resource bytes against the archive-verified source, or against the freshly signed staged library on Windows and macOS. `checksums.txt` lists each final installer and Linux signature sidecar.
 
 The synthetic verifier tests run without release credentials using `python3 -B -m unittest discover -s scripts/release`. GnuPG exercises status-based signer pinning and rejects changed bytes or a different key. Linux binutils are required for the embedded AppImage test. These tests do not establish that the real certificates, timestamp service, and Apple notarization credentials are available. Confirm each signed platform job succeeds before relying on its installer.
 

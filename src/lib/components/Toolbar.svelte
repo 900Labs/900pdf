@@ -60,6 +60,7 @@
   import { getAvailableLocales, isRegisteredLocaleCode } from '$lib/i18n/contracts/locales.js'
   import { settings as englishSettings } from '$lib/i18n/en.json'
   import { formatZoomPercent } from '$lib/utils/format/formatting.js'
+  import { formatShortcut } from '$lib/utils/format/keyboard.js'
   import type {
     PdfBatesNumberingOptions,
     PdfHeaderFooterOptions,
@@ -90,9 +91,15 @@
     onOpenFile: () => void
     onSaveFile: () => void
     onCloseFile: () => void
+    annotationHistory?: {
+      canUndo: boolean
+      canRedo: boolean
+      busy: boolean
+      apply: (command: 'undo' | 'redo') => Promise<void>
+    }
   }
 
-  const { onOpenFile, onSaveFile, onCloseFile }: Props = $props()
+  const { onOpenFile, onSaveFile, onCloseFile, annotationHistory }: Props = $props()
 
   const availableLocales = getAvailableLocales()
 
@@ -167,6 +174,7 @@
   })
 
   const hasDoc = $derived(documentStore.hasDocument)
+  const canUseHistoryControls = $derived(!showPrintOptions && !showSigningOptions)
 
   function createToolbarActionContext(): ToolbarActionContext {
     return {
@@ -409,13 +417,13 @@
     options: { width?: number; height?: number; pageIndex?: number; color?: string } = {}
   ): Promise<void> {
     const activeDoc = documentStore.activeDocument
-    if (!activeDoc) return
+    if (!activeDoc || annotationStore.isReplayingHistory) return
 
     const { isCurrent, dispose } = guardDocument(activeDoc.docId)
     try {
       const pageIndex = options.pageIndex ?? activePageIndex()
       const page = await getPageDimensions(activeDoc.docId, pageIndex)
-      if (!isCurrent()) return
+      if (!isCurrent() || annotationStore.isReplayingHistory) return
       const width = Math.min(options.width ?? 220, page.width * 0.84)
       const height = Math.min(options.height ?? 72, page.height * 0.36)
 
@@ -453,7 +461,7 @@
   async function addWatermark(): Promise<void> {
     const activeDoc = documentStore.activeDocument
     const text = watermarkText.trim()
-    if (!text || !activeDoc) return
+    if (!text || !activeDoc || annotationStore.isReplayingHistory) return
 
     const { isCurrent, dispose } = guardDocument(activeDoc.docId)
     try {
@@ -477,7 +485,7 @@
           },
         })
       }
-      if (isCurrent())
+      if (isCurrent() && !annotationStore.isReplayingHistory)
         await annotationStore.createAnnotations(inputs, {
           expectedDocId: activeDoc.docId,
           isCurrent,
@@ -768,7 +776,7 @@
         pattern,
         caseSensitive: false,
       })
-      if (!isCurrent()) return
+      if (!isCurrent() || annotationStore.isReplayingHistory) return
       const created = await annotationStore.createAnnotations(
         hits.map(hit => ({
           pageIndex: hit.pageIndex,
@@ -1286,7 +1294,7 @@
           <button
             class="menu-action"
             onclick={() => annotationStore.deleteSelected()}
-            disabled={!hasDoc || !annotationStore.selectedId}
+            disabled={!hasDoc || !annotationStore.selectedId || annotationStore.isReplayingHistory}
           >
             {t('toolbar.annotate.deleteSelected')}
           </button>
@@ -1359,7 +1367,11 @@
         <section class="menu-section stamp-section">
           <span class="menu-heading">{t('toolbar.insert.stamps')}</span>
           {#each STAMP_PRESETS as preset}
-            <button class="menu-action" onclick={() => addStamp(preset)} disabled={!hasDoc}>
+            <button
+              class="menu-action"
+              onclick={() => addStamp(preset)}
+              disabled={!hasDoc || annotationStore.isReplayingHistory}
+            >
               {preset}
             </button>
           {/each}
@@ -1647,6 +1659,30 @@
       title={t('toolbar.quick.searchTitle')}
     >
       {t('toolbar.search')}
+    </button>
+    <button
+      class="quick-btn"
+      type="button"
+      onclick={() => void annotationHistory?.apply('undo')}
+      disabled={!canUseHistoryControls || !annotationHistory?.canUndo}
+      aria-label={t('annotations.undo')}
+      aria-keyshortcuts="Control+Z Meta+Z"
+      aria-busy={annotationHistory?.busy}
+      title={`${t('annotations.undo')} (${formatShortcut('z', ['ctrl'])})`}
+    >
+      {t('toolbar.undo')}
+    </button>
+    <button
+      class="quick-btn"
+      type="button"
+      onclick={() => void annotationHistory?.apply('redo')}
+      disabled={!canUseHistoryControls || !annotationHistory?.canRedo}
+      aria-label={t('annotations.redo')}
+      aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y"
+      aria-busy={annotationHistory?.busy}
+      title={`${t('annotations.redo')} (${formatShortcut('z', ['ctrl', 'shift'])})`}
+    >
+      {t('toolbar.redo')}
     </button>
     <button
       class="quick-btn compact"
@@ -2332,8 +2368,10 @@
     gap: var(--space-2);
     min-width: 0;
     width: 100%;
-    min-height: 40px;
-    padding: 0 var(--space-3);
+    /* Let a second row reserve space above the viewer, even in longer locales. */
+    height: auto;
+    min-height: var(--toolbar-height);
+    padding: var(--space-1) var(--space-3);
     border-bottom: var(--border-width) solid var(--border-default);
     background: var(--surface-panel);
     box-shadow: 0 1px 0 rgba(0, 0, 0, 0.05);
@@ -2343,7 +2381,7 @@
     display: flex;
     align-items: stretch;
     gap: var(--space-1);
-    min-width: max-content;
+    flex-wrap: wrap;
   }
 
   .menu-item {
@@ -2510,7 +2548,7 @@
     display: flex;
     align-items: center;
     gap: var(--space-1);
-    min-width: 0;
+    flex-wrap: wrap;
     margin-inline-start: auto;
   }
 
@@ -2580,19 +2618,6 @@
   }
 
   @media (max-width: 860px) {
-    .menu-bar {
-      align-items: flex-start;
-      flex-direction: column;
-      gap: var(--space-1);
-      padding-block: var(--space-1);
-    }
-
-    .quick-controls {
-      margin-inline-start: 0;
-      overflow-x: auto;
-      width: 100%;
-    }
-
     .signing-options-body {
       grid-template-columns: 1fr;
     }

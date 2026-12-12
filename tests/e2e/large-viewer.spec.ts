@@ -1,5 +1,8 @@
 import { expect, test, type Page } from '@playwright/test'
-import type { AnnotationInput } from '../../src/lib/api/contracts/commands/annotations.js'
+import type {
+  Annotation,
+  AnnotationInput,
+} from '../../src/lib/api/contracts/commands/annotations.js'
 import type { PdfFormField } from '../../src/lib/api/pdf/index.js'
 
 const LAST_PAGE = 1000
@@ -22,6 +25,12 @@ interface PrintCapture {
 type FixtureWindow = Window & {
   fixtureDimensionRequests: number[]
   fixturePrints: PrintCapture[]
+  fixtureAnnotationDeletes: Array<{ docId: string; annotationId: string }>
+  fixtureAnnotationReads: string[]
+  fixtureSharedCopy?: boolean
+  fixtureHoldDelete: boolean
+  fixtureFailDelete: boolean
+  fixtureReleaseDelete?: () => void
 }
 
 test.use({ viewport: { width: 1200, height: 800 } })
@@ -37,9 +46,17 @@ async function installPdfFixture(
       const dimensionRequests: number[] = []
       const fixturePrints: PrintCapture[] = []
       const docId = 'cb95dea2-1997-4250-b8ac-5e842d490969'
-      Object.assign(window, {
+      const secondDocId = '13be6144-4cfa-49e1-93f5-cc9983fba606'
+      const annotations = new Map<string, Annotation>()
+      const fixture = window as FixtureWindow
+      let opens = 0
+      Object.assign(fixture, {
         fixtureDimensionRequests: dimensionRequests,
         fixturePrints,
+        fixtureAnnotationDeletes: [],
+        fixtureAnnotationReads: [],
+        fixtureHoldDelete: false,
+        fixtureFailDelete: false,
         print() {
           document.documentElement.dataset.printRequested = 'true'
           if (!withOverlays) return
@@ -71,16 +88,24 @@ async function installPdfFixture(
           metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
           async invoke(
             command: string,
-            args: { pageIndex?: number; annotation?: AnnotationInput; omitFormData?: boolean } = {}
+            args: {
+              path?: string
+              docId?: string
+              pageIndex?: number
+              annotationId?: string
+              annotation?: AnnotationInput
+              omitFormData?: boolean
+            } = {}
           ) {
             switch (command) {
               case 'plugin:dialog|open':
-                return '/tmp/Synthetic.pdf'
-              case 'open_file':
+                return opens++ === 0 ? '/tmp/Synthetic.pdf' : '/tmp/Second.pdf'
+              case 'open_file': {
+                const second = args.path === '/tmp/Second.pdf'
                 return {
-                  docId,
-                  fileName: 'Synthetic.pdf',
-                  title: 'Synthetic',
+                  docId: second ? secondDocId : docId,
+                  fileName: second ? 'Second.pdf' : 'Synthetic.pdf',
+                  title: second ? 'Second' : 'Synthetic',
                   author: '',
                   pageCount,
                   fileSize: 123456,
@@ -88,6 +113,7 @@ async function installPdfFixture(
                   isEncrypted: false,
                   pdfVersion: '1.7',
                 }
+              }
               case 'get_api_contract_manifest':
                 return {
                   commandContractVersion: 1,
@@ -206,18 +232,41 @@ async function installPdfFixture(
                       })),
                 ]
               }
-              case 'create_annotation':
-                return {
-                  ...args.annotation,
-                  id: '32fcae42-633a-4a2d-b7a1-846e385aaa42',
-                  docId,
+              case 'create_annotation': {
+                const created: Annotation = {
+                  ...args.annotation!,
+                  id: crypto.randomUUID(),
+                  docId: args.docId!,
                   status: 'open',
                   content: args.annotation?.content ?? null,
                   replies: [],
                   createdAt: '2026-12-10T00:00:00Z',
                   updatedAt: '2026-12-10T00:00:00Z',
                 }
+                annotations.set(created.id, created)
+                return created
+              }
+              case 'delete_annotation':
+                fixture.fixtureAnnotationDeletes.push({
+                  docId: args.docId!,
+                  annotationId: args.annotationId!,
+                })
+                if (fixture.fixtureHoldDelete) {
+                  await new Promise<void>(resolve => {
+                    fixture.fixtureReleaseDelete = resolve
+                  })
+                }
+                if (fixture.fixtureFailDelete) {
+                  throw new Error('Simulated private path /tmp/private-history-details.pdf')
+                }
+                annotations.delete(args.annotationId!)
+                return null
               case 'get_annotations':
+                fixture.fixtureAnnotationReads.push(args.docId!)
+                // A byte-identical copy has its own tab ID but shares the same SQLite rows.
+                if (fixture.fixtureSharedCopy) {
+                  return [...annotations.values()].map(item => ({ ...item, docId: args.docId! }))
+                }
                 return withOverlays
                   ? [
                       {
@@ -234,7 +283,7 @@ async function installPdfFixture(
                         updatedAt: '2026-12-10T00:00:00Z',
                       },
                     ]
-                  : []
+                  : [...annotations.values()].filter(annotation => annotation.docId === args.docId)
               case 'get_all_settings':
                 return {}
               case 'plugin:event|listen':
@@ -531,12 +580,7 @@ test('prints intrinsic page and overlay sizes independently of screen zoom', asy
   }
 })
 
-test('freehand retains the bend of a mouse stroke after the pointer is released', async ({
-  page,
-}) => {
-  await installPdfFixture(page, 1)
-  await page.goto('/')
-  await page.locator('.welcome-screen .welcome-open-btn').click()
+async function drawFreehandStroke(page: Page) {
   const frame = page.locator('.screen-page-frame').first()
   await expect(frame.locator('img.page-image')).toBeVisible()
   await page.getByRole('button', { name: 'Annotate', exact: true }).hover()
@@ -553,6 +597,16 @@ test('freehand retains the bend of a mouse stroke after the pointer is released'
   await page.mouse.up()
   const savedStroke = layer.locator('.annotation-shape polyline')
   await expect(savedStroke).toBeVisible()
+  return { savedStroke, x, y }
+}
+
+test('freehand retains the bend of a mouse stroke after the pointer is released', async ({
+  page,
+}) => {
+  await installPdfFixture(page, 1)
+  await page.goto('/')
+  await page.locator('.welcome-screen .welcome-open-btn').click()
+  const { savedStroke, x, y } = await drawFreehandStroke(page)
   const points = await savedStroke.evaluate(node => {
     const line = node as SVGPolylineElement
     const toScreen = line.getScreenCTM()!
@@ -564,6 +618,183 @@ test('freehand retains the bend of a mouse stroke after the pointer is released'
   expect(points).toContainEqual([x, y])
   expect(points).toContainEqual([x + 65, y + 40])
   expect(points).toContainEqual([x + 10, y + 70])
+})
+
+test('undoes and redoes freehand annotations using the toolbar and keyboard', async ({ page }) => {
+  await installPdfFixture(page, 1)
+  await page.goto('/')
+  const undo = page.getByRole('button', { name: 'Undo annotation' })
+  const redo = page.getByRole('button', { name: 'Redo annotation' })
+  await expect(undo).toBeDisabled()
+  await expect(redo).toBeDisabled()
+  await page.locator('.welcome-screen .welcome-open-btn').click()
+  const { savedStroke } = await drawFreehandStroke(page)
+  const points = await savedStroke.getAttribute('points')
+
+  await expect(undo).toBeEnabled()
+  await expect(redo).toBeDisabled()
+  await page.keyboard.press('Control+z')
+  await expect(savedStroke).toHaveCount(0)
+  await expect(undo).toBeDisabled()
+  await expect(redo).toBeEnabled()
+  await page.keyboard.press('Control+y')
+  await expect(savedStroke).toHaveAttribute('points', points!)
+  await page.keyboard.press('Meta+z')
+  await expect(savedStroke).toHaveCount(0)
+  await page.keyboard.press('Meta+Shift+z')
+  await expect(savedStroke).toHaveAttribute('points', points!)
+  await page.keyboard.press('Control+z')
+  await expect(savedStroke).toHaveCount(0)
+  await page.keyboard.press('Control+Shift+z')
+  await expect(savedStroke).toHaveAttribute('points', points!)
+
+  await undo.click()
+  await expect(savedStroke).toHaveCount(0)
+  await redo.click()
+  await expect(savedStroke).toHaveAttribute('points', points!)
+})
+
+test('uses the typed shortcut letter on AZERTY and QWERTZ layouts', async ({ page }) => {
+  await installPdfFixture(page, 1)
+  await page.goto('/')
+  await page.locator('.welcome-screen .welcome-open-btn').click()
+  const { savedStroke } = await drawFreehandStroke(page)
+  const pageImage = page.locator('.screen-page-frame .page-image')
+
+  // AZERTY Z occupies the physical W position. The capture listener for Close Tab runs first.
+  await page.locator('body').dispatchEvent('keydown', { key: 'z', code: 'KeyW', ctrlKey: true })
+  await expect(page.getByRole('button', { name: 'Redo annotation' })).toBeEnabled()
+  await expect(pageImage).toBeVisible()
+  await expect(savedStroke).toHaveCount(0)
+
+  // QWERTZ Y occupies the physical Z position.
+  await page.locator('body').dispatchEvent('keydown', { key: 'y', code: 'KeyZ', ctrlKey: true })
+  await expect(savedStroke).toBeVisible()
+  await expect(pageImage).toBeVisible()
+})
+
+test('loads the latest annotations when switching to an identical copy during Undo', async ({
+  page,
+}) => {
+  await installPdfFixture(page, 1)
+  await page.goto('/')
+  await page.locator('.welcome-screen .welcome-open-btn').click()
+  const { savedStroke } = await drawFreehandStroke(page)
+  const undo = page.getByRole('button', { name: 'Undo annotation' })
+  await page.evaluate(() => {
+    const fixture = window as FixtureWindow
+    fixture.fixtureSharedCopy = true
+    fixture.fixtureHoldDelete = true
+  })
+  await undo.click()
+  await expect(undo).toHaveAttribute('aria-busy', 'true')
+  await page.getByRole('button', { name: 'File', exact: true }).hover()
+  await page.getByRole('button', { name: 'Open PDF', exact: true }).click()
+  await expect(page.getByRole('tab', { name: 'Second.pdf' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  await expect(page.locator('.screen-page-frame .page-image')).toBeVisible()
+  await page.evaluate(() => (window as FixtureWindow).fixtureReleaseDelete!())
+  await expect(undo).toHaveAttribute('aria-busy', 'false')
+  await expect
+    .poll(() => page.evaluate(() => (window as FixtureWindow).fixtureAnnotationReads))
+    .toEqual(['cb95dea2-1997-4250-b8ac-5e842d490969', '13be6144-4cfa-49e1-93f5-cc9983fba606'])
+  await expect(savedStroke).toHaveCount(0)
+  await expect(undo).toBeDisabled()
+})
+
+test('keeps history shortcuts out of text fields and modal dialogs', async ({ page }) => {
+  await installPdfFixture(page, 1)
+  await page.goto('/')
+  await page.locator('.welcome-screen .welcome-open-btn').click()
+  const { savedStroke } = await drawFreehandStroke(page)
+  const undo = page.getByRole('button', { name: 'Undo annotation' })
+  await expect(undo).toBeEnabled()
+
+  const zoom = page.getByRole('textbox', { name: 'Zoom level' })
+  await zoom.focus()
+  await page.keyboard.press('Control+z')
+  await page.keyboard.press('Meta+z')
+  await expect(savedStroke).toBeVisible()
+
+  await page.getByRole('button', { name: 'File', exact: true }).hover()
+  await page.getByRole('button', { name: 'Print', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Print options', exact: true })
+  await expect(dialog).toBeFocused()
+  await expect(undo).toBeDisabled()
+  await page.keyboard.press('Control+z')
+  await expect(savedStroke).toBeVisible()
+  await expect
+    .poll(() => page.evaluate(() => (window as FixtureWindow).fixtureAnnotationDeletes.length))
+    .toBe(0)
+  await page.keyboard.press('Escape')
+
+  await expect(undo).toBeEnabled()
+  await page.keyboard.press('Control+z')
+  await expect(savedStroke).toHaveCount(0)
+})
+
+test('handles a failed undo, then keeps its retry bound to the original tab', async ({ page }) => {
+  await installPdfFixture(page, 1)
+  await page.goto('/')
+  await page.locator('.welcome-screen .welcome-open-btn').click()
+  const { savedStroke } = await drawFreehandStroke(page)
+  const undo = page.getByRole('button', { name: 'Undo annotation' })
+  const redo = page.getByRole('button', { name: 'Redo annotation' })
+  await page.evaluate(() => {
+    ;(window as FixtureWindow).fixtureFailDelete = true
+  })
+  await undo.click()
+  await expect(page.getByText('Could not undo or redo the annotation. Try again.')).toBeVisible()
+  await expect(page.getByText(/private-history-details/)).toHaveCount(0)
+  await expect(savedStroke).toBeVisible()
+  await expect(undo).toBeEnabled()
+
+  await page.evaluate(() => {
+    const fixture = window as FixtureWindow
+    fixture.fixtureFailDelete = false
+    fixture.fixtureHoldDelete = true
+  })
+  await undo.click()
+  await expect(undo).toHaveAttribute('aria-busy', 'true')
+  await expect(undo).toBeDisabled()
+  await expect(redo).toBeDisabled()
+
+  await page.getByRole('button', { name: 'File', exact: true }).hover()
+  await page.getByRole('button', { name: 'Open PDF', exact: true }).click()
+  await expect(page.getByRole('tab', { name: 'Second.pdf' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  await page.keyboard.press('Control+z')
+  await expect(undo).toBeDisabled()
+  await expect(redo).toBeDisabled()
+
+  // Returning before desktop IPC settles must never display the stale stroke.
+  const originalTab = page.getByRole('tab', { name: 'Synthetic.pdf' })
+  await originalTab.click()
+  await expect(originalTab).toHaveAttribute('aria-selected', 'true')
+  await expect(savedStroke).toHaveCount(0)
+  const annotationReads = () =>
+    page.evaluate(() => (window as FixtureWindow).fixtureAnnotationReads)
+  const originalDocId = 'cb95dea2-1997-4250-b8ac-5e842d490969'
+  // The unselected tab must cancel its pending annotation read.
+  await expect.poll(annotationReads).toEqual([originalDocId])
+
+  const deletes = await page.evaluate(() => {
+    const fixture = window as FixtureWindow
+    fixture.fixtureReleaseDelete!()
+    return fixture.fixtureAnnotationDeletes
+  })
+  expect(deletes).toHaveLength(2)
+  expect(deletes[1]).toEqual(deletes[0])
+  expect(deletes[0].docId).toBe(originalDocId)
+  await expect.poll(annotationReads).toEqual([originalDocId, originalDocId])
+  await expect(undo).toHaveAttribute('aria-busy', 'false')
+  await expect(savedStroke).toHaveCount(0)
+  await expect(undo).toBeDisabled()
+  await expect(redo).toBeDisabled()
 })
 
 test('keeps the open document and annotations visible after a runtime error', async ({ page }) => {

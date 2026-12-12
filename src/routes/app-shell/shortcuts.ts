@@ -1,5 +1,27 @@
 import type { TranslationKey } from '$lib/i18n/index.js'
 import type { ShortcutRegistration } from '$lib/stores/ui/index.js'
+import { matchesShortcut } from '$lib/utils/format/keyboard.js'
+
+export type AnnotationHistoryCommand = 'undo' | 'redo'
+
+export function getAnnotationHistoryShortcut(
+  event: KeyboardEvent
+): AnnotationHistoryCommand | null {
+  if (
+    event.repeat ||
+    event.isComposing ||
+    !(event.target instanceof Element) ||
+    event.target.closest('input, textarea, select, [role="textbox"]') ||
+    (event.target instanceof HTMLElement && event.target.isContentEditable)
+  ) {
+    return null
+  }
+
+  if (matchesShortcut(event, 'z', { ctrl: true })) return 'undo'
+  if (matchesShortcut(event, 'z', { ctrl: true, shift: true })) return 'redo'
+  if (event.ctrlKey && matchesShortcut(event, 'y', { ctrl: true })) return 'redo'
+  return null
+}
 
 interface AppShellShortcutDeps {
   t: (key: TranslationKey) => string

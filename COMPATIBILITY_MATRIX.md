@@ -26,11 +26,11 @@ It is intended to be copied into individual repositories and then tightened per 
 
 | Platform | Versions | Architectures | Level | Notes |
 | --- | --- | --- | --- | --- |
-| macOS | 11+ | arm64, x86_64 | Supported | Use a universal build if feasible. If not, publish both builds separately. |
+| macOS | 12+ | arm64, x86_64 | Release target | Verify both architectures before claiming support. |
 | Windows | 10, 11 | x86_64 | Supported | Do not claim Windows 7/8 support by default. |
 | Linux | Ubuntu LTS current and previous, Debian stable | x86_64 | Supported | Name exact tested versions in each product README. |
 | Linux | Fedora current | x86_64 | Best Effort | Useful for dev validation, but not the primary support target. |
-| macOS | 10.x and older | any | Not Supported | Only raise this floor if a product has confirmed business need and verified tooling support. |
+| macOS | 11 and older | any | Not Supported | The bundled PDFium libraries require macOS 12. |
 | Windows | 7, 8, 8.1 | any | Not Supported | Too much runtime and security risk for the default baseline. |
 | Linux | Unspecified distros or old releases | any | Not Supported | Avoid broad claims without package-level testing. |
 
@@ -125,13 +125,16 @@ Before claiming a product supports a platform, verify:
 
 | Platform | Versions | Architectures | Required release evidence |
 | --- | --- | --- | --- |
-| macOS | 11+ | x86_64, arm64 | Signed and notarized DMG builds, bundled PDFium, native PDF smoke test on macOS CI, SHA-256 release checksum. |
+| macOS | 12+ | x86_64, arm64 | Signed and notarized DMG builds, bundled PDFium, native PDF smoke test on macOS CI, SHA-256 release checksum. |
 | Windows | 10, 11 | x86_64 | Signed MSI build, bundled PDFium, Rust unit/bin checks, SHA-256 release checksum. |
 | Linux | Ubuntu 24.04/22.04 LTS | x86_64 | `.deb` and signed AppImage builds, bundled PDFium, native PDF smoke test, SHA-256 release checksum. |
 | Linux | Debian 12 | x86_64 | Manual or VM compatibility verification before advertising a release. |
 
-Before advertising macOS 11 support, open a local PDF in the packaged app on
-macOS 11 and confirm the first page renders in its system WebView. Record the
+The pinned PDFium libraries for Intel and Apple Silicon both declare a macOS
+12.0 deployment target. Check the renderer against the configured app minimum
+during staging. Before advertising macOS 12 support, open a local PDF offline
+in the packaged app on both architectures. Render the first page, change the
+language, draw a stroke, then undo and redo it. Record the
 WebKit version with the result. The app builds for ES2020, while SvelteKit 3
 documents Safari 16.4 as its client runtime baseline with Vite 8.
 [SvelteKit browser support](https://svelte.dev/docs/kit/faq#Which-browsers-does-SvelteKit-support)
@@ -150,7 +153,7 @@ Copy this block into a product README or release document and replace values as 
 
 This product is officially supported on:
 
-- macOS: 11+
+- macOS: 12+
 - Windows: 10+
 - Linux: Ubuntu 24.04/22.04 LTS and Debian 12
 
@@ -166,6 +169,6 @@ Best-effort support:
 Not supported:
 
 - Windows 7/8/8.1
-- macOS 10.x and older
+- macOS 11 and older
 - Unspecified Linux distributions and very old releases
 ```
