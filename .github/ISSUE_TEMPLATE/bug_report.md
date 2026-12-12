@@ -1,77 +1,27 @@
 ---
 name: Bug Report
-about: Report something that is not working as expected
+about: Help us reproduce a problem in 900PDF
 title: '[Bug] '
 labels: 'bug, needs-triage'
 assignees: ''
 ---
 
-## Summary
+Report security issues, data exposure and document loss privately. See [SECURITY.md](https://github.com/900Labs/900pdf/blob/main/SECURITY.md).
 
-<!-- A clear, one-sentence description of the bug. -->
+## What happened?
 
+<!-- Describe what you expected and what actually happened. -->
 
+## Steps to reproduce
 
-## Steps to Reproduce
-
-<!-- Please list the exact steps needed to trigger the bug. The more specific you are, the faster we can fix it. -->
-
-1. 
-2. 
-3. 
-
-## Expected Behaviour
-
-<!-- What did you expect to happen? -->
-
-
-
-## Actual Behaviour
-
-<!-- What actually happened? Include any error messages you saw. -->
-
-
-
-## Screenshots or Screen Recording
-
-<!-- If the bug is visual, a screenshot helps a lot. Drag and drop an image here, or describe what you see. -->
-
-
+<!-- Use a synthetic PDF created for this report. For PDF-specific bugs, useful details include approximate page count and size, scans versus selectable text, and whether the file is encrypted. -->
 
 ## Environment
 
-<!-- Please fill in as much as you can. -->
+<!-- 900PDF is a source alpha. Include the commit tested (git rev-parse --short HEAD), OS version and architecture. Say whether you ran the desktop app from source or built a local package. -->
 
-| Field | Value |
-|---|---|
-| 900PDF version | e.g. v1.0.0 |
-| Operating system | e.g. Ubuntu 22.04 / Windows 11 / macOS 14 |
-| OS architecture | e.g. x64 / ARM64 |
-| How did you install 900PDF? | e.g. .deb package / .msi installer / built from source |
+## Optional diagnostics
 
-## PDF Information (if applicable)
+Share only synthetic examples. Remove personal details, document contents, filenames and local paths from screenshots and logs.
 
-<!-- If the bug only happens with a specific PDF, please describe it (or attach a sample — remove sensitive content first). -->
-
-- Number of pages (approximate):
-- File size (approximate):
-- Is the PDF password-protected? Yes / No
-- Is the PDF a scanned document (images) or does it have selectable text?
-- Did the PDF come from a specific application (e.g., Word, LibreOffice, a scanner)?
-
-<!-- If you can share the PDF safely, you can attach it here. If it contains sensitive information, please describe it instead. -->
-
-## Logs
-
-<!-- If 900PDF printed any error messages, paste them here. 
-On Linux/macOS, you can run 900PDF from a terminal to see log output:
-  ./900pdf
-On Windows, check the application log at %APPDATA%\900PDF\logs\ -->
-
-```
-Paste logs here
-```
-
-## Additional Context
-
-<!-- Anything else that might help us understand the problem. -->
+<!-- After setup, run npm run tauri:dev from the repository root to see terminal output. Include only a short, sanitized excerpt if it helps. -->
