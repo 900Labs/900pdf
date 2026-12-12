@@ -1,6 +1,7 @@
 """AppImage packaging must retain the unsigned runtime and Tauri's app payload."""
 
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -58,3 +59,24 @@ class AppImageTests(unittest.TestCase):
         self.assertTrue((root / "900PDF.desktop").is_file())
         self.assertTrue((root / ".DirIcon").samefile(root / "ninehundredpdf.png"))
         self.assertFalse((root / "usr/lib/libwebkit.so").exists())
+
+    def test_incompatible_payload_does_not_replace_original(self):
+        image = self.root / "appimage/900PDF.AppImage"
+        image.parent.mkdir()
+        image.write_bytes(b"original")
+        commands = []
+
+        def run(*args, **kwargs):
+            commands.append(args)
+            if args[0] == "mksquashfs":
+                args[2].write_bytes(b"fixture")
+            elif args[0] != image.resolve():
+                raise subprocess.CalledProcessError(1, args)
+
+        with patch.object(appimage, "unsigned_runtime", return_value=b"runtime"), \
+                patch.object(appimage, "prepare_appdir"), patch.object(appimage, "run", run), \
+                self.assertRaises(subprocess.CalledProcessError):
+            appimage.package(self.root)
+        self.assertIn("zstd", commands[1])
+        self.assertEqual(commands[2][1], "--appimage-extract")
+        self.assertEqual(image.read_bytes(), b"original")
