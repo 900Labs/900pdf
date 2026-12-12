@@ -21,6 +21,8 @@ For each installer, use a synthetic PDF with over 100 numbered pages. Reorder, e
 
 The desktop CI jobs build a local debug package and run `python -B scripts/release/smoke_bundle.py` with Python 3.12. The script inspects an extracted Windows MSI, an extracted Debian package or a macOS application. It checks the executable architecture, PDFium bytes and notices. On macOS, staging checks both pinned libraries against the configured minimum. Package verification checks the application metadata and the deployment targets of the executable and bundled library. No signing keys are used and these packages are never attached to a release. The release size limit applies to finished installers.
 
+Use the npm Tauri commands on macOS. Their launcher sets `CARGO_PROFILE_RELEASE_STRIP=none` for the build because stripping can produce a misaligned Mach-O string table in a build helper or the executable. If invoking Cargo directly for a Mac release build, set that variable first. Both package checks run `xcrun dyld_info -validate_only` on the executable and PDFium. The 60 MiB installer limit still applies.
+
 ## Installed desktop checks
 
 Use the signed candidate and record its SHA-256, OS version, architecture and reader for each run. Keep print-to-file and physical output results separate.

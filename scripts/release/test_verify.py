@@ -29,8 +29,14 @@ class ReleaseGateTests(unittest.TestCase):
             verify.verify_macos_minimum({"LSMinimumSystemVersion": minimum},
                                         Path("ninehundredpdf"), Path("libpdfium.dylib"))
 
-        with mock.patch.object(verify, "output", return_value="  minos 12.0\n  sdk 27.1\n  tool LD\n  version 27106.1"):
+        compatible = "  minos 12.0\n  sdk 27.1\n  tool LD\n  version 27106.1"
+        with mock.patch.object(verify, "output", return_value=compatible), mock.patch.object(verify, "run") as run:
             check()
+            run.assert_called_once_with("xcrun", "dyld_info", "-validate_only",
+                                        Path("ninehundredpdf"), Path("libpdfium.dylib"))
+            run.side_effect = subprocess.CalledProcessError(1, "dyld_info")
+            with self.assertRaises(subprocess.CalledProcessError):
+                check()
             with self.assertRaisesRegex(ValueError, "app minimum"):
                 check("11.0")
         for app, library in [("minos 12.1", "minos 12.0"), ("minos 12.0", "minos 13.0"),

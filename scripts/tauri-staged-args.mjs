@@ -5,3 +5,9 @@ export function addStagingConfig(args, config) {
   result.splice(separator < 0 ? result.length : separator, 0, '--config', JSON.stringify(config))
   return result
 }
+
+// On macOS, stripping can misalign LINKEDIT in both the host proc macros and the app.
+// Keep release optimization, LTO and the installer size limit on every platform.
+export function tauriBuildEnvironment(env, platform = process.platform) {
+  return platform === 'darwin' ? { ...env, CARGO_PROFILE_RELEASE_STRIP: 'none' } : env
+}

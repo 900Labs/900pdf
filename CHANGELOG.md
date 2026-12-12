@@ -19,6 +19,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Compatibility change.** The app requires macOS 12 or later, matching
   both pinned PDFium builds. Upgrade macOS before installing on an older Mac.
   The build now checks deployment targets during staging and packaging.
+- Optimized macOS builds preserve symbols to keep Rust build helpers and the
+  application loadable. Package checks reject malformed Mach-O binaries.
 - The release workflow can use an RSA certificate in Azure Key Vault for
   Windows signing. Password-protected PFX files remain the default.
 

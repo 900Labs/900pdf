@@ -14,7 +14,18 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { hashNoticeTree, resolveStageDirectory, stagePdfium } from './stage-pdfium.mjs'
-import { addStagingConfig } from './tauri-staged-args.mjs'
+import { addStagingConfig, tauriBuildEnvironment } from './tauri-staged-args.mjs'
+
+test('keeps Mac release tools and binaries loadable without changing other hosts', () => {
+  const parent = { PDFIUM_STAGING_DIR: 'test-stage' }
+  assert.deepEqual(tauriBuildEnvironment(parent, 'darwin'), {
+    ...parent,
+    CARGO_PROFILE_RELEASE_STRIP: 'none',
+  })
+  assert.deepEqual(tauriBuildEnvironment(parent, 'linux'), parent)
+  assert.deepEqual(tauriBuildEnvironment(parent, 'win32'), parent)
+  assert.equal(parent.CARGO_PROFILE_RELEASE_STRIP, undefined)
+})
 
 const macTargets = [
   ['aarch64-apple-darwin', 'macos-aarch64', 0x0100000c],
