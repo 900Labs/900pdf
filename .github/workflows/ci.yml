@@ -83,9 +83,10 @@ jobs:
             librsvg2-dev \
             libgtk-3-dev \
             binutils \
-            tesseract-ocr tesseract-ocr-eng \
+            tesseract-ocr tesseract-ocr-eng poppler-utils \
             gnupg
           echo "NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR=1" >> "$GITHUB_ENV"
+          echo "NINEHUNDREDPDF_CHECK_OUTPUTS=1" >> "$GITHUB_ENV"
 
       # ── Frontend setup ───────────────────────────────────────────────────────
       - name: Install Node.js dependencies
@@ -128,6 +129,10 @@ jobs:
       - name: Test release verification with synthetic artifacts
         if: runner.os == 'Linux'
         run: python -B -m unittest discover -s scripts/release
+
+      - name: Test large document viewport detection
+        if: runner.os == 'Linux'
+        run: python -B -m unittest discover -s scripts/qa
 
       # ── Frontend checks ──────────────────────────────────────────────────────
       - name: TypeScript type check
@@ -204,6 +209,12 @@ jobs:
       # ── Frontend setup ──────────────────────────────────────────────────────
       - name: Install Node.js dependencies
         run: npm ci --include=optional --no-audit --no-fund
+
+      - name: Install independent PDF tools for print checks
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils
+          for tool in pdfinfo pdftoppm pdftotext; do "$tool" -v; done
 
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium

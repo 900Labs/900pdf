@@ -136,56 +136,22 @@ pdf.extend(f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R /Info 6 0 R >>\nst
 Path(sys.argv[1]).write_bytes(pdf)
 PY
 
-offline_smoke() {
-    local format=$1 launcher=$2 library=$3 profile="$scratch/$1"
-    library=$(realpath -e -- "$library")
-    mkdir -p -- "$profile"/{home,cache,config,data,runtime,tmp}
-    # Create an empty network namespace as root, then run all GUI work as the runner.
-    if ! sudo -n unshare --net -- bash -c '
+run_offline() {
+    # Create an empty network namespace as root, then return to the runner user.
+    sudo -n unshare --net -- bash -c '
         set -eu
         ip link set lo up
-        exec setpriv --reuid "$1" --regid "$2" --clear-groups env -i \
-            PATH=/usr/bin:/bin LC_ALL=C.UTF-8 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 \
-            WEBKIT_DISABLE_DMABUF_RENDERER=1 RUST_LOG=info \
-            HOME="$3/home" TMPDIR="$3/tmp" XDG_CONFIG_HOME="$3/config" \
-            XDG_CACHE_HOME="$3/cache" XDG_DATA_HOME="$3/data" XDG_RUNTIME_DIR="$3/runtime" \
-            timeout --kill-after=5s 90s \
-            xvfb-run -a -s "-screen 0 1280x900x24 -nolisten tcp" dbus-run-session -- bash -s -- "$3" "$4" "$5" "$6"
-    ' bash "$(id -u)" "$(id -g)" "$profile" "$launcher" "$library" "$fixture" <<'SMOKE'
-set -euo pipefail
-profile=$1 launcher=$2 library=$3 fixture=$4
-render_check="$PWD/scripts/release/check_linux_render.py"
-cd "$profile"
-"$launcher" "$fixture" >gui.log 2>&1 &
-app=$!
-trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true' EXIT
-deadline=$((SECONDS + 60))
-until xdotool search --onlyvisible --name '900PDF' >/dev/null 2>&1 &&
-    grep -Fq "pdfium library loaded from $library" gui.log &&
-    grep -Fq "pages=1, title='900PDF offline rehearsal'" gui.log &&
-    import -window root -depth 8 rgb:- | python3 -B "$render_check"; do
-    kill -0 "$app" && ((SECONDS < deadline)) || exit 1
-    sleep 0.5
-done
-python3 - "$fixture" "$profile" <<'PY'
-import json
-from pathlib import Path
-import sys
+        uid=$1 gid=$2
+        shift 2
+        exec setpriv --reuid "$uid" --regid "$gid" --clear-groups env -i \
+            PATH=/usr/bin:/bin bash "$@"
+    ' bash "$(id -u)" "$(id -g)" "$@"
+}
 
-fixture, profile = sys.argv[1], Path(sys.argv[2])
-operation = {"kind": "exportText", "inputPath": fixture, "format": "txt", "outputPath": str(profile / "export.txt")}
-(profile / "plan.json").write_text(json.dumps({"jobs": [{"id": "offline", "operation": operation}]}))
-PY
-"$launcher" batch --plan "$profile/plan.json" --json >export.log 2>&1
-grep -Fq '900PDF offline rehearsal' export.txt
-SMOKE
-    then
-        for log in "$profile/gui.log" "$profile/export.log"; do
-            if [[ -f "$log" ]]; then cat "$log" >&2; fi
-        done
-        fail "$format offline window, render or text export failed"
-    fi
-    echo "$format displayed the PDF marker at viewer scale and exported the expected text offline."
+offline_smoke() {
+    local format=$1 launcher=$2 library=$3
+    run_offline "$PWD/scripts/release/linux-compat-smoke.sh" "$scratch/$format" "$launcher" "$library" "$fixture"
+    echo "$format offline checks passed on Ubuntu 24.04."
 }
 
 package=$(dpkg-deb --field "$deb" Package)
@@ -225,3 +191,8 @@ echo 'Debian package installed bytes verified and package removed.'
 (cd "$scratch" && "$appimage" --appimage-extract >/dev/null)
 offline_smoke appimage "$scratch/squashfs-root/AppRun" \
     "$scratch/squashfs-root/usr/lib/900PDF/pdfium/linux-x86_64/libpdfium.so"
+
+result=0
+run_offline "$PWD/scripts/release/linux-compat-fuse.sh" "$scratch/appimage-fuse" "$appimage" "$fixture" || result=1
+bash scripts/release/linux-compat.sh "$deb" "$appimage" "$fixture" "$scratch" || result=1
+exit "$result"

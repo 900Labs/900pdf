@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Read the native suite's synthetic PDFs independently with Poppler."""
+
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def poppler(*args):
+    result = subprocess.run(
+        args, capture_output=True, timeout=30, env={**os.environ, "LC_ALL": "C"}
+    )
+    require(
+        result.returncode == 0,
+        f"{' '.join(map(str, args))} failed ({result.returncode}): "
+        + result.stderr.decode("utf-8", errors="replace").strip(),
+    )
+    return result.stdout
+
+
+def page_text(path):
+    text = poppler("pdftotext", "-enc", "UTF-8", path, "-").decode("utf-8")
+    pages = text.split("\f")
+    require(pages[-1] == "", f"{path.name}: missing final Poppler page boundary")
+    return [page.strip() for page in pages[:-1]]
+
+
+def raster(path, page):
+    number = str(page)
+    ppm = poppler("pdftoppm", "-f", number, "-l", number, "-singlefile", "-r", "72", "-cropbox", path)
+    header = re.match(rb"P6\n(\d+) (\d+)\n255\n", ppm)
+    require(header, f"{path.name} page {page}: unexpected Poppler raster header")
+    width, height = (int(value) for value in header.groups())
+    rgb = ppm[header.end():]
+    require(len(rgb) == width * height * 3, f"{path.name} page {page}: incomplete Poppler raster")
+    return width, height, rgb
+
+
+def color_positions(image, matches):
+    width, _, rgb = image
+    colors = zip(rgb[0::3], rgb[1::3], rgb[2::3])
+    return [
+        (index % width, index // width)
+        for index, (red, green, blue) in enumerate(colors)
+        if matches(red, green, blue)
+    ]
+
+
+def bounds(positions):
+    xs, ys = zip(*positions)
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def check_office_workflow(directory):
+    extracted = list(range(115, 5, -1))
+    duplicated = [115, *extracted, 6]
+    for stage, order in [
+        ("source", range(1, 121)),
+        ("reversed", range(120, 0, -1)),
+        ("extracted", extracted),
+        ("duplicated", duplicated),
+        ("cropped", duplicated),
+        ("saved", duplicated),
+    ]:
+        actual = page_text(directory / f"office-{stage}.pdf")
+        require(len(actual) == len(order), f"office-{stage}: expected {len(order)} pages, got {len(actual)}")
+        for page, (label, text) in enumerate(zip(order, actual), start=1):
+            expected = f"Page {label:03}"
+            require(text == expected, f"office-{stage} page {page}: expected {expected}, got {text!r}")
+
+    for stage in ("cropped", "saved"):
+        path = directory / f"office-{stage}.pdf"
+        info = poppler("pdfinfo", "-box", "-f", "1", "-l", "112", path).decode("utf-8")
+        crop_rows = re.findall(r"^Page\s+(\d+) CropBox:[ \t]+([^\n]+)$", info, re.MULTILINE)
+        require(len(crop_rows) == 112, f"{path.name}: expected all 112 CropBox entries")
+        for page, (index, coordinates) in enumerate(crop_rows, start=1):
+            crop_box = [float(value) for value in coordinates.split()]
+            require(
+                int(index) == page and crop_box == [18, 12, 594, 780],
+                f"{path.name} page {page}: unexpected CropBox {coordinates}",
+            )
+    print("Poppler checked 120-page office workflow order and all 112 final CropBoxes")
+
+
+def check_annotation(directory):
+    source = raster(directory / "display-geometry-extended-crop.pdf", 2)
+    path = directory / "display-geometry-annotation.pdf"
+    image = raster(path, 2)
+    require(image[:2] == source[:2] and image[0] == 95, f"{path.name}: changed rotated crop size {image[:2]}")
+
+    def highlight_blue(r, g, b):
+        return b - max(r, g) > 60
+
+    require(not color_positions(source, highlight_blue), "highlight source already has blue pixels")
+    ink = color_positions(image, highlight_blue)
+    require(len(ink) > 100, f"{path.name}: the saved blue highlight is missing")
+    # Compare in bottom-left coordinates. Readers can normalize the fixture's
+    # reversed, out-of-media CropBox to different heights.
+    x0, y0, x1, y1 = bounds((x, image[1] - y - 1) for x, y in ink)
+    require(x0 >= 64 and x1 <= 84 and y0 >= 79 and y1 <= 116, f"{path.name}: misplaced highlight {(x0, y0, x1, y1)}")
+
+    def ink_blue(r, g, b):
+        return b - r > 20
+
+    before = raster(directory / "freehand-source.pdf", 1)
+    after = raster(directory / "freehand-export.pdf", 1)
+    require(before[:2] == after[:2] == (612, 792), "freehand-export.pdf: wrong page size")
+    require(not color_positions(before, ink_blue), "freehand source already has blue pixels")
+    stroke = color_positions(after, ink_blue)
+    require(len(stroke) > 30, "freehand-export.pdf: the saved stroke is missing")
+    x0, y0, x1, y1 = bounds(stroke)
+    require(
+        abs(x0 - 20) <= 2 and abs(x1 - 50) <= 2 and abs(y0 - 732) <= 2 and abs(y1 - 762) <= 2,
+        f"freehand-export.pdf: misplaced stroke {(x0, y0, x1, y1)}",
+    )
+    print("Poppler rendered the saved rotated highlight and freehand stroke in place")
+
+
+def check_form(directory):
+    path = directory / "filled-form-unicode.pdf"
+    info = poppler("pdfinfo", "-f", "1", "-l", "1", path).decode("utf-8")
+    require(re.search(r"^Form:\s+AcroForm$", info, re.MULTILINE), f"{path.name}: AcroForm is missing")
+    require(re.search(r"^Page\s+1 rot:\s+90$", info, re.MULTILINE), f"{path.name}: rotation was not retained")
+    pages = page_text(path)
+    require(len(pages) == 1 and "900PDF AcroForm smoke" in pages[0], f"{path.name}: form page text is missing")
+    # The fixture has a standard Helvetica font, so only check the appearance
+    # of the accented Latin widget here. The native tests check all field values.
+    require("Åsa" in pages[0], f"{path.name}: Poppler did not read the filled Åsa widget")
+    image = raster(path, 1)
+    require(image[:2] == (792, 612), f"{path.name}: wrong rotated raster size {image[:2]}")
+    # The widget's PDF rectangle rotates to x=650..674, y=72..260 in the raster.
+    text_ink = color_positions(image, lambda r, g, b: max(r, g, b) < 200)
+    widget_ink = sum(650 <= x < 674 and 72 <= y < 260 for x, y in text_ink)
+    require(widget_ink > 20, f"{path.name}: no visible ink in the rotated Åsa widget")
+    print("Poppler read the filled Åsa widget in a 90° AcroForm")
+
+
+def check_redaction(directory):
+    # The native smoke replaces the source path later to exercise stale-source
+    # refusal. The hard link retains the original PDF and its painted artwork.
+    source = directory / "redaction-source-alias.pdf"
+    output = directory / "redaction-geometry-copy.pdf"
+    saved = directory / "redaction-copy-saved-again.pdf"
+    source_pages = page_text(source)
+    require(len(source_pages) == 5, f"{source.name}: expected five source pages")
+    for page, text in enumerate(source_pages[:4], start=1):
+        require("GREENMARK" in text and "PURPLE42" in text, f"{source.name} page {page}: missing marked source labels")
+    for path in (output, saved):
+        require(page_text(path) == ["", "", "", "", "Selectable unmarked page"], f"{path.name}: wrong text after redaction")
+
+    redaction_targets = [
+        ("red", lambda r, g, b: r > 190 and g < 40 and b < 40),
+        ("green", lambda r, g, b: r < 65 and g > 175 and b < 65),
+        ("purple", lambda r, g, b: r > 175 and g < 65 and b > 175),
+    ]
+
+    def blue(r, g, b):
+        return r < 40 and g < 40 and b > 190
+
+    for page, dimensions in enumerate(((160, 95), (95, 160), (160, 95), (95, 160)), start=1):
+        before = raster(source, page)
+        after = raster(saved, page)
+        require(before[:2] == after[:2] == dimensions, f"redaction page {page}: rotated crop size changed")
+        removed = {}
+        for color, matches in redaction_targets:
+            removed[color] = color_positions(before, matches)
+            require(removed[color], f"redaction page {page}: source {color} ink missing")
+            require(not color_positions(after, matches), f"redaction page {page}: retained {color} ink")
+        x0, y0, x1, y1 = bounds(removed["red"])
+        center = (((y0 + y1) // 2) * after[0] + (x0 + x1) // 2) * 3
+        require(after[2][center:center + 3] == b"\x00\x00\x00", f"redaction page {page}: marked region is not black")
+        before_blue = color_positions(before, blue)
+        after_blue = color_positions(after, blue)
+        require(before_blue and after_blue, f"redaction page {page}: unrelated blue artwork missing")
+        require(
+            all(abs(a - b) <= 1 for a, b in zip(bounds(before_blue), bounds(after_blue))),
+            f"redaction page {page}: unrelated blue artwork moved",
+        )
+    print("Poppler confirmed redacted text and ink are gone at four rotations and unmarked content remains")
+
+
+def check_batch(directory, executable):
+    """Run a real CLI queue on native fixtures and independently reopen its outputs."""
+    root = directory / "Åsa batch"
+    root.mkdir()
+    plan = root / "plan.json"
+    source = directory / "conversion-source.pdf"
+    attachment = directory / "ocr-image-only.pdf"
+    use_ocr = attachment.exists()
+    if not use_ocr:
+        require("NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR" not in os.environ, "Missing OCR fixture")
+        attachment = directory / "office-source.pdf"
+    inputs = {path: path.read_bytes() for path in (source, attachment)}
+
+    def execute(operations, expected, *flags):
+        jobs = [{"id": str(i), "operation": op} for i, op in enumerate(operations)]
+        original_plan = json.dumps({"jobs": jobs}, default=str).encode()
+        plan.write_bytes(original_plan)
+        result = subprocess.run(
+            [executable, "batch", "--plan", plan, "--json", *flags],
+            capture_output=True, timeout=90, cwd=root,
+        )
+        require(plan.read_bytes() == original_plan, "CLI changed its input plan")
+        require(all(p.read_bytes() == data for p, data in inputs.items()), "CLI changed a source")
+        require(result.returncode == int("failed" in expected), f"Unexpected CLI result: {result!r}")
+        report = json.loads(result.stdout)
+        actual = [job["status"] for job in report["jobs"]]
+        require(actual == expected, f"Unexpected CLI job results: {report}")
+        return report["jobs"]
+
+    combined = root / "combined.pdf"
+    optimized = root / "optimized.pdf"
+    redacted = root / "redacted.pdf"
+    text = root / "text.txt"
+    table = root / "table.csv"
+    ocr = root / "scan.txt"
+    operations = [
+        dict(kind="merge", paths=[source, attachment], outputPath=combined),
+        dict(kind="optimize", inputPath=combined, outputPath=optimized),
+        dict(kind="split", path=optimized, ranges=[dict(start=0, end=1), dict(start=2, end=2)], outputDir=root),
+        dict(kind="exportText", inputPath=optimized, outputPath=text),
+        dict(kind="exportTables", inputPath=source, outputPath=table, pageIndices=[0]),
+        dict(kind="exportImages", inputPath=optimized, pageIndices=[0, 2], dpi=144, format="png", outputDir=root),
+        dict(kind="redact", inputPath=optimized, outputPath=redacted,
+             marks=[dict(pageIndex=0, bounds=dict(x=68, y=664, width=220, height=28))]),
+    ]
+    if use_ocr:
+        operations.append(dict(kind="ocrText", inputPath=attachment, language="eng", dpi=150, outputPath=ocr))
+    jobs = execute(operations, ["succeeded"] * len(operations))
+    pages = page_text(source) + page_text(attachment)
+    for path in (combined, optimized):
+        require(page_text(path) == pages, f"{path.name}: merge or optimization changed page text")
+    for idx, part in enumerate([pages[:2], pages[2:3]], start=1):
+        require(page_text(root / f"optimized_part_{idx}.pdf") == part, f"Split part {idx} changed")
+    require("Rice" in text.read_text(encoding="utf-8"), "Missing selectable text")
+    require("1,1,2,Rice,2,10" in table.read_text(encoding="utf-8"), "Missing table row")
+    images = jobs[5]["outputPaths"]
+    require(len(images) == 2, "Expected two exported images")
+    for image, phrase in zip(images, ("Rice", "OFFLINE READING TEST")):
+        require(Path(image).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), "Expected PNG output")
+        if use_ocr:
+            # Decode each PNG independently and check the requested pages, in order.
+            recognized = subprocess.check_output(
+                ["tesseract", image, "stdout", "-l", "eng", "--psm", "6"], timeout=30
+            ).decode("utf-8")
+            require(phrase in " ".join(recognized.split()), f"Expected {phrase!r} in {Path(image).name}")
+    require(page_text(redacted) == ["", *pages[1:]], "Unexpected text in redacted file")
+    width, _, pixels = raster(redacted, 1)
+    center = (width * (792 - 678) + 145) * 3
+    require(pixels[center:center + 3] == bytes(3), "Expected redaction on the selected row")
+    if use_ocr:
+        require("OFFLINE READING TEST" in " ".join(ocr.read_text(encoding="utf-8").split()), "Missing OCR output")
+
+    # The next job needs the source. Stop or continue as requested, but never overwrite it.
+    alias = root / "existing.txt"
+    os.link(source, alias)
+    later = root / "later.txt"
+    conflict = [
+        dict(kind="exportText", inputPath=attachment, outputPath=alias),
+        dict(kind="exportText", inputPath=source, outputPath=later),
+    ]
+    stopped = execute(conflict, ["failed", "skipped"])
+    require("conflicts with an input" in stopped[0]["message"], "First job failed for an unrelated reason")
+    require(not later.exists() and os.path.samefile(alias, source), "Stop-on-error changed files")
+    resumed = execute(conflict, ["failed", "succeeded"], "--continue-on-error")
+    require("conflicts with an input" in resumed[0]["message"], "Retry missed the input conflict")
+    require("Rice" in later.read_text(encoding="utf-8") and os.path.samefile(alias, source),
+            "Continue-on-error changed the wrong file")
+    print(f"Checked {len(operations)} CLI operations, protected inputs and both queue error modes")
+
+
+if __name__ == "__main__":
+    try:
+        directory = Path(sys.argv[1])
+        for check in (check_office_workflow, check_annotation, check_form, check_redaction):
+            check(directory)
+        check_batch(directory, Path(sys.argv[2]).resolve(strict=True))
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        sys.exit(f"Native PDF outputs: {error}")

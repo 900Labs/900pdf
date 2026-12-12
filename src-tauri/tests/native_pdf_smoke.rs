@@ -862,6 +862,27 @@ fn native_pdf_command_smoke_opens_renders_searches_and_exports_real_pdf() {
         &edit_appendix,
     );
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if std::env::var("NINEHUNDREDPDF_CHECK_OUTPUTS").as_deref() == Ok("1") {
+        let checker =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/qa/check_native_outputs.py");
+        let output = std::process::Command::new("python3")
+            .arg("-B")
+            .arg(checker)
+            .arg(&temp_dir)
+            .arg(env!("CARGO_BIN_EXE_ninehundredpdf"))
+            .output()
+            .expect("start the independent PDF output checker with Python 3 and Poppler on PATH");
+        assert!(
+            output.status.success(),
+            "independent PDF output check failed ({})\n{}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        print!("{}", String::from_utf8_lossy(&output.stdout));
+    }
+
     let pending = pdfium_worker::exercise_concurrent_close(app.state::<AppState>(), &temp_dir);
     drop(app);
     pdfium_worker::verify_after_app_shutdown(pending);

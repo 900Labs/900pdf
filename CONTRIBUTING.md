@@ -495,6 +495,20 @@ this case. To require it locally, set `NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR=1`
 before running the native suite. Other environments can exercise the
 unavailable-engine path without installing Tesseract.
 
+### Independent PDF checks
+
+Ubuntu CI installs Poppler and runs the native test suite with an independent reader. To repeat it on Linux or macOS with Python 3, Poppler command-line tools and English Tesseract data installed, run the following from the repository root.
+
+```bash
+NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR=1 NINEHUNDREDPDF_CHECK_OUTPUTS=1 npm run test:e2e:native
+```
+
+The test checks every page of the office workflow, cropped page boxes, a saved highlight and pen stroke, a rotated filled form and redacted copies. It also runs the batch executable on generated PDFs and checks output contents, input preservation and both queue error modes. Native assertions verify Arabic and Japanese form values. The independent appearance check uses accented Latin text with the fixture's standard font.
+
+Both Playwright suites use a simulated desktop bridge. The print tests write PDFs through Chromium, then use Poppler to render all 112 sheets and a five-page selection and read text from rotated forms. They never submit a printer job. Install `pdfinfo`, `pdftoppm` and `pdftotext` locally for these checks. Ubuntu CI requires the tools.
+
+See the [constrained viewer test](docs/RELEASE.md#constrained-viewer-test) for offline desktop performance testing.
+
 ### Desktop PDF Workflow Gate
 
 Changes that touch native PDF commands, Tauri IPC contracts, or workflow wiring
