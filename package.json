@@ -32,6 +32,7 @@
     "pdfium:install": "bash scripts/install-pdfium.sh",
     "test": "vitest",
     "test:e2e": "playwright test",
+    "test:e2e:production": "npm run build && playwright test --config playwright.production.config.ts",
     "test:e2e:native": "cargo test --manifest-path src-tauri/Cargo.toml --test native_pdf_smoke --test page_structure -- --test-threads=1"
   },
   "devDependencies": {

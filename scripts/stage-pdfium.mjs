@@ -99,6 +99,72 @@ export function resolveStageDirectory(root, requested) {
   return stage
 }
 
+function requireCompatibleMacOS(binary, triple) {
+  // The pinned macOS libraries are thin, little-endian 64-bit Mach-O dylibs.
+  const cpuType = triple === 'aarch64-apple-darwin' ? 0x0100000c : 0x01000007
+  const headerSize = 32
+  if (
+    binary.length < headerSize ||
+    binary.readUInt32LE(0) !== 0xfeedfacf ||
+    binary.readUInt32LE(4) !== cpuType ||
+    binary.readUInt32LE(12) !== 6 // MH_DYLIB
+  ) {
+    throw new Error(`Invalid macOS PDFium dylib for ${triple}`)
+  }
+
+  const commandCount = binary.readUInt32LE(16)
+  const commandsEnd = headerSize + binary.readUInt32LE(20)
+  const invalidCommands = `Invalid Mach-O load commands in macOS PDFium for ${triple}`
+  if (commandsEnd > binary.length) throw new Error(invalidCommands)
+
+  let offset = headerSize
+  let minimum = 0
+  for (let index = 0; index < commandCount; index++) {
+    if (offset + 8 > commandsEnd) throw new Error(invalidCommands)
+    const type = binary.readUInt32LE(offset)
+    const size = binary.readUInt32LE(offset + 4)
+    if (size < 8 || size % 8 !== 0 || offset + size > commandsEnd) {
+      throw new Error(invalidCommands)
+    }
+    if (type === 0x32) {
+      // LC_BUILD_VERSION
+      if (size < 24 || binary.readUInt32LE(offset + 8) !== 1 || minimum) {
+        throw new Error(invalidCommands)
+      }
+      minimum = binary.readUInt32LE(offset + 12)
+    } else if (type === 0x24) {
+      // LC_VERSION_MIN_MACOSX
+      if (size !== 16 || minimum) throw new Error(invalidCommands)
+      minimum = binary.readUInt32LE(offset + 8)
+    }
+    offset += size
+  }
+  if (offset !== commandsEnd) throw new Error(invalidCommands)
+  if (!minimum) throw new Error(`Missing minimum macOS version in PDFium for ${triple}`)
+
+  const config = JSON.parse(
+    readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8')
+  )
+  const declared = config.bundle?.macOS?.minimumSystemVersion
+  if (typeof declared !== 'string' || !/^\d+(\.\d+){0,2}$/.test(declared)) {
+    throw new Error(
+      'Declare a valid bundle.macOS.minimumSystemVersion in src-tauri/tauri.conf.json'
+    )
+  }
+  const [major, minor = 0, patch = 0] = declared.split('.').map(Number)
+  if (major < 1 || major > 0xffff || minor > 0xff || patch > 0xff) {
+    throw new Error(
+      'Declare a valid bundle.macOS.minimumSystemVersion in src-tauri/tauri.conf.json'
+    )
+  }
+  if (minimum > major * 65536 + minor * 256 + patch) {
+    const required = [minimum >>> 16, (minimum >>> 8) & 0xff, minimum & 0xff].join('.')
+    throw new Error(
+      `PDFium for ${triple} requires macOS ${required}, above the app minimum ${declared}`
+    )
+  }
+}
+
 export function stagePdfium({
   resources,
   destination,
@@ -117,12 +183,14 @@ export function stagePdfium({
   if (!existsSync(sourceLibrary) || !statSync(sourceLibrary).isFile()) {
     throw new Error(`Missing ${sourceLibrary}; run npm run pdfium:install for ${platform}`)
   }
-  const actualDigest = createHash('sha256').update(readFileSync(sourceLibrary)).digest('hex')
+  const libraryBytes = readFileSync(sourceLibrary)
+  const actualDigest = createHash('sha256').update(libraryBytes).digest('hex')
   if (actualDigest !== (digestOverrides[triple] ?? pinnedDigest)) {
     throw new Error(
       `PDFium library checksum mismatch for ${platform}; rerun npm run pdfium:install`
     )
   }
+  if (notices === 'macos') requireCompatibleMacOS(libraryBytes, triple)
   if (!existsSync(join(sourceNotices, 'LICENSE')) || !existsSync(join(sourceNotices, 'licenses'))) {
     throw new Error(`Missing PDFium notices in ${sourceNotices}`)
   }

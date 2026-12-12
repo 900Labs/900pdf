@@ -126,8 +126,8 @@ class AnnotationStore {
   private loadTargetDocId: string | null = null
 
   private pendingDeleteIds = new Set<string>()
-  private inFlightMutations = 0
-  private isApplyingHistory = false
+  private inFlightMutations = $state(0)
+  private historyReplay = $state<{ docId: string; completion: Promise<void> } | null>(null)
 
   // ── State ──────────────────────────────────────────────────────────────────
 
@@ -166,6 +166,14 @@ class AnnotationStore {
     return map
   })
 
+  get isReplayingHistory(): boolean {
+    return this.historyReplay !== null
+  }
+
+  get isHistoryBusy(): boolean {
+    return this.isReplayingHistory || this.inFlightMutations > 0
+  }
+
   get canUndo(): boolean {
     return this.undoStack.length > 0
   }
@@ -185,16 +193,21 @@ class AnnotationStore {
 
   async loadAnnotations(docId: string, rekey?: DocumentRekey): Promise<void> {
     const preserveHistory =
-      rekey?.previousId === this.currentDocId &&
-      rekey.docId === docId &&
-      this.inFlightMutations === 0 &&
-      !this.isApplyingHistory
+      rekey?.previousId === this.currentDocId && rekey.docId === docId && !this.isHistoryBusy
     const undoStack = preserveHistory ? moveAnnotationHistory(this.undoStack, rekey) : []
     const redoStack = preserveHistory ? moveAnnotationHistory(this.redoStack, rekey) : []
     const priorIds = preserveHistory ? this.items.map(annotation => annotation.id) : []
     this.clear()
     this.loadTargetDocId = docId
     const requestId = this.loadRequestId
+    const replay = this.historyReplay
+    if (replay && (replay.docId === docId || rekey)) {
+      // A reopened tab or rekey may read rows that the pending replay is changing.
+      this.isLoading = true
+      await replay.completion
+      if (requestId !== this.loadRequestId) return
+    }
+
     const items = await this.runOperation(
       () => getAnnotations(docId),
       '[annotationStore] Failed to load annotations:',
@@ -335,7 +348,7 @@ class AnnotationStore {
   }
 
   async deleteSelected(): Promise<void> {
-    if (this.selectedId) {
+    if (this.selectedId && !this.isReplayingHistory) {
       await this.deleteAnnotation(this.selectedId)
     }
   }
@@ -359,7 +372,7 @@ class AnnotationStore {
 
   async undo(): Promise<void> {
     await this.runHistoryAction(async isCurrent => {
-      const action = this.undoStack.at(-1)
+      const action = this.undoStack[this.undoStack.length - 1]
       if (!action) return
       this.undoStack = this.undoStack.slice(0, -1)
       const index = this.undoStack.length
@@ -379,7 +392,7 @@ class AnnotationStore {
 
   async redo(): Promise<void> {
     await this.runHistoryAction(async isCurrent => {
-      const action = this.redoStack.at(-1)
+      const action = this.redoStack[this.redoStack.length - 1]
       if (!action) return
       this.redoStack = this.redoStack.slice(0, -1)
       const remaining = this.redoStack
@@ -398,13 +411,20 @@ class AnnotationStore {
   private async runHistoryAction(
     apply: (isCurrent: () => boolean) => Promise<void>
   ): Promise<void> {
-    if (this.isApplyingHistory) return
-    this.isApplyingHistory = true
+    const docId = this.currentDocId
+    if (!docId || this.isHistoryBusy) return
+
+    let settle!: () => void
+    const completion = new Promise<void>(resolve => {
+      settle = resolve
+    })
+    this.historyReplay = { docId, completion }
     const requestId = this.loadRequestId
     try {
       await apply(() => requestId === this.loadRequestId)
     } finally {
-      this.isApplyingHistory = false
+      this.historyReplay = null
+      settle()
     }
   }
 
@@ -461,13 +481,13 @@ class AnnotationStore {
     return this.byPage.get(pageIndex) ?? []
   }
 
-  private async runMutation<T>(
-    mutation: () => Promise<T>,
-    errorLabel = '[annotationStore] Mutation failed:'
-  ): Promise<T> {
+  private async runMutation<T>(mutation: () => Promise<T>): Promise<T> {
+    if (this.isReplayingHistory) {
+      throw createStoreOperationException('Annotation history is in progress')
+    }
     this.inFlightMutations += 1
     try {
-      return await this.runOperation(mutation, errorLabel)
+      return await this.runOperation(mutation)
     } finally {
       this.inFlightMutations -= 1
     }
@@ -475,7 +495,7 @@ class AnnotationStore {
 
   private async runOperation<T>(
     operation: () => Promise<T>,
-    errorLabel: string,
+    errorLabel = '[annotationStore] Mutation failed:',
     options: { loading?: boolean } = {}
   ): Promise<T> {
     const requestId = this.loadRequestId
@@ -558,10 +578,10 @@ class AnnotationStore {
     const [snapshot] = snapshots
     if (snapshots.length === 1 && snapshot.replies.length === 0) {
       return [
-        await this.runMutation(() => apiCreateAnnotation(docId, this.annotationToInput(snapshot))),
+        await this.runOperation(() => apiCreateAnnotation(docId, this.annotationToInput(snapshot))),
       ]
     }
-    return this.runMutation(async () => {
+    return this.runOperation(async () => {
       const recreated = await apiImportAnnotations(docId, JSON.stringify(snapshots))
       if (recreated.length !== snapshots.length) {
         throw createStoreOperationException('Unexpected number of restored annotations')
@@ -592,7 +612,7 @@ class AnnotationStore {
       }
 
       const ids = annotations.map(annotation => annotation.id)
-      await this.runMutation(() =>
+      await this.runOperation(() =>
         action.kind === 'create'
           ? apiDeleteAnnotation(docId, ids[0])
           : apiDeleteAnnotations(docId, ids)
@@ -616,7 +636,7 @@ class AnnotationStore {
       return { kind: 'delete', annotation: restored, index: action.index }
     }
 
-    const reverted = await this.runMutation(() =>
+    const reverted = await this.runOperation(() =>
       apiUpdateAnnotation(docId, action.after.id, this.annotationToUpdate(action.before))
     )
     if (!isCurrent()) return action
@@ -650,7 +670,7 @@ class AnnotationStore {
         (annotation: Annotation) => annotation.id === action.annotation.id
       )
       const deleted = this.items[index] ?? action.annotation
-      await this.runMutation(() => apiDeleteAnnotation(docId, action.annotation.id))
+      await this.runOperation(() => apiDeleteAnnotation(docId, action.annotation.id))
       if (!isCurrent()) return action
       this.items = this.items.filter(
         (annotation: Annotation) => annotation.id !== action.annotation.id
@@ -661,7 +681,7 @@ class AnnotationStore {
       return { kind: 'delete', annotation: deleted, index: Math.max(0, index) }
     }
 
-    const redone = await this.runMutation(() =>
+    const redone = await this.runOperation(() =>
       apiUpdateAnnotation(docId, action.before.id, this.annotationToUpdate(action.after))
     )
     if (!isCurrent()) return action

@@ -1117,3 +1117,16 @@ test command with `TMPDIR="$PWD/.tmp"`.
   English OCR. Desktop jobs check locally bundled PDFium and notices.
   Signed installation and physical device checks remain separate steps
   in the [release guide](RELEASE.md).
+
+### Desktop release preparation
+
+- The toolbar and keyboard exercise annotation history across six locales.
+  Browser regressions cover concurrent edits, switching tabs during Undo,
+  text fields, failed operations and older WebViews without `Array.prototype.at`.
+- Chromium checks the development server and the built frontend. The production
+  tests also block generated JavaScript and CSS separately during startup.
+- Staging checks the pinned Intel and Apple Silicon libraries against macOS
+  12. An unsigned Apple Silicon debug package passed the local bundle check.
+- The [release guide](RELEASE.md) covers Windows signing with a PFX or Azure
+  Key Vault. Signed installers, oldest target systems and physical low-memory
+  devices still need verification before distribution.

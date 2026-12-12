@@ -354,6 +354,9 @@
     "loadingPage": "Cargando página…"
   },
   "annotations": {
+    "undo": "Deshacer anotación",
+    "redo": "Rehacer anotación",
+    "historyFailed": "No se pudo deshacer ni rehacer la anotación. Inténtalo de nuevo.",
     "highlight": "Resaltado",
     "underline": "Subrayado",
     "strikethrough": "Tachado",

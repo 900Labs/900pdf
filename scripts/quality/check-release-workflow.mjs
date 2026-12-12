@@ -53,8 +53,27 @@ check(
   )
 )
 check(
+  'CI tests both browser modes, both Mac renderers and Windows signing configuration',
+  ['npm run test:e2e', 'npm run test:e2e:production', './scripts/release/test-windows.ps1'].every(
+    command => ci.split(/\r?\n/).some(line => line.trim() === 'run: ' + command)
+  ) && ci.includes('for arch in x86_64 aarch64')
+)
+check(
   'Build packages locally with Tauri',
-  build.includes('npm run tauri build') && [...build.matchAll(/npm run tauri bundle/g)].length === 3
+  build.includes('npm run tauri build') &&
+    ['deb,appimage', 'dmg', 'msi'].every(format => build.includes('--bundles ' + format))
+)
+const azureDownload = build.indexOf('Get-FileHash -LiteralPath $signer -Algorithm SHA256')
+const azureCredentials = build.indexOf('secrets.AZURE_CLIENT_SECRET')
+check(
+  'Both Windows signing paths lead to the same pinned installer verification',
+  azureDownload >= 0 &&
+    azureCredentials > azureDownload &&
+    build.indexOf('Verify Windows installer and installed executable') > azureCredentials &&
+    build.includes('AZURE_TOKEN_CREDENTIALS: EnvironmentCredential') &&
+    [...build.matchAll(/--bundles msi --config src-tauri\/tauri\.windows\.signing\.json/g)]
+      .length === 2 &&
+    [...build.matchAll(/secrets\.AZURE_CLIENT_SECRET/g)].length === 1
 )
 check(
   'Each builder verifies packages before uploading workflow artifacts',

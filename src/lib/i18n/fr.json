@@ -354,6 +354,9 @@
     "loadingPage": "Chargement de la page…"
   },
   "annotations": {
+    "undo": "Annuler l’annotation",
+    "redo": "Rétablir l’annotation",
+    "historyFailed": "Impossible d’annuler ou de rétablir l’annotation. Réessayez.",
     "highlight": "Surlignage",
     "underline": "Soulignement",
     "strikethrough": "Barré",

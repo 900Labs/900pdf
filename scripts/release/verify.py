@@ -80,10 +80,11 @@ def files_below(root):
     return files
 
 
-def verify_pdfium(root, label, signed_macos=False):
+def verify_pdfium(root, label, *, signed=False):
     target, platform, library, _ = TARGETS[label]
     library_name = f"{target}/{library}"
-    expected = {library_name: (STAGED_PDFIUM if signed_macos else PDFIUM) / library_name}
+    # Windows and macOS sign the archive-verified staging copy before packaging.
+    expected = {library_name: (STAGED_PDFIUM if signed else PDFIUM) / library_name}
     notices = files_below(PDFIUM / "notices" / platform)
     require("LICENSE" in notices and any(name.startswith("licenses/") for name in notices), "Reference notices missing")
     expected.update({f"notices/{platform}/{name}": path for name, path in notices.items()})
@@ -224,6 +225,25 @@ def verify_linux(installer, scratch, version):
     verify_gpg(installer, signature, fingerprint)
 
 
+def verify_macos_minimum(info, executable, library):
+    """Check the deployment target in the final package."""
+    config = json.loads(Path("src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
+    minimum = config["bundle"]["macOS"]["minimumSystemVersion"]
+    require(info.get("LSMinimumSystemVersion") == minimum, "Incorrect macOS app minimum")
+
+    def components(value):
+        parts = [int(component) for component in value.split(".")]
+        return parts + [0] * (3 - len(parts))
+
+    for binary in (executable, library):
+        commands = output("xcrun", "vtool", "-show-build", binary)
+        # LC_BUILD_VERSION also prints each build tool's version. Only minos is the OS.
+        field = "version" if "cmd LC_VERSION_MIN_MACOSX" in commands else "minos"
+        versions = re.findall(rf"^\s*{field}\s+(\d+(?:\.\d+){{0,2}})\s*$", commands, re.M)
+        require(len(versions) == 1 and components(versions[0]) <= components(minimum),
+                f"Missing or incompatible macOS deployment target on {binary.name}")
+
+
 def verify_macos(installer, scratch, label, version):
     macos_signature(installer, scratch)
     # Tauri signs the DMG but notarizes and staples the .app. Submit the DMG too.
@@ -249,9 +269,11 @@ def verify_macos(installer, scratch, label, version):
         require(info["CFBundleShortVersionString"] == info["CFBundleVersion"] == version,
                 "Incorrect macOS app version")
         require(info["CFBundleIdentifier"] == "org.ninehundredlabs.ninehundredpdf", "Incorrect macOS bundle identifier")
-        require_binary_arch(app / "Contents/MacOS" / info["CFBundleExecutable"], label)
-        library = verify_pdfium(app / "Contents/Resources/pdfium", label, signed_macos=True)
+        executable = app / "Contents/MacOS" / info["CFBundleExecutable"]
+        require_binary_arch(executable, label)
+        library = verify_pdfium(app / "Contents/Resources/pdfium", label, signed=True)
         require_binary_arch(library, label)
+        verify_macos_minimum(info, executable, library)
         macos_signature(library, scratch)
     finally:
         run("hdiutil", "detach", mount)
@@ -290,7 +312,7 @@ def verify_packages(bundle, label, tag, destination, commit):
                 run("pwsh", "-NoProfile", "-File", "scripts/release/windows.ps1", "verify", installer, scratch, version)
                 app, = (scratch / "app").rglob("ninehundredpdf.exe")
                 require_binary_arch(app, label)
-                library = verify_pdfium(app.parent / "pdfium", label)
+                library = verify_pdfium(app.parent / "pdfium", label, signed=True)
                 require_binary_arch(library, label)
             else:
                 verify_macos(installer, scratch, label, version)

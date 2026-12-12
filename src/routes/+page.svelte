@@ -7,6 +7,7 @@
   import { createOpenQueue } from './app-shell/open-queue.js'
 
   import {
+    annotationStore,
     documentStore,
     ensureDefaultAnnotationStore,
     ensureDefaultFormStore,
@@ -31,7 +32,11 @@
   import PageReorder from '$lib/components/PageReorder.svelte'
   import PasswordPrompt from '$lib/components/PasswordPrompt.svelte'
   import FormClosePrompt from '$lib/components/FormClosePrompt.svelte'
-  import { registerAppShellShortcuts } from './app-shell/shortcuts.js'
+  import {
+    getAnnotationHistoryShortcut,
+    registerAppShellShortcuts,
+    type AnnotationHistoryCommand,
+  } from './app-shell/shortcuts.js'
   import { basename } from '$lib/utils/core/paths.js'
   import { matchesShortcut } from '$lib/utils/format/keyboard.js'
   import type { OpenDocument } from '$lib/domain/document/contracts.js'
@@ -50,6 +55,7 @@
 
   // Initialize the shared reactive state before the route or toolbar reads it.
   ensureDefaultDocumentStore()
+  ensureDefaultAnnotationStore()
 
   let isDragOver = $state(false)
   let isSaving = $state(false)
@@ -76,6 +82,18 @@
   const activeDocId = $derived(documentStore.activeDocId)
   const searchOpen = $derived(searchStore.search.isOpen)
   const docTitle = $derived(documentStore.title)
+  const annotationHistoryBusy = $derived(annotationStore.isHistoryBusy)
+  const annotationHistoryAvailable = $derived(
+    activeDocId !== null &&
+      activeDocId === annotationStore.currentDocId &&
+      !annotationStore.isLoading &&
+      !annotationHistoryBusy &&
+      !hasModal &&
+      !closeInProgress &&
+      !saveDialogOpen
+  )
+  const canUndoAnnotation = $derived(annotationHistoryAvailable && annotationStore.canUndo)
+  const canRedoAnnotation = $derived(annotationHistoryAvailable && annotationStore.canRedo)
   const canOpenDocuments = $derived(closeGuardStatus !== 'pending')
   const canEditForms = $derived(closeGuardStatus === 'ready')
   const activeSidebarTab = $derived(
@@ -481,6 +499,25 @@
     if (!hasModal) void closeDocumentFromUi()
   }
 
+  function canApplyAnnotationHistory(command: AnnotationHistoryCommand): boolean {
+    const available = command === 'undo' ? canUndoAnnotation : canRedoAnnotation
+    // Toolbar dialogs live outside the shell modal store.
+    return available && !document.querySelector('[role="dialog"][aria-modal="true"], dialog[open]')
+  }
+
+  async function applyAnnotationHistory(command: AnnotationHistoryCommand): Promise<void> {
+    if (!canApplyAnnotationHistory(command)) return
+
+    const docId = activeDocId
+    try {
+      await annotationStore[command]()
+    } catch {
+      if (!destroyed && activeDocId === docId) {
+        toastStore.toastError(t('annotations.historyFailed'))
+      }
+    }
+  }
+
   function handleKeyDown(event: KeyboardEvent): void {
     if (event.defaultPrevented || closeInProgress) return
 
@@ -499,6 +536,13 @@
         return
       }
     }
+    const historyCommand = getAnnotationHistoryShortcut(event)
+    if (historyCommand && canApplyAnnotationHistory(historyCommand)) {
+      event.preventDefault()
+      void applyAnnotationHistory(historyCommand)
+      return
+    }
+
     shortcutStore.handleKeyDown(event)
   }
 
@@ -520,9 +564,7 @@
     ;(
       window as Window & { __NINEHUNDREDPDF_FRONTEND_READY__?: boolean }
     ).__NINEHUNDREDPDF_FRONTEND_READY__ = true
-    // Both stores subscribe to document changes. Initialize before the first
-    // document opens so that rendering its pages only reads their state.
-    ensureDefaultAnnotationStore()
+    // Initialize form state before the first document opens.
     ensureDefaultFormStore()
     // Let paths queue until desktop startup has determined whether forms can be edited.
     void installDesktopCloseHandlers().then(ready => {
@@ -609,6 +651,12 @@
       onOpenFile={handleOpenFile}
       onSaveFile={handleSave}
       onCloseFile={() => void closeDocumentFromUi()}
+      annotationHistory={{
+        canUndo: canUndoAnnotation,
+        canRedo: canRedoAnnotation,
+        busy: annotationHistoryBusy,
+        apply: applyAnnotationHistory,
+      }}
     />
     {#if closeGuardStatus === 'unavailable'}
       <p class="form-editing-unavailable" role="alert">{t('forms.closeGuardUnavailable')}</p>

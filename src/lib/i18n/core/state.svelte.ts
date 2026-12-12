@@ -73,12 +73,12 @@ export class I18nContext {
     }
 
     this.state.diagnostics = Object.freeze([...this.state.diagnostics, diagnostic].slice(-20))
-    this.state.latestDiagnostic = this.state.diagnostics.at(-1) ?? null
+    this.state.latestDiagnostic = this.state.diagnostics[this.state.diagnostics.length - 1] ?? null
   }
 
   setDiagnostics(diagnostics: readonly I18nDiagnostic[]): void {
     this.state.diagnostics = Object.freeze([...diagnostics].slice(-20))
-    this.state.latestDiagnostic = this.state.diagnostics.at(-1) ?? null
+    this.state.latestDiagnostic = this.state.diagnostics[this.state.diagnostics.length - 1] ?? null
   }
 
   clearDiagnostics(): void {

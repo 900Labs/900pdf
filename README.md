@@ -57,6 +57,7 @@ Learn more at [900labs.com/impact](https://www.900labs.com/impact).
 
 ### Annotation
 - Add highlights, freehand drawings, and text notes
+- Use the toolbar to undo or redo annotation edits in the active tab. Press Ctrl+Z to undo and Ctrl+Shift+Z or Ctrl+Y to redo. On a Mac use Command+Z and Command+Shift+Z. Text fields keep their own editing shortcuts. Switching documents clears the annotation history.
 - Select annotation colours from the toolbar
 - Store annotations locally in SQLite, non-destructively by default
 - Embed supported annotations into saved PDF copies for other PDF apps to read
@@ -227,6 +228,8 @@ For other Linux distributions, see the [Tauri prerequisites documentation](https
 
 #### macOS
 
+Use macOS 12 or later on Intel or Apple Silicon. Both bundled PDFium libraries require this minimum.
+
 1. Install **Xcode Command Line Tools**:
    ```bash
    xcode-select --install
@@ -322,6 +325,7 @@ Bundle formats and locations depend on the target and installed tooling. A local
 | `npm run format` | Apply Prettier formatting |
 | `npm run test` | Run Vitest suite |
 | `npm run test:e2e` | Run Playwright browser tests with its own local server on port 41753. Install Chromium first as described below; set `PLAYWRIGHT_PORT` to choose another free port. |
+| `npm run test:e2e:production` | Build and preview the production frontend, then run the Chromium suite including missing stylesheet and script checks. |
 | `npm run test:e2e:native` | Run native PDF command smoke workflows against real PDF fixtures |
 | `npm run guardrails` | Run runtime, release-workflow, and dependency budget guardrails |
 | `npm run guardrails:runtime` | Check runtime compatibility targets |
@@ -345,7 +349,7 @@ On Linux, install the browser's system dependencies too (this may request admini
 npx playwright install --with-deps chromium
 ```
 
-Run `npm run test:e2e` after installation. These browser tests do not exercise native Tauri/PDFium commands; use `npm run test:e2e:native` after PDFium setup for the native smoke tests.
+Run `npm run test:e2e` and `npm run test:e2e:production` after installation. Both use a simulated desktop bridge. Run `npm run test:e2e:native` after PDFium setup to exercise the native commands.
 
 ---
 
@@ -578,7 +582,7 @@ The Rust runtime dependency budget is capped at 15 direct crates. File writers u
 
 The release workflow checks Linux x64, Windows x64, macOS Intel and macOS Apple Silicon installers before attaching them to a draft. Each build stages its target’s PDFium library and notices. Release operators can find the required signing credentials, signer fingerprints and platform checks in the [installer guide](./docs/RELEASE.md).
 
-The baseline compatibility policy is documented in [COMPATIBILITY_MATRIX.md](./COMPATIBILITY_MATRIX.md). Current release verification should target macOS 11+, Windows 10/11 x86_64, Ubuntu 24.04/22.04 LTS, and Debian 12 before those platforms are advertised on a release.
+The baseline compatibility policy is documented in [COMPATIBILITY_MATRIX.md](./COMPATIBILITY_MATRIX.md). Current release verification should target macOS 12+ (Intel and Apple Silicon), Windows 10/11 x86_64, Ubuntu 24.04/22.04 LTS, and Debian 12 before those platforms are advertised on a release.
 
 Managed deployments can enforce local-only behavior with a local admin policy file. The current policy surface locks network access off, disables automatic update checks, enforces allowed paths for native open/save and OCR export paths, blocks OCR when policy disables it, records signing/update policy, and blocks plugin runtime execution. Allowlisted plugin manifests are still validation-only because signed-plugin verification and runtime execution are not implemented. See [ADMIN_POLICY.md](./docs/ADMIN_POLICY.md).
 

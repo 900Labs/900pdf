@@ -13,7 +13,7 @@ Run the checks relevant to your change from the repository root.
 | Area | Checks |
 | --- | --- |
 | Frontend | `npm run check`, `npm run lint`, `npm run lint:format`, `npm test -- --run` |
-| Browser | `npm run test:e2e` after [installing Chromium](https://github.com/900Labs/900pdf/blob/main/CONTRIBUTING.md#running-tests) |
+| Browser | `npm run test:e2e` and `npm run test:e2e:production` after [installing Chromium](https://github.com/900Labs/900pdf/blob/main/CONTRIBUTING.md#running-tests) |
 | Rust formatting | `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` |
 | Rust lint | `cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings` |
 | Rust unit tests | `cargo test --manifest-path src-tauri/Cargo.toml --lib --bins` |

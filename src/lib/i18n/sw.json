@@ -354,6 +354,9 @@
     "loadingPage": "Inapakia ukurasa…"
   },
   "annotations": {
+    "undo": "Tendua ufafanuzi",
+    "redo": "Rudia ufafanuzi",
+    "historyFailed": "Imeshindikana kutendua au kurudia ufafanuzi. Jaribu tena.",
     "highlight": "Angazia",
     "underline": "Pigia Mstari",
     "strikethrough": "Kata Mstari",

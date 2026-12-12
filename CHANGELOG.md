@@ -10,6 +10,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- Annotation Undo and Redo are available from the toolbar and keyboard in
+  all six languages. Concurrent edits and tab changes during a history
+  operation can no longer leave the viewer showing an outdated stroke.
+- Language changes and annotation history work on WebViews without
+  `Array.prototype.at`. Missing startup assets show an error message
+  in production builds without exposing a file path.
+- **Compatibility change.** The app requires macOS 12 or later, matching
+  both pinned PDFium builds. Upgrade macOS before installing on an older Mac.
+  The build now checks deployment targets during staging and packaging.
+- The release workflow can use an RSA certificate in Azure Key Vault for
+  Windows signing. Password-protected PFX files remain the default.
+
 - Crop respects the visible page boundary and the displayed edges of rotated
   pages. Rotate now uses the angle inherited from the PDF page tree, including
   when the new angle is zero. Conflicting inherited page settings stop the
@@ -257,7 +269,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Added Linux AppImage GPG key import and signature verification to tagged release builds so Linux release artifacts have the same signed-release gate as Windows and macOS packages
 
 ##### Documentation
-- Marked the v1.0.0 signed-installer release verification item complete in the README roadmap and documented the release verification contract
+- Documented the signed-installer checks for v1.0.0. Signed installation on target systems remains an open release task.
 
 #### Sprint: Release Verification 1 (2026-05-19)
 
@@ -613,6 +625,6 @@ This project uses [Semantic Versioning](https://semver.org/):
 - **MINOR** version (x.1.x → x.2.x): new features added in a backwards-compatible manner
 - **PATCH** version (x.x.1 → x.x.2): backwards-compatible bug fixes
 
-Pre-release versions are indicated with a suffix: `1.1.0-alpha.1`, `1.1.0-beta.2`, `1.1.0-rc.1`.
+Use a single numeric prerelease suffix such as `1.1.0-1` for installer tags. See the [WiX version limits](docs/RELEASE.md).
 
 [Unreleased]: https://github.com/900Labs/900pdf/commits/main/
