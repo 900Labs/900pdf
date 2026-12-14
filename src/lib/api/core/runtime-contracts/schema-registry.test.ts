@@ -62,6 +62,15 @@ describe('runtime contract schema registry', () => {
         dpi: 144,
         outputPath: '/tmp/page.tiff',
       })
+    ).toBe(true)
+    expect(
+      imageSchema.args({
+        docId: 'doc-1',
+        pageIndex: 0,
+        format: 'gif',
+        dpi: 144,
+        outputPath: 'page.gif',
+      })
     ).toBe(false)
     expect(imageSchema.result('/tmp/page.png')).toBe(true)
 

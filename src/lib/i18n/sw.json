@@ -191,7 +191,8 @@
     },
     "export": {
       "pdfExport": "Kuhamisha PDF",
-      "currentPageImage": "Ukurasa wa sasa PNG/JPEG",
+      "currentPageImage": "Ukurasa wa sasa kama picha",
+      "imageFormat": "Umbizo la picha",
       "imageBatch": "Kundi la picha za kurasa",
       "txt": "TXT",
       "rtf": "RTF",
@@ -375,6 +376,7 @@
     "exportSuccess": "Maelezo yamehamishwa.",
     "importAnnotations": "Ingiza Maelezo",
     "importSuccess": "Maelezo {count} yameingizwa.",
+    "exportReviewCsv": "Hamisha ukaguzi kama CSV",
     "exportReviewPackage": "Hamisha ukaguzi",
     "importReviewPackage": "Ingiza ukaguzi",
     "reviewPackageExportSuccess": "Kifurushi cha ukaguzi kimehamishwa.",

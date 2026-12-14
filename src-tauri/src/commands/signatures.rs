@@ -1534,9 +1534,7 @@ fn draw_image_placement(
             MAX_IMAGE_BYTES
         )));
     }
-    let image = image::load_from_memory(&image_bytes).map_err(|e| {
-        AppError::InvalidInput(format!("Signature image could not be decoded: {e}"))
-    })?;
+    let image = super::export::decode_overlay_image(&image_bytes, "Signature")?;
     let (width, height, rgb, alpha) = image_to_pdf_rgb_and_alpha(image);
     if width == 0 || height == 0 {
         return Err(AppError::InvalidInput(

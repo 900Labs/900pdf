@@ -145,6 +145,10 @@ export interface AnnotationApiCommandMap {
     args: { docId: string; outputPath: string }
     result: string
   }
+  export_annotation_summary_csv: {
+    args: { docId: string; outputPath: string }
+    result: string
+  }
   import_review_package: {
     args: { docId: string; json: string }
     result: Annotation[]
@@ -170,6 +174,7 @@ export const ANNOTATION_COMMANDS = [
   'import_annotations_from_file',
   'export_review_package',
   'export_review_package_to_file',
+  'export_annotation_summary_csv',
   'import_review_package',
   'import_review_package_from_file',
 ] as const satisfies readonly (keyof AnnotationApiCommandMap)[]

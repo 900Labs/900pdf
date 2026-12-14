@@ -36,6 +36,7 @@ import type {
   PdfMeasurementPoint,
   PdfMeasurementResult,
   PdfImageBatchExportResult,
+  PdfImageExportFormat,
   PdfOptimizationResult,
   PdfPageBoxInspection,
   PdfPasswordProtectionOptions,
@@ -54,8 +55,7 @@ import type {
   SearchResult,
 } from '../pdf/types.js'
 
-export const PDF_IMAGE_EXPORT_FORMATS = ['png', 'jpeg', 'jpg'] as const
-export type PdfImageExportFormat = (typeof PDF_IMAGE_EXPORT_FORMATS)[number]
+export { PDF_IMAGE_EXPORT_FORMATS, type PdfImageExportFormat } from '../pdf/types.js'
 
 export const PDF_TEXT_EXPORT_FORMATS = ['txt', 'rtf', 'html', 'xml'] as const
 export type PdfTextExportFormat = (typeof PDF_TEXT_EXPORT_FORMATS)[number]

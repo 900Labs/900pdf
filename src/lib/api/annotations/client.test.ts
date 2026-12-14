@@ -6,6 +6,7 @@ import {
   exportAnnotations,
   exportAnnotationsToFile,
   exportReviewPackageToFile,
+  exportAnnotationSummaryCsv,
   getAnnotations,
   importAnnotations,
   importAnnotationsFromFile,
@@ -148,6 +149,15 @@ describe('annotations API', () => {
     expect(mockedInvoke).toHaveBeenNthCalledWith(3, 'delete_annotation', {
       docId: 'd1',
       annotationId: 'a1',
+    })
+  })
+
+  it('exports a CSV summary using a separate document-scoped command', async () => {
+    mockedInvoke.mockResolvedValueOnce('review.csv')
+    await expect(exportAnnotationSummaryCsv('doc-1', 'review.csv')).resolves.toBe('review.csv')
+    expect(mockedInvoke).toHaveBeenCalledExactlyOnceWith('export_annotation_summary_csv', {
+      docId: 'doc-1',
+      outputPath: 'review.csv',
     })
   })
 

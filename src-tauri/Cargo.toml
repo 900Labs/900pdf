@@ -34,7 +34,7 @@ same-file = "1.0.6"
 regex = "1"
 
 # Image encoding (for page render export)
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff"] }
 
 # Logging
 log = "0.4"

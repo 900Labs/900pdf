@@ -1476,6 +1476,41 @@ fn run_annotation_and_bookmark_smoke(state: tauri::State<'_, AppState>, temp_dir
     .expect("review package file export should succeed");
     assert_eq!(review_package_file_path, path_string(&review_package_file));
 
+    let summary = temp_dir.join("annotation-summary.csv");
+    assert_eq!(
+        annotate::export_annotation_summary_csv(
+            state.clone(),
+            opened.doc_id.clone(),
+            path_string(&summary)
+        )
+        .expect("export local annotation summary"),
+        path_string(&summary)
+    );
+    let csv = fs::read_to_string(summary).unwrap();
+    assert_eq!(csv.lines().count(), 3);
+    assert!(csv.contains("1,1,TextNote,resolved,annotation,,\"Updated note\","));
+    assert!(csv.contains("1,1,TextNote,resolved,reply,\"Reviewer\",\"Looks good\","));
+    assert!(!csv.contains(&updated.id));
+    let csv_alias = temp_dir.join("open-pdf-as-csv.csv");
+    fs::hard_link(&source, &csv_alias).unwrap();
+    let conflict = annotate::export_annotation_summary_csv(
+        state.clone(),
+        opened.doc_id.clone(),
+        path_string(&csv_alias),
+    )
+    .unwrap_err();
+    assert!(conflict.to_string().contains("open PDF"));
+    assert_eq!(fs::read(&csv_alias).unwrap(), original);
+    assert_eq!(fs::read(&source).unwrap(), original);
+    let saved_review = fs::read(&review_package_file).unwrap();
+    assert!(annotate::export_annotation_summary_csv(
+        state.clone(),
+        opened.doc_id.clone(),
+        path_string(&review_package_file)
+    )
+    .is_err());
+    assert_eq!(fs::read(&review_package_file).unwrap(), saved_review);
+
     annotate::delete_annotation(state.clone(), opened.doc_id.clone(), created.id)
         .expect("annotation should delete");
     assert!(
@@ -2341,6 +2376,54 @@ fn run_conversion_smoke(state: tauri::State<'_, AppState>, temp_dir: &Path) {
         let bytes = fs::read(file_path).expect("batch image should be readable");
         assert!(bytes.starts_with(b"\x89PNG\r\n\x1A\n"));
     }
+
+    let single_tiff = temp_dir.join("second-page.tif");
+    export::export_page_as_image(
+        state.clone(),
+        opened.doc_id.clone(),
+        1,
+        "TIF".into(),
+        96.0,
+        path_string(&single_tiff),
+    )
+    .expect("export a TIFF with the short extension");
+    let tiff_batch = export::export_pages_as_image_batch(
+        state.clone(),
+        opened.doc_id.clone(),
+        Some(vec![1, 0, 1]),
+        "tiff".into(),
+        96.0,
+        path_string(&batch_dir),
+        Some("review".into()),
+    )
+    .expect("batch should export each distinct page once");
+    assert_eq!(tiff_batch.format, "tiff");
+    assert_eq!(tiff_batch.page_count, 2);
+    assert_eq!(tiff_batch.files.len(), 2);
+    for (index, path) in tiff_batch.files.iter().enumerate() {
+        assert!(path.ends_with(&format!("review_page_{:03}.tiff", index + 1)));
+        let tiff = image::load_from_memory_with_format(&fs::read(path).unwrap(), ImageFormat::Tiff)
+            .expect("decode TIFF image");
+        let png = image::open(&image_batch.files[index]).unwrap();
+        assert_eq!(tiff.dimensions(), png.dimensions());
+        assert_eq!(tiff.to_rgba8(), png.to_rgba8(), "page pixels must match");
+    }
+    let second = fs::read(&tiff_batch.files[1]).unwrap();
+    assert_eq!(fs::read(&single_tiff).unwrap(), second);
+    fs::remove_file(&tiff_batch.files[0]).unwrap();
+    let conflict = export::export_pages_as_image_batch(
+        state.clone(),
+        opened.doc_id.clone(),
+        None,
+        "tif".into(),
+        96.0,
+        path_string(&batch_dir),
+        Some("review".into()),
+    )
+    .expect_err("a later TIFF already exists");
+    assert!(conflict.to_string().contains("already exists"));
+    assert!(!Path::new(&tiff_batch.files[0]).exists());
+    assert_eq!(fs::read(&tiff_batch.files[1]).unwrap(), second);
 
     let csv_path = temp_dir.join("tables.csv");
     let table_result = export::export_tables_to_csv(

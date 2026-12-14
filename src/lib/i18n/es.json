@@ -191,7 +191,8 @@
     },
     "export": {
       "pdfExport": "Exportación PDF",
-      "currentPageImage": "Página actual PNG/JPEG",
+      "currentPageImage": "Página actual como imagen",
+      "imageFormat": "Formato de imagen",
       "imageBatch": "Lote de imágenes de páginas",
       "txt": "TXT",
       "rtf": "RTF",
@@ -375,6 +376,7 @@
     "exportSuccess": "Anotaciones exportadas.",
     "importAnnotations": "Importar anotaciones",
     "importSuccess": "{count} anotaciones importadas.",
+    "exportReviewCsv": "Exportar revisión CSV",
     "exportReviewPackage": "Exportar revisión",
     "importReviewPackage": "Importar revisión",
     "reviewPackageExportSuccess": "Revisión exportada.",

@@ -38,6 +38,7 @@ export interface AnnotationApiClient {
   importAnnotationsFromFile(docId: string, inputPath: string): Promise<Annotation[]>
   exportReviewPackage(docId: string): Promise<string>
   exportReviewPackageToFile(docId: string, outputPath: string): Promise<string>
+  exportAnnotationSummaryCsv(docId: string, outputPath: string): Promise<string>
   importReviewPackage(docId: string, jsonData: string): Promise<Annotation[]>
   importReviewPackageFromFile(docId: string, inputPath: string): Promise<Annotation[]>
 }
@@ -134,6 +135,11 @@ export function createAnnotationApiClient(runner?: ApiCommandRunner): Annotation
       (docId: string, outputPath: string) => ({ docId, outputPath }),
       runner
     ),
+    exportAnnotationSummaryCsv: createCommandHandler(
+      'export_annotation_summary_csv',
+      (docId: string, outputPath: string) => ({ docId, outputPath }),
+      runner
+    ),
     importReviewPackage: createCommandHandler(
       'import_review_package',
       (docId: string, jsonData: string) => ({ docId, json: jsonData }),
@@ -159,6 +165,7 @@ export const {
   exportAnnotationsToFile,
   exportReviewPackage,
   exportReviewPackageToFile,
+  exportAnnotationSummaryCsv,
   getAnnotations,
   getReviewComments,
   importAnnotations,

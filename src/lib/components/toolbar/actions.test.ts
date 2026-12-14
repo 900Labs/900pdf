@@ -237,6 +237,9 @@ describe('toolbar actions', () => {
     expect(inferImageExportFormat('/tmp/page.png')).toBe('png')
     expect(inferImageExportFormat('/tmp/page.JPG')).toBe('jpeg')
     expect(inferImageExportFormat('/tmp/page.jpeg')).toBe('jpeg')
+    expect(inferImageExportFormat('page.TIF')).toBe('tiff')
+    expect(inferImageExportFormat('page.tiff')).toBe('tiff')
+    expect(inferImageExportFormat('page', 'tiff')).toBe('tiff')
   })
 
   it('exports the current page as an image with loading and success feedback', async () => {
@@ -249,6 +252,7 @@ describe('toolbar actions', () => {
       filters: [
         { name: 'PNG Image', extensions: ['png'] },
         { name: 'JPEG Image', extensions: ['jpg', 'jpeg'] },
+        { name: 'TIFF Image', extensions: ['tiff', 'tif'] },
       ],
       defaultPath: 'Quarterly_page_2.png',
     })
@@ -263,6 +267,24 @@ describe('toolbar actions', () => {
     expect(context.shellStore.clearLoading).toHaveBeenCalledWith('export-page-image')
     expect(context.toastStore.toastSuccess).toHaveBeenCalledWith('export.exportSuccess')
     expect(exportingTransitions).toEqual([true, false])
+  })
+
+  it('exports the requested TIFF page even if navigation changes during the dialog', async () => {
+    const { context } = createExportActionContext()
+    saveDialog.mockImplementationOnce(async () => {
+      context.documentStore.currentPage = 4
+      return 'page.tif'
+    })
+    await exportCurrentPageAsImage(context, 'tiff')
+    expect(saveDialog.mock.calls[0][0].defaultPath).toBe('Quarterly_page_2.tiff')
+    expect(saveDialog.mock.calls[0][0].filters[0].extensions).toEqual(['tiff', 'tif'])
+    expect(exportPageAsImage).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      pageIndex: 1,
+      format: 'tiff',
+      dpi: 144,
+      outputPath: 'page.tif',
+    })
   })
 
   it('exports document text to the selected path', async () => {

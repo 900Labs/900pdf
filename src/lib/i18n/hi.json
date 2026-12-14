@@ -208,7 +208,8 @@
     },
     "export": {
       "pdfExport": "PDF निर्यात",
-      "currentPageImage": "वर्तमान पृष्ठ PNG/JPEG",
+      "currentPageImage": "वर्तमान पृष्ठ की छवि",
+      "imageFormat": "छवि प्रारूप",
       "imageBatch": "पृष्ठ छवि बैच",
       "txt": "TXT",
       "rtf": "RTF",
@@ -375,6 +376,7 @@
     "exportSuccess": "एनोटेशन निर्यात किए गए.",
     "importAnnotations": "एनोटेशन आयात करें",
     "importSuccess": "{count} एनोटेशन आयात किए गए.",
+    "exportReviewCsv": "समीक्षा CSV में निर्यात करें",
     "exportReviewPackage": "समीक्षा निर्यात करें",
     "importReviewPackage": "समीक्षा आयात करें",
     "reviewPackageExportSuccess": "समीक्षा पैकेज निर्यात कर दिया गया।",

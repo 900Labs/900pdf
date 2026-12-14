@@ -38,6 +38,7 @@
     rotateCurrentPageClockwise as runRotateCurrentPageClockwise,
     rotateCurrentPageCounterClockwise as runRotateCurrentPageCounterClockwise,
     toggleTheme as toggleToolbarTheme,
+    type ImageOutputFormat,
     type ToolbarActionContext,
   } from './toolbar/actions.js'
   import {
@@ -117,6 +118,7 @@
   let zoomInputValue = $state<string>('')
   let zoomInputEditing = $state<boolean>(false)
   let isExporting = $state<boolean>(false)
+  let imageOutputFormat = $state<ImageOutputFormat>('png')
   let isChangingLanguage = $state(false)
   let showPrintOptions = $state<boolean>(false)
   let printOptionsOpener = $state<HTMLButtonElement | null>(null)
@@ -217,7 +219,7 @@
   }
 
   async function exportCurrentPageAsImage(): Promise<void> {
-    await runExportCurrentPageAsImage(createToolbarActionContext())
+    await runExportCurrentPageAsImage(createToolbarActionContext(), imageOutputFormat)
   }
 
   async function exportDocumentText(format: PdfTextExportFormat): Promise<void> {
@@ -225,7 +227,7 @@
   }
 
   async function exportDocumentImageBatch(): Promise<void> {
-    await runExportDocumentImageBatch(createToolbarActionContext())
+    await runExportDocumentImageBatch(createToolbarActionContext(), imageOutputFormat)
   }
 
   async function exportDocumentTablesCsv(): Promise<void> {
@@ -1522,6 +1524,20 @@
       <div class="menu-panel menu-grid-panel align-right">
         <section class="menu-section">
           <span class="menu-heading">{t('toolbar.export.pdfExport')}</span>
+          <label class="image-format">
+            {t('toolbar.export.imageFormat')}
+            <select
+              class="quick-select"
+              value={imageOutputFormat}
+              onchange={event =>
+                (imageOutputFormat = event.currentTarget.value as ImageOutputFormat)}
+              disabled={!hasDoc || isExporting}
+            >
+              <option value="png">PNG</option>
+              <option value="jpeg">JPEG</option>
+              <option value="tiff">TIFF</option>
+            </select>
+          </label>
           <button
             class="menu-action"
             onclick={exportCurrentPageAsImage}
@@ -2594,6 +2610,15 @@
 
   .quick-select {
     width: 92px;
+  }
+
+  .image-format {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding-inline: var(--space-2);
+    font-size: var(--text-xs);
   }
 
   .language-picker {

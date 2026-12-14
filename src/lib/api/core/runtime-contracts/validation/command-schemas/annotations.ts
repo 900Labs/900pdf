@@ -115,6 +115,11 @@ export const ANNOTATION_COMMAND_SCHEMAS = {
       hasStrictShape(value, { docId: isString, outputPath: isString }),
     isString
   ),
+  export_annotation_summary_csv: schemaFor<'export_annotation_summary_csv'>(
+    (value): value is ApiCommandArgs<'export_annotation_summary_csv'> =>
+      hasStrictShape(value, { docId: isString, outputPath: isString }),
+    isString
+  ),
   import_review_package: schemaFor<'import_review_package'>(
     (value): value is ApiCommandArgs<'import_review_package'> =>
       hasStrictShape(value, { docId: isString, json: isString }),

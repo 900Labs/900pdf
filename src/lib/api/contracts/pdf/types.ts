@@ -352,11 +352,14 @@ export interface OcrSearchablePdfResult {
   reason: string
 }
 
+export const PDF_IMAGE_EXPORT_FORMATS = ['png', 'jpeg', 'jpg', 'tiff', 'tif'] as const
+export type PdfImageExportFormat = (typeof PDF_IMAGE_EXPORT_FORMATS)[number]
+
 export interface PdfImageBatchExportResult {
   outputDir: string
   files: string[]
   pageCount: number
-  format: string
+  format: PdfImageExportFormat
   dpi: number
 }
 
@@ -600,7 +603,7 @@ export type PdfBatchOperation =
       kind: 'exportImages'
       inputPath: string
       pageIndices: number[] | null
-      format: 'png' | 'jpeg' | 'jpg'
+      format: PdfImageExportFormat
       dpi: number
       outputDir: string
       filePrefix: string | null

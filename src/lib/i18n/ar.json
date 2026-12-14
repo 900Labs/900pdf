@@ -208,7 +208,8 @@
     },
     "export": {
       "pdfExport": "تصدير PDF",
-      "currentPageImage": "الصفحة الحالية PNG/JPEG",
+      "currentPageImage": "الصفحة الحالية كصورة",
+      "imageFormat": "تنسيق الصورة",
       "imageBatch": "دفعة صور الصفحات",
       "txt": "TXT",
       "rtf": "RTF",
@@ -375,6 +376,7 @@
     "exportSuccess": "تم تصدير التعليقات التوضيحية.",
     "importAnnotations": "استيراد التعليقات التوضيحية",
     "importSuccess": "تم استيراد {count} تعليقات توضيحية.",
+    "exportReviewCsv": "تصدير المراجعة بصيغة CSV",
     "exportReviewPackage": "تصدير المراجعة",
     "importReviewPackage": "استيراد المراجعة",
     "reviewPackageExportSuccess": "تم تصدير حزمة المراجعة.",

@@ -635,6 +635,29 @@ describe('PDF command schemas', () => {
     ).toBe(true)
   })
 
+  it.each(['tif', 'tiff'])('accepts %s in single, batch and queued exports', format => {
+    const page = { docId: 'doc-1', format, dpi: 144 }
+    const batch = { pageIndices: [0, 2], format, dpi: 144, outputDir: 'pages', filePrefix: null }
+    expect(
+      PDF_COMMAND_SCHEMAS.export_page_as_image.args({
+        ...page,
+        pageIndex: 0,
+        outputPath: `page.${format}`,
+      })
+    ).toBe(true)
+    expect(
+      PDF_COMMAND_SCHEMAS.export_pages_as_image_batch.args({ docId: page.docId, ...batch })
+    ).toBe(true)
+    const operation = { kind: 'exportImages', inputPath: 'input.pdf', ...batch }
+    const job = { id: 'photos', label: null, operation }
+    expect(PDF_COMMAND_SCHEMAS.run_batch_job.args({ job })).toBe(true)
+    expect(
+      PDF_COMMAND_SCHEMAS.run_batch_job.args({
+        job: { ...job, operation: { ...operation, format: 'gif' } },
+      })
+    ).toBe(false)
+  })
+
   it('validates batch command contracts', () => {
     const job = {
       id: 'job-1',

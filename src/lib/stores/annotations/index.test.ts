@@ -9,6 +9,7 @@ import {
   exportAnnotations,
   exportAnnotationsToFile,
   exportReviewPackageToFile,
+  exportAnnotationSummaryCsv,
   getAnnotations,
   importAnnotations,
   importAnnotationsFromFile,
@@ -49,6 +50,7 @@ vi.mock('$lib/api/annotations/index.js', () => ({
   exportAnnotations: vi.fn(),
   exportAnnotationsToFile: vi.fn(),
   exportReviewPackageToFile: vi.fn(),
+  exportAnnotationSummaryCsv: vi.fn(),
   importAnnotations: vi.fn(),
   importAnnotationsFromFile: vi.fn(),
   importReviewPackageFromFile: vi.fn(),
@@ -70,6 +72,7 @@ const mockedDeleteAnnotations = vi.mocked(deleteAnnotations)
 const mockedExportAnnotations = vi.mocked(exportAnnotations)
 const mockedExportAnnotationsToFile = vi.mocked(exportAnnotationsToFile)
 const mockedExportReviewPackageToFile = vi.mocked(exportReviewPackageToFile)
+const mockedExportAnnotationSummaryCsv = vi.mocked(exportAnnotationSummaryCsv)
 const mockedImportAnnotations = vi.mocked(importAnnotations)
 const mockedImportAnnotationsFromFile = vi.mocked(importAnnotationsFromFile)
 const mockedImportReviewPackageFromFile = vi.mocked(importReviewPackageFromFile)
@@ -977,6 +980,7 @@ describe('annotationStore', () => {
     mockedExportAnnotations.mockResolvedValueOnce('{"annotations":[]}')
     mockedExportAnnotationsToFile.mockResolvedValueOnce('/tmp/annotations.json')
     mockedExportReviewPackageToFile.mockResolvedValueOnce('/tmp/review.json')
+    mockedExportAnnotationSummaryCsv.mockResolvedValueOnce('review.csv')
     mockedImportAnnotations.mockResolvedValueOnce([buildAnnotation('a1'), buildAnnotation('a2')])
     mockedImportAnnotationsFromFile.mockResolvedValueOnce([buildAnnotation('a3')])
     mockedImportReviewPackageFromFile.mockResolvedValueOnce([buildAnnotation('a4')])
@@ -995,11 +999,13 @@ describe('annotationStore', () => {
       '/tmp/review.json'
     )
     await expect(store.importAnnotations('{"annotations":[]}')).resolves.toBe(2)
+    await expect(store.exportAnnotationSummaryCsv('review.csv')).resolves.toBe('review.csv')
     await expect(store.importAnnotationsFromFile('/tmp/annotations.json')).resolves.toBe(1)
     await expect(store.importReviewPackageFromFile('/tmp/review.json')).resolves.toBe(1)
     expect(mockedExportAnnotations).toHaveBeenCalledWith('doc-1')
     expect(mockedExportAnnotationsToFile).toHaveBeenCalledWith('doc-1', '/tmp/annotations.json')
     expect(mockedExportReviewPackageToFile).toHaveBeenCalledWith('doc-1', '/tmp/review.json')
+    expect(mockedExportAnnotationSummaryCsv).toHaveBeenCalledWith('doc-1', 'review.csv')
     expect(mockedImportAnnotations).toHaveBeenCalledWith('doc-1', '{"annotations":[]}')
     expect(mockedImportAnnotationsFromFile).toHaveBeenCalledWith('doc-1', '/tmp/annotations.json')
     expect(mockedImportReviewPackageFromFile).toHaveBeenCalledWith('doc-1', '/tmp/review.json')

@@ -19,7 +19,7 @@ A school may need to print one page of a workbook. A small business may need to 
 | Organize | Merge or split files. Reorder, rotate, crop, duplicate, extract or delete pages. Insert blank pages or insert and replace pages from another PDF. |
 | Fill and mark | Fill supported PDF forms. Add visible signatures, initials, stamps and watermarks. Inspect signature fields. |
 | Edit | Add text boxes, images, shapes and links over existing pages. Inspect page objects, page boundaries, tags and document metadata. Measure distances and areas. Edit or scrub metadata in a copy. |
-| Export | Save pages as PNG or JPEG. Export selectable text to TXT, RTF, HTML or XML. Try CSV extraction for simple tables. Save an optimized copy without downsampling images. |
+| Export | Save one page or a batch as PNG, JPEG or TIFF. Export selectable text to TXT, RTF, HTML or XML. Try CSV extraction for simple tables. Save an optimized copy without downsampling images. |
 | Create | Turn PNG or JPEG files into a PDF, one image per page. Convert TXT, Markdown or HTML to a simple text PDF. |
 | Print | Choose page ranges and scaling, then print through your system dialog. Cancel while pages are being prepared. |
 
@@ -63,6 +63,7 @@ Your working annotations stay in a local database until you embed them in a PDF 
 | --- | --- |
 | Share annotations with another PDF reader | **Save As** to embed supported annotations, or **Flatten Copy** to make them part of the page. |
 | Send back a completed form | **Forms → Save Filled Copy**. Regular **Save As** does not write your form entries. Force quitting can lose drafts. |
+| Make a spreadsheet of comments | **Annotations → Export Review CSV** lists all local annotations and replies, including threads hidden by filters. Use the thread number to group replies. |
 | Back up annotations | **Export Annotations** and **Import Annotations** for a plain JSON array. |
 | Exchange comments and replies | **Export Review** and **Import Review** for a review package. Both export formats use `.json`, so match the import command to the export. |
 | Remove sensitive content | Mark the areas, then use **Apply Redactions** and inspect the new PDF. See [redaction limits](#redaction-limits) before sharing. |
@@ -108,7 +109,7 @@ Administrators can restrict file locations and OCR with a local [admin policy](.
 
 ## Batch processing
 
-Queue merges, splits, lossless optimization, page images, text or CSV exports, OCR and redaction. Save a preset to repeat a workflow. Later jobs can read earlier outputs. Give each job a distinct output path.
+Queue merges, splits, lossless optimization, page images, text or CSV exports, OCR and redaction. Select **TIFF** under **Export → Image format** or in the batch queue for a lossless image per page. The command-line `exportImages` job accepts `tiff` and `tif`. Save a preset to repeat a workflow. Later jobs can read earlier outputs. Give each job a distinct output path.
 
 With the desktop executable on your path, run `ninehundredpdf batch --plan plan.json --json`. This example exports selectable text. Replace the sample paths with absolute paths on your computer and use an unused output name.
 
@@ -144,7 +145,7 @@ Before offering downloads, we still need production signatures and installed tes
 
 - Set or remove PDF passwords and change permissions.
 - Bundle OCR language data and the engine, and create searchable PDFs.
-- Add TIFF export, annotation summaries in CSV, higher-fidelity Office conversion and PDF/A verification and export.
+- Improve Office conversion and add PDF/A verification and export.
 - Create digital signatures and validate certificates.
 - Add plugin support and more languages, including Portuguese, Amharic and Bengali.
 
