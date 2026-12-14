@@ -342,7 +342,7 @@ fn scan(
                     if op.operands.len() != if op.operator == "c" { 6 } else { 2 } {
                         return None;
                     }
-                    for point in op.operands.chunks_exact(2) {
+                    for point in op.operands.as_chunks::<2>().0 {
                         let (x, y) = point_operands(point)?;
                         include_path_point(&mut envelope, x, y);
                         points += 1;
@@ -617,7 +617,7 @@ impl Page {
                     }
                     Kind::Shape => {
                         for operation in &mut operations[first..last] {
-                            for point in operation.operands.chunks_exact_mut(2) {
+                            for point in operation.operands.as_chunks_mut::<2>().0 {
                                 let (x, y) = point_operands(point).ok_or_else(unsupported)?;
                                 point[0] = Object::from(new.x + (x - old.x) * sx);
                                 point[1] = Object::from(new.y + (y - old.y) * sy);
