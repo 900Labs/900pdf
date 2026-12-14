@@ -78,6 +78,24 @@ describe('api protocol handshake', () => {
     expect(invokeMock).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    { commandContractVersion: 1, pdfContractVersion: 2 },
+    { commandContractVersion: 1, pdfContractVersion: 3 },
+    { commandContractVersion: 2, pdfContractVersion: 2 },
+  ])('rejects native contracts predating object editing: %o', async versions => {
+    invokeMock.mockResolvedValue({ ...versions, runtimeProtocolVersion: 1 })
+
+    const { assertApiCompatibilityContract } = await loadHandshakeModule()
+    await expect(assertApiCompatibilityContract()).rejects.toMatchObject({
+      code: 'runtime_contract_validation_failed',
+      details: {
+        kind: 'compatibility_manifest_mismatch',
+        sourceCode: API_MANIFEST_MISMATCH_CODE,
+        ...versions,
+      },
+    })
+  })
+
   it('reports manifest mismatches with the compatibility code', async () => {
     invokeMock.mockResolvedValue({
       commandContractVersion: API_COMPATIBILITY_MANIFEST.commandContractVersion + 1,

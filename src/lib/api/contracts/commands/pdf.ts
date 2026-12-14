@@ -230,6 +230,15 @@ export interface PdfApiCommandMap {
     }
     result: PdfDirectTextEditResult
   }
+  edit_direct_page_object: {
+    args: {
+      docId: string
+      pageIndex: number
+      objectId: string
+      outputPath: string
+    } & ({ action: 'transform'; bounds: PdfDirectEditBounds } | { action: 'delete'; bounds: null })
+    result: PdfDirectTextEditResult
+  }
   inspect_direct_page_objects: {
     args: { docId: string; pageIndex: number }
     result: PdfDirectPageObjectInspection
@@ -416,6 +425,7 @@ export const PDF_COMMANDS = [
   'crop_pages',
   'apply_direct_content_edits',
   'replace_direct_text',
+  'edit_direct_page_object',
   'inspect_direct_page_objects',
   'get_form_fields',
   'save_filled_form',

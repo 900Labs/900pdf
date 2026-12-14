@@ -45,6 +45,10 @@ const { pdfApiMocks, openDialogMock, saveDialogMock, shellStoreMock, toastStoreM
   () => ({
     pdfApiMocks: {
       applyRedactions: vi.fn(),
+      applyDirectContentEdits: vi.fn(),
+      inspectDirectPageObjects: vi.fn(),
+      editDirectPageObject: vi.fn(),
+      replaceDirectText: vi.fn(),
       passwordProtectPdf: vi.fn(),
       changePdfPassword: vi.fn(),
       removePdfPassword: vi.fn(),
@@ -1028,6 +1032,254 @@ describe('Toolbar password copies', () => {
     expect(document.body.textContent).not.toContain(currentOwnerPassword)
     expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
     expect(toastStoreMock.toastError).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+})
+
+describe('Toolbar page editor', () => {
+  const outputPath = 'edited.pdf'
+  const bounds = { x: 12, y: 30, width: 130, height: 24 }
+  const target = { docId: 'doc-1', pageIndex: 1, outputPath }
+  const saved = { supported: true, reason: '', outputPath }
+  const item = {
+    pageIndex: 1,
+    bounds,
+    label: null,
+    target: null,
+    fontName: null,
+    fontSize: null,
+    color: null,
+  }
+
+  async function editor(menu: 'textBox' | 'replaceText' | 'inspectObjects') {
+    Object.assign(documentStoreMock.activeDocument, { filePath: 'source.pdf' })
+    documentStoreMock.currentPage = 2
+    saveDialogMock.mockResolvedValue(outputPath)
+    pdfApiMocks.applyDirectContentEdits.mockResolvedValue({
+      outputPath,
+      addedContentObjectCount: 1,
+    })
+    pdfApiMocks.editDirectPageObject.mockResolvedValue(saved)
+    pdfApiMocks.replaceDirectText.mockResolvedValue(saved)
+    pdfApiMocks.inspectDirectPageObjects.mockResolvedValue({
+      pageIndex: 1,
+      pageWidth: 612,
+      pageHeight: 792,
+      warnings: [],
+      objects: [
+        { ...item, kind: 'link' },
+        { ...item, kind: 'shape', objectId: 'shape-1' },
+        { ...item, kind: 'image', objectId: 'image-1' },
+        { ...item, kind: 'text', objectId: 'text-1', label: 'Original' },
+      ],
+    })
+    const component = mountToolbar()
+    findButton('toolbar.insert.' + menu).click()
+    await flushPromises()
+    expect(document.querySelector('dialog[open]')).not.toBeNull()
+    return { component, save: findButton('security.saveCopy') }
+  }
+
+  it('saves ASCII text in the original direct-edit format', async () => {
+    const { component, save } = await editor('textBox')
+    expect(save.disabled).toBe(true)
+    setInputValue('#edit-text', 'Reviewed')
+    await tick()
+    save.click()
+    await flushPromises()
+    expect(pdfApiMocks.applyDirectContentEdits).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      outputPath,
+      linkDeletions: [],
+      additions: [
+        {
+          kind: 'textBox',
+          text: 'Reviewed',
+          pageIndex: 1,
+          style: { color: '#111111', fontSize: 14 },
+          bounds: { x: 72, y: 72, width: 240, height: 48 },
+        },
+      ],
+    })
+    expect(document.activeElement?.textContent).toBe('toolbar.menu.insert')
+    await unmount(component)
+  })
+
+  it('requires an explicitly chosen TrueType font for Unicode and rejects out-of-page boxes', async () => {
+    const { component, save } = await editor('textBox')
+    setInputValue('#edit-text', 'Résumé')
+    await tick()
+    expect(save.disabled).toBe(true)
+    openDialogMock
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce('other.otf')
+      .mockResolvedValueOnce('fixture.ttf')
+    const choose = findButton('toolbar.insert.chooseFont')
+    choose.click()
+    await flushPromises()
+    expect(save.disabled).toBe(true)
+    choose.click()
+    await flushPromises()
+    expect(save.disabled).toBe(true)
+    choose.click()
+    await flushPromises()
+    expect(openDialogMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filters: [{ name: 'TrueType', extensions: ['ttf'] }],
+      })
+    )
+    setInputValue('.bounds input', '601')
+    await tick()
+    expect(save.disabled).toBe(true)
+    setInputValue('.bounds input', '54')
+    setInputValue('#font-size', '18')
+    await tick()
+    save.click()
+    await flushPromises()
+    expect(pdfApiMocks.applyDirectContentEdits).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      outputPath,
+      linkDeletions: [],
+      additions: [
+        {
+          kind: 'textBox',
+          pageIndex: 1,
+          text: 'Résumé',
+          bounds: { x: 54, y: 72, width: 240, height: 48 },
+          style: { color: '#111111', fontSize: 18, fontPath: 'fixture.ttf' },
+        },
+      ],
+    })
+    expect(toastStoreMock.toastSuccess).toHaveBeenCalledWith('toolbar.insert.saved')
+    await unmount(component)
+  })
+
+  it('preserves long pasted text but blocks a write over the native UTF-8 byte limit', async () => {
+    const { component, save } = await editor('textBox')
+    openDialogMock.mockResolvedValueOnce('fixture.ttf')
+    findButton('toolbar.insert.chooseFont').click()
+    await flushPromises()
+    const content = 'é'.repeat(4097)
+    setInputValue('#edit-text', content)
+    await tick()
+    expect(document.querySelector<HTMLInputElement>('#edit-text')?.value).toBe(content)
+    expect(document.querySelector('[role=alert]')?.textContent).toContain('8194 / 8192')
+    expect(save.disabled).toBe(true)
+    setInputValue('#edit-text', 'Short')
+    setInputValue('#font-size', '60')
+    await tick()
+    expect(save.disabled).toBe(true)
+    setInputValue('#font-size', '12')
+    await tick()
+    expect(save.disabled).toBe(false)
+    expect(saveDialogMock).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('replaces only the selected complete text run and handles refusal without reporting success', async () => {
+    const { component, save } = await editor('replaceText')
+    expect(pdfApiMocks.inspectDirectPageObjects).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      pageIndex: 1,
+    })
+    expect(document.querySelector<HTMLInputElement>('#replacement')?.value).toBe('Original')
+    expect(save.disabled).toBe(true)
+    setInputValue('#replacement', 'Étude')
+    await tick()
+    expect(save.disabled).toBe(true)
+    setInputValue('#replacement', 'Updated')
+    await tick()
+    pdfApiMocks.replaceDirectText.mockResolvedValueOnce({
+      outputPath: null,
+      supported: false,
+      reason: 'Unsupported run',
+    })
+    save.click()
+    await flushPromises()
+    expect(pdfApiMocks.replaceDirectText).toHaveBeenCalledWith({
+      ...target,
+      bounds,
+      searchText: 'Original',
+      replacementText: 'Updated',
+    })
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('Unsupported run')
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    save.click()
+    await flushPromises()
+    expect(toastStoreMock.toastSuccess).toHaveBeenCalledOnce()
+    await unmount(component)
+  })
+
+  it('shows read-only objects and submits new coordinates and size for the selected item only', async () => {
+    const { component, save } = await editor('inspectObjects')
+    expect(save.disabled).toBe(true)
+    setSelectValue('#edit-object', '0')
+    await tick()
+    expect(document.querySelector('#edit-action')).toBeNull()
+    expect(document.querySelector('[role=status]')?.textContent).toBe('toolbar.insert.readOnly')
+    expect(save.disabled).toBe(true)
+    setSelectValue('#edit-object', '2')
+    await tick()
+    setInputValue('.bounds input', '41')
+    setInputValue('.bounds label:nth-child(3) input', '208')
+    await tick()
+    save.click()
+    await flushPromises()
+    expect(pdfApiMocks.editDirectPageObject).toHaveBeenCalledWith({
+      ...target,
+      objectId: 'image-1',
+      action: 'transform',
+      bounds: { ...bounds, x: 41, width: 208 },
+    })
+    await unmount(component)
+  })
+
+  it('requires a new destination for deletion and leaves the original open', async () => {
+    const { component, save } = await editor('inspectObjects')
+    setSelectValue('#edit-action', 'delete')
+    await tick()
+    expect(document.querySelector('dialog')?.textContent).toContain('toolbar.insert.deleteHelp')
+    saveDialogMock.mockResolvedValueOnce(null).mockResolvedValueOnce('source.pdf')
+    save.click()
+    await flushPromises()
+    save.click()
+    await flushPromises()
+    expect(pdfApiMocks.editDirectPageObject).not.toHaveBeenCalled()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('security.chooseCopy')
+    save.click()
+    await flushPromises()
+    expect(pdfApiMocks.editDirectPageObject).toHaveBeenCalledWith({
+      ...target,
+      objectId: 'shape-1',
+      action: 'delete',
+      bounds: null,
+    })
+    expect(documentStoreMock.activeDocument.docId).toBe('doc-1')
+    await unmount(component)
+  })
+
+  it('abandons edits if the user switches away and back while choosing a path', async () => {
+    const dispose = vi.fn()
+    let notify!: (id: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return dispose
+    })
+    const { component, save } = await editor('inspectObjects')
+    saveDialogMock.mockImplementationOnce(async () => {
+      notify('doc-2')
+      notify('doc-1')
+      return outputPath
+    })
+    setSelectValue('#edit-action', 'delete')
+    await tick()
+    save.click()
+    await flushPromises()
+    expect(dispose).toHaveBeenCalledOnce()
+    expect(pdfApiMocks.editDirectPageObject).not.toHaveBeenCalled()
+    expect(toastStoreMock.toastError).toHaveBeenCalledWith('toolbar.insert.changed')
+    expect(document.querySelector('dialog')).toBeNull()
     await unmount(component)
   })
 })

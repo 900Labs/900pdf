@@ -55,6 +55,10 @@ export function isTranslationKey(value: string): value is TranslationKey {
 }
 
 export function normalizeIngressTranslationKey(key: string): TranslationKey | null {
+  // An exact catalog key can end in a language tag such as pt-BR. Treat
+  // hyphens as legacy separators only when the full key is unknown.
+  if (isTranslationKey(key)) return key
+
   const aliased = TRANSLATION_KEY_ALIASES[key]
   if (aliased !== undefined) {
     return aliased

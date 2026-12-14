@@ -9,9 +9,7 @@ import {
   exportTablesToCsv,
   exportText,
   exportTextAsFormat,
-  inspectDirectPageObjects,
   optimizePdfLossless,
-  replaceDirectText,
   rotatePages,
   type ApplyDirectContentEditsRequest,
   type PdfImageExportFormat,
@@ -550,36 +548,6 @@ async function runDirectEditCopy(
   }
 }
 
-export async function addDirectTextBoxToCurrentPage(
-  context: ToolbarDirectEditActionContext
-): Promise<void> {
-  const text = window.prompt('Text box content', 'New text')
-  const trimmedText = text?.trim()
-  if (!trimmedText) return
-  if (Array.from(trimmedText).some(character => character.charCodeAt(0) > 0x7f)) {
-    context.toastStore.toastError('Direct text boxes currently support ASCII text only.')
-    return
-  }
-
-  await runDirectEditCopy(
-    context,
-    {
-      additions: [
-        {
-          kind: 'textBox',
-          pageIndex: Math.max(context.documentStore.currentPage - 1, 0),
-          bounds: { x: 72, y: 72, width: 240, height: 48 },
-          text: trimmedText,
-          style: { fontSize: 14, color: '#111111' },
-        },
-      ],
-      linkDeletions: [],
-    },
-    'text_box',
-    'Saved PDF copy with direct text box.'
-  )
-}
-
 export async function addDirectShapeToCurrentPage(
   context: ToolbarDirectEditActionContext,
   shape: PdfDirectEditShapeKind
@@ -665,57 +633,6 @@ export async function addDirectImageToCurrentPage(
     'image',
     'Saved PDF copy with direct image.'
   )
-}
-
-export async function reportDirectTextReplacementUnsupported(
-  context: ToolbarDirectEditActionContext
-): Promise<void> {
-  const activeDoc = context.documentStore.activeDocument
-  if (!activeDoc) return
-
-  try {
-    const result = await replaceDirectText({
-      docId: activeDoc.docId,
-      pageIndex: Math.max(context.documentStore.currentPage - 1, 0),
-      bounds: null,
-      searchText: '',
-      replacementText: '',
-      outputPath: '',
-    })
-    context.toastStore.toastError(result.reason)
-  } catch (error) {
-    toastApiError(context, error, 'check direct text replacement support')
-  }
-}
-
-export async function inspectDirectObjectsOnCurrentPage(
-  context: ToolbarDirectEditActionContext
-): Promise<void> {
-  const activeDoc = context.documentStore.activeDocument
-  if (!activeDoc) return
-
-  context.shellStore.setLoading('direct-object-inspector')
-  try {
-    const inspection = await inspectDirectPageObjects({
-      docId: activeDoc.docId,
-      pageIndex: Math.max(context.documentStore.currentPage - 1, 0),
-    })
-    const counts = inspection.objects.reduce(
-      (next, object) => {
-        next[object.kind] += 1
-        return next
-      },
-      { text: 0, image: 0, shape: 0, link: 0 }
-    )
-    const warningSuffix = inspection.warnings.length > 0 ? ` ${inspection.warnings[0]}` : ''
-    context.toastStore.toastSuccess(
-      `Page objects: ${counts.text} text, ${counts.image} image, ${counts.shape} shape, ${counts.link} link.${warningSuffix}`
-    )
-  } catch (error) {
-    toastApiError(context, error, 'inspect direct page objects')
-  } finally {
-    context.shellStore.clearLoading('direct-object-inspector')
-  }
 }
 
 async function rotateCurrentPage(

@@ -18,7 +18,7 @@ A school may need to print one page of a workbook. A small business may need to 
 | Review | Highlight text, draw freehand, add notes and reply to comments. Compare two versions page by page using rendered images and selectable text. |
 | Organize | Merge or split files. Reorder, rotate, crop, duplicate, extract or delete pages. Insert blank pages or insert and replace pages from another PDF. |
 | Fill and mark | Fill supported PDF forms. Add visible signatures, initials, stamps and watermarks. Inspect signature fields. |
-| Edit | Add text boxes, images, shapes and links over existing pages. Inspect page objects, page boundaries, tags and document metadata. Measure distances and areas. Edit or scrub metadata in a copy. |
+| Edit | Add text boxes, images, shapes and links over existing pages. Move, resize or delete supported objects and replace simple text. Inspect page boundaries, tags and document metadata. Measure distances and areas. Edit or scrub metadata in a copy. |
 | Export | Save one page or a batch as PNG, JPEG or TIFF. Export selectable text to TXT, RTF, HTML or XML. Try CSV extraction for simple tables. Save an optimized copy without downsampling images. |
 | Create | Turn PNG or JPEG files into a PDF, one image per page. Convert TXT, Markdown or HTML to a simple text PDF. |
 | Protect | Set or change PDF passwords and choose whether readers may print, copy or modify a document. Save a separate protected or unprotected copy. |
@@ -27,6 +27,14 @@ A school may need to print one page of a workbook. A small business may need to 
 For scanned documents, install **Tesseract** with PDF support and your language data locally. Use **OCR → Save searchable PDF** to select one or more installed languages and, optionally, a page range. The new copy keeps every page and adds invisible text to recognized scans. Pages that already contain selectable text are skipped. You can also export plain text.
 
 Review the result before relying on it. Recognition can misread words, and no copy is written if OCR finds no new text. Use an unencrypted PDF and apply any pending redactions first.
+
+### Editing a page
+
+Open **Insert → Inspect objects** to select a text run, picture or shape. When the editor recognizes the object, you can move it, resize it or delete it. **Insert → Replace text** replaces a complete supported text run with printable ASCII. Use a new file name for each edit and open the saved copy to continue.
+
+For new text in other scripts, choose **Insert → Text box** and select a local static TrueType font that covers the characters. Use one line and one writing direction per box. The app embeds the full font, up to 16 MiB. Check the font license before sharing the PDF.
+
+Complex content and rotated pages have editing limits. **Deleting an object is not secure redaction.** Use the [redaction workflow](#redaction-limits) to remove sensitive information.
 
 ### Passwords and permissions
 
@@ -97,7 +105,7 @@ The app refuses redaction on encrypted or tagged PDFs, interactive forms, files 
 - Form drafts stay in their tab. When you close a tab, save a filled copy, discard the edits or cancel. If you change tabs or edit the form while choosing a path, start the save again. Password fields and multi-select lists are read-only. Printing stops if it would expose part of a cropped value or cover an unsupported control.
 - Simple text, choice and checkbox fields in flat forms can be duplicated independently. Nested fields and signature widgets can prevent duplication. Check non-ASCII values in the recipient’s reader and re-enter garbled values from older builds.
 - A visible signature is a graphic or text. 900PDF cannot create cryptographic PDF signatures or validate certificates. For lettering outside WinAnsi, use **Signatures → Source → Image** with a PNG or JPEG. Text-to-PDF conversion also requires WinAnsi characters.
-- Added text and images are overlays. You cannot rewrite arbitrary existing text. You can flatten ink on rotated pages, but some combinations with other overlays are unsupported. Early alpha drawings stored only as rectangles retain that appearance.
+- New text and images are overlays. Editing existing content is limited to simple objects on unrotated pages. You can flatten ink on rotated pages, but some combinations with other overlays are unsupported. Early alpha drawings stored only as rectangles retain that appearance.
 - Use Undo and Redo for annotations in the active tab. Switching documents clears the undo history. On Windows and Linux use Ctrl+Z and Ctrl+Shift+Z. On macOS use Command+Z and Command+Shift+Z.
 - Open password-protected PDFs with the document password. When you enter a password, the renderer holds the file in memory until you close it. **Save As** preserves encryption when copying without local annotations. Other operations that rewrite encrypted PDFs, including merging, optimizing and filling forms, remain blocked even if the file opens with an empty password.
 
@@ -159,17 +167,17 @@ Before offering downloads, we still need production signatures and installed tes
 - Bundle the OCR engine and language data for offline use without separate installation.
 - Improve Office conversion and add PDF/A verification and export.
 - Create digital signatures and validate certificates.
-- Add plugin support and more languages, including Portuguese, Amharic and Bengali.
+- Add plugin support and extend language coverage.
 
 ### Longer term
 
-The 2.0 roadmap includes sharing annotations over a local network and a scripting API. We also plan to support moving, resizing and deleting existing page objects and embedding fonts for Unicode text boxes.
+The 2.0 roadmap includes sharing annotations over a local network and a scripting API. Future editing work includes complex text layouts and additional font formats.
 
 ## Development
 
 The desktop app uses Tauri 2 and Rust, with a SvelteKit and TypeScript interface. PDFium renders pages, `lopdf` handles structural edits and SQLite stores local working data. See the [architecture guide](CONTRIBUTING.md#architecture-guide) and [performance budget](PERFORMANCE_BUDGET.md).
 
-The Rust dependency budget now allows 16 direct cross-platform crates. Password protection uses the existing `getrandom` package directly for operating system randomness.
+The Rust dependency budget allows 18 direct cross-platform crates. The latest additions, `rustybuzz` and `unicode-script`, shape Unicode text with locally selected fonts.
 
 After [setup](#quick-start), run the core checks from the repository root.
 
@@ -186,13 +194,13 @@ For browser tests, install Chromium with `npx playwright install --with-deps chr
 
 ### Internationalization
 
-Choose **Language** in the toolbar for English, French, Spanish, Arabic, Swahili or Hindi. Arabic switches the interface to right-to-left. Some labels and native errors may appear in another language.
+Choose **Language** in the toolbar for English, French, Spanish, Arabic, Swahili, Hindi, Brazilian Portuguese, Amharic or Bengali. Arabic switches the interface to right-to-left. Some labels and native errors may appear in another language.
 
 <details>
 <summary>Add a language</summary>
 
-1. Copy [en.json](src/lib/i18n/en.json) to a new catalog such as `pt.json`. Translate values and preserve keys and placeholders.
-2. Add `settings.languageOption.pt` and `settings.languageNative.pt` to every catalog and the [schema](src/lib/i18n/contracts/schema.ts). Use the new language code in place of `pt`.
+1. Copy [en.json](src/lib/i18n/en.json) to a new catalog such as `vi.json`. Translate values and preserve keys and placeholders.
+2. Add `settings.languageOption.vi` and `settings.languageNative.vi` to every catalog and the [schema](src/lib/i18n/contracts/schema.ts). Use the new language code in place of `vi`.
 3. Register the name keys and text direction in [LOCALE_INFOS](src/lib/i18n/contracts/locales.ts) and add a [catalog loader](src/lib/i18n/registry/catalog-loaders.ts).
 4. Run `npm run check` and `npm test -- --run src/lib/i18n`.
 

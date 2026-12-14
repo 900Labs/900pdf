@@ -1180,3 +1180,17 @@ test command with `TMPDIR="$PWD/.tmp"`.
 - The native suite opens protected outputs with PDFium and checks changed
   credentials, aliases, prior destinations, redactions and source revisions.
   Poppler checks visible pages, text and permission flags independently.
+
+### Sprint 4 · Page edits, Unicode text and languages
+
+- Use the Insert menu to inspect a page and edit supported simple objects.
+  Transformations and full-run text replacements write a new PDF. The editor
+  refuses ambiguous operations. Deleting content is unsuitable for redaction.
+- Choose a local static TrueType font with embedding permission to add a line
+  of Unicode text. The full font travels with the copy. Missing glyphs and
+  unsupported combinations of writing systems are refused.
+- The language picker now includes Portuguese (Brazil), Amharic and Bengali.
+  All nine catalogs load locally. Browser tests switch from Arabic to each
+  added language and check the saved selection after reloading.
+- Native and independent reader tests cover changed object placement, page
+  content, text extraction and refusal cases using generated PDFs.

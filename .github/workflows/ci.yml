@@ -83,8 +83,17 @@ jobs:
             librsvg2-dev \
             libgtk-3-dev \
             binutils \
-            tesseract-ocr tesseract-ocr-eng poppler-utils \
+            tesseract-ocr tesseract-ocr-eng poppler-utils fonts-dejavu-core fonts-noto-core fontconfig \
             gnupg
+          select_test_font() {
+            local font_file
+            font_file="$(fc-match --format='%{file}' "$2:style=Regular")"
+            test -f "$font_file"
+            echo "$1=$font_file" >> "$GITHUB_ENV"
+          }
+          select_test_font NINEHUNDREDPDF_TEST_FONT "DejaVu Sans"
+          select_test_font NINEHUNDREDPDF_TEST_BENGALI "Noto Sans Bengali"
+          select_test_font NINEHUNDREDPDF_TEST_ETHIOPIC "Noto Sans Ethiopic"
           echo "NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR=1" >> "$GITHUB_ENV"
           echo "NINEHUNDREDPDF_CHECK_OUTPUTS=1" >> "$GITHUB_ENV"
 

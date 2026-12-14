@@ -23,6 +23,8 @@ use tauri::Manager;
 
 #[path = "native_pdf_smoke/crop_rotation.rs"]
 mod crop_rotation;
+#[path = "native_pdf_smoke/direct_objects.rs"]
+mod direct_objects;
 #[path = "native_pdf_smoke/display_geometry.rs"]
 mod display_geometry;
 #[path = "native_pdf_smoke/duplicate_forms.rs"]
@@ -45,6 +47,8 @@ mod redaction;
 mod revisions;
 #[path = "native_pdf_smoke/searchable_ocr.rs"]
 mod searchable_ocr;
+#[path = "native_pdf_smoke/unicode_boxes.rs"]
+mod unicode_boxes;
 #[path = "native_pdf_smoke/unicode_forms.rs"]
 mod unicode_forms;
 #[path = "native_pdf_smoke/unicode_output.rs"]
@@ -844,6 +848,8 @@ fn native_pdf_command_smoke_opens_renders_searches_and_exports_real_pdf() {
     run_open_render_search_export_smoke(state.clone(), &temp_dir);
     run_oversized_page_constrained_preview_smoke(state.clone(), &temp_dir);
     run_edit_smoke(state.clone(), &temp_dir, &edit_source, &edit_appendix);
+    unicode_boxes::run(state.clone(), &temp_dir);
+    direct_objects::run(state.clone(), &temp_dir);
     output_safety::run(state.clone(), &temp_dir);
     run_freehand_roundtrip(state.clone(), &temp_dir);
     run_annotation_and_bookmark_smoke(state, &temp_dir);
@@ -1231,6 +1237,7 @@ fn run_edit_smoke(
                 },
                 text: "Sprint 8 direct text".to_string(),
                 style: edit::DirectEditTextStyle {
+                    font_path: None,
                     font_size: 14.0,
                     color: "#111111".to_string(),
                 },
@@ -1301,20 +1308,6 @@ fn run_edit_smoke(
     }));
     file::close_document(state.clone(), inspected.doc_id)
         .expect("direct-edited PDF should close after inspection");
-
-    let replacement = edit::replace_direct_text(
-        state.clone(),
-        opened.doc_id.clone(),
-        0,
-        None,
-        "Native".to_string(),
-        "Edited".to_string(),
-        path_string(&temp_dir.join("replace-existing-text.pdf")),
-    )
-    .expect("direct text replacement support check should return an explicit result");
-    assert!(!replacement.supported);
-    assert!(replacement.output_path.is_none());
-    assert!(replacement.reason.contains("additive text boxes"));
 
     file::close_document(state.clone(), opened.doc_id).expect("source should close");
 }

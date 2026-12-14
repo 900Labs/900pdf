@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 use image::DynamicImage;
 use lopdf::{
-    content::Content, dictionary, Dictionary, Document as LopdfDocument, Object as LopdfObject,
+    dictionary, Dictionary, Document as LopdfDocument, Object as LopdfObject,
     ObjectId as LopdfObjectId, Stream,
 };
 use serde::{Deserialize, Serialize};
@@ -55,6 +55,8 @@ use crate::utils::base64::decode_standard;
 use crate::utils::error::{AppError, AppResult};
 use crate::AppState;
 
+mod fonts;
+mod objects;
 mod page_document;
 use page_document::PageDocument;
 
@@ -95,6 +97,8 @@ pub struct DirectEditBounds {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectEditTextStyle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_path: Option<String>,
     pub font_size: f64,
     pub color: String,
 }
@@ -108,30 +112,44 @@ pub enum DirectEditShapeKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum DirectEditAddition {
     TextBox {
+        #[serde(alias = "page_index")]
         page_index: u32,
         bounds: DirectEditBounds,
         text: String,
         style: DirectEditTextStyle,
     },
     Image {
+        #[serde(alias = "page_index")]
         page_index: u32,
         bounds: DirectEditBounds,
+        #[serde(alias = "image_data")]
         image_data: Option<String>,
+        #[serde(alias = "image_path")]
         image_path: Option<String>,
+        #[serde(alias = "alt_text")]
         alt_text: Option<String>,
     },
     Shape {
+        #[serde(alias = "page_index")]
         page_index: u32,
         bounds: DirectEditBounds,
         shape: DirectEditShapeKind,
+        #[serde(alias = "stroke_color")]
         stroke_color: String,
+        #[serde(alias = "fill_color")]
         fill_color: Option<String>,
+        #[serde(alias = "line_width")]
         line_width: f64,
     },
     Link {
+        #[serde(alias = "page_index")]
         page_index: u32,
         bounds: DirectEditBounds,
         url: String,
@@ -177,6 +195,8 @@ pub enum DirectPageObjectKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectPageObject {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_id: Option<String>,
     pub kind: DirectPageObjectKind,
     pub page_index: u32,
     pub bounds: Option<DirectEditBounds>,
@@ -1067,7 +1087,7 @@ pub fn crop_pages(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn apply_direct_content_edits(
     state: tauri::State<'_, AppState>,
     doc_id: String,
@@ -1077,8 +1097,13 @@ pub fn apply_direct_content_edits(
 ) -> AppResult<DirectEditResult> {
     let (_file_guard, destination) = lock_page_edit_destination(&state, &doc_id, &output_path)?;
     let (handle, page_count) = open_document_with_page_count(&state, &doc_id)?;
+    crate::commands::policy::enforce_resolved_path_allowed(
+        &state.app_data_dir,
+        &destination,
+        "direct edit output",
+    )?;
     let mut result = apply_direct_content_edits_to_copy(
-        LopdfSource::Open(&handle),
+        LopdfSource::Direct(&handle, &state),
         page_count,
         &additions,
         &link_deletions,
@@ -1088,24 +1113,57 @@ pub fn apply_direct_content_edits(
     Ok(result)
 }
 
-#[tauri::command]
-pub fn replace_direct_text(
-    _state: tauri::State<'_, AppState>,
-    _doc_id: String,
-    _page_index: u32,
-    _bounds: Option<DirectEditBounds>,
-    _search_text: String,
-    _replacement_text: String,
-    _output_path: String,
-) -> AppResult<DirectTextEditResult> {
-    Ok(DirectTextEditResult {
-        output_path: None,
-        supported: false,
-        reason: "Replacing arbitrary existing PDF text safely requires parsing and rewriting the original text operators; this build only supports additive text boxes, images, shapes, and link annotations.".to_string(),
-    })
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DirectPageObjectAction {
+    Transform,
+    Delete,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
+pub fn edit_direct_page_object(
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    page_index: u32,
+    object_id: String,
+    action: DirectPageObjectAction,
+    bounds: Option<DirectEditBounds>,
+    output_path: String,
+) -> AppResult<DirectTextEditResult> {
+    let edit = match (action, bounds.as_ref()) {
+        (DirectPageObjectAction::Transform, Some(bounds)) => {
+            objects::Edit::Transform(&object_id, bounds)
+        }
+        (DirectPageObjectAction::Delete, None) => objects::Edit::Delete(&object_id),
+        _ => {
+            return Err(AppError::InvalidInput(
+                "Choose new bounds for a transform or omit them for deletion.".into(),
+            ))
+        }
+    };
+    objects::write_copy(&state, &doc_id, page_index, edit, output_path)
+}
+
+#[tauri::command(async)]
+pub fn replace_direct_text(
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    page_index: u32,
+    bounds: Option<DirectEditBounds>,
+    search_text: String,
+    replacement_text: String,
+    output_path: String,
+) -> AppResult<DirectTextEditResult> {
+    objects::write_copy(
+        &state,
+        &doc_id,
+        page_index,
+        objects::Edit::Replace(&search_text, &replacement_text, bounds.as_ref()),
+        output_path,
+    )
+}
+
+#[tauri::command(async)]
 pub fn inspect_direct_page_objects(
     state: tauri::State<'_, AppState>,
     doc_id: String,
@@ -1113,7 +1171,7 @@ pub fn inspect_direct_page_objects(
 ) -> AppResult<DirectPageObjectInspection> {
     let (handle, page_count) = open_document_with_page_count(&state, &doc_id)?;
     validate_page_indices(&[page_index], page_count, "inspect_direct_page_objects")?;
-    inspect_lopdf_page_objects(load_open_pdf(&handle)?, &handle.path, page_index)
+    inspect_lopdf_page_objects(load_open_pdf(&handle)?, handle.content_id, page_index)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1130,13 +1188,14 @@ const DIRECT_EDIT_BOUNDS_TOLERANCE: f64 = 0.5;
 enum LopdfSource<'a> {
     Path(&'a str),
     Open(&'a DocumentHandle),
+    Direct(&'a DocumentHandle, &'a AppState),
 }
 
 impl<'a> LopdfSource<'a> {
     fn path(self) -> &'a str {
         match self {
             Self::Path(path) => path,
-            Self::Open(handle) => &handle.path,
+            Self::Open(handle) | Self::Direct(handle, _) => &handle.path,
         }
     }
 
@@ -1144,6 +1203,15 @@ impl<'a> LopdfSource<'a> {
         match self {
             Self::Path(path) => load_unencrypted_pdf_for_write(path),
             Self::Open(handle) => load_open_unencrypted_pdf_for_write(handle),
+            Self::Direct(handle, state) => {
+                let document = load_open_unencrypted_pdf_for_write(handle)?;
+                crate::commands::pdf_write::reject_pending_redactions(
+                    state,
+                    handle,
+                    Some(&document),
+                )?;
+                Ok(document)
+            }
         }
     }
 }
@@ -1485,10 +1553,19 @@ fn apply_direct_content_edits_to_copy(
 
     let mut document = source.load_for_write()?;
     let pages = document.get_pages();
+    if pages.len() != page_count as usize
+        || pages.values().collect::<BTreeSet<_>>().len() != pages.len()
+    {
+        return Err(AppError::InvalidInput(
+            "The document has ambiguous page references.".into(),
+        ));
+    }
+    let mut embedded_fonts = fonts::FontSet::new(source);
     let font_id = document.add_object(dictionary! {
         "Type" => "Font",
         "Subtype" => "Type1",
         "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
     });
 
     let mut image_counter = 0_u32;
@@ -1560,14 +1637,24 @@ fn apply_direct_content_edits_to_copy(
                         ..
                     } => {
                         let bounds = direct_bounds_in_page_space(bounds, page_box);
-                        content.push_str(&draw_direct_text_box(
-                            &mut document,
-                            page_id,
-                            font_id,
-                            text,
-                            &bounds,
-                            style,
-                        )?);
+                        let commands = match &style.font_path {
+                            Some(path) => embedded_fonts.load(&mut document, path)?.draw(
+                                &mut document,
+                                page_id,
+                                text,
+                                &bounds,
+                                style,
+                            )?,
+                            None => draw_direct_text_box(
+                                &mut document,
+                                page_id,
+                                font_id,
+                                text,
+                                &bounds,
+                                style,
+                            )?,
+                        };
+                        content.push_str(&commands);
                         added_content_object_count += 1;
                     }
                     DirectEditAddition::Image {
@@ -1610,9 +1697,7 @@ fn apply_direct_content_edits_to_copy(
             }
 
             if !content.is_empty() {
-                document
-                    .add_page_contents(page_id, content.into_bytes())
-                    .map_err(|e| map_lopdf_error("Failed to append direct edit content", e))?;
+                append_direct_content(&mut document, page_id, content.into_bytes())?;
             }
         }
 
@@ -1641,10 +1726,7 @@ fn apply_direct_content_edits_to_copy(
     }
 
     document.compress();
-    let staging = PdfOutputStaging::new(output_path.parent().unwrap_or_else(|| Path::new(".")))?;
-    let staged = staging.0.join("direct-edit.pdf");
-    stage_new_pdf(&mut document, &staged, output_path)?;
-    publish_no_clobber(&staged, output_path)?;
+    publish_direct_copy(&mut document, source, output_path)?;
 
     Ok(DirectEditResult {
         output_path: output_path.to_string_lossy().into_owned(),
@@ -1652,13 +1734,55 @@ fn apply_direct_content_edits_to_copy(
         added_link_annotation_count,
         deleted_link_annotation_count,
         unsupported_deletion_count: 0,
-        warnings: vec![
-            "Direct edits are additive overlays in PDF page coordinates; arbitrary existing text/image/shape stream deletion is intentionally unsupported.".to_string(),
-        ],
+        warnings: Vec::new(),
     })
 }
 
+fn publish_direct_copy(
+    document: &mut LopdfDocument,
+    source: LopdfSource<'_>,
+    output: &Path,
+) -> AppResult<()> {
+    let staging = PdfOutputStaging::new(output.parent().unwrap_or_else(|| Path::new(".")))?;
+    let staged = staging.0.join("direct-edit.pdf");
+    stage_new_pdf(document, &staged, output)?;
+    if let LopdfSource::Direct(handle, state) = source {
+        if document_id_from_file(Path::new(&handle.path)).ok() != Some(handle.content_id)
+            || !state
+                .open_documents
+                .lock()
+                .map_err(|_| AppError::PdfEngine("Could not verify the open document.".into()))?
+                .get(&handle.id)
+                .is_some_and(|open| open.content_id == handle.content_id)
+        {
+            return Err(AppError::FileSystem(
+                "The source PDF changed on disk or was closed. Reopen it before editing.".into(),
+            ));
+        }
+        crate::commands::pdf_write::reject_pending_redactions(state, handle, None)?;
+        crate::commands::policy::enforce_path_allowed(
+            &state.app_data_dir,
+            &handle.path,
+            "direct edit source",
+        )?;
+        crate::commands::policy::enforce_resolved_path_allowed(
+            &state.app_data_dir,
+            output,
+            "direct edit output",
+        )?;
+    }
+    publish_no_clobber(&staged, output).map(|_| ())
+}
+
 fn validate_direct_edit_output_path(source_path: &str, output_path: &Path) -> AppResult<()> {
+    if !output_path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+    {
+        return Err(AppError::InvalidInput(
+            "Choose a new .pdf file for the edited copy.".into(),
+        ));
+    }
     if same_file(Path::new(source_path), output_path)? {
         return Err(AppError::InvalidInput(
             "Direct content edits must be saved to a separate output PDF".to_string(),
@@ -1693,7 +1817,11 @@ fn validate_direct_edit_request(
                     ));
                 }
                 validate_direct_text_length(text, "direct edit text")?;
-                validate_direct_text_encoding(text, "direct edit text")?;
+                if style.font_path.is_none() {
+                    validate_direct_text_encoding(text, "direct edit text")?;
+                } else {
+                    fonts::validate_line(text, style.font_size)?;
+                }
                 validate_direct_positive_size(style.font_size, "direct edit font size")?;
                 validate_direct_color(&style.color, "direct edit text color")?;
             }
@@ -1885,16 +2013,9 @@ fn validate_direct_url(value: &str) -> AppResult<()> {
 fn page_box_for_direct_edit(
     document: &LopdfDocument,
     page_id: LopdfObjectId,
-    page_number: u32,
+    _page_number: u32,
 ) -> AppResult<[f64; 4]> {
-    resolve_page_box(document, page_id, b"CropBox")
-        .or_else(|| resolve_page_box(document, page_id, b"MediaBox"))
-        .ok_or_else(|| {
-            AppError::PdfEngine(format!(
-                "Failed to resolve page box for page {}",
-                page_number
-            ))
-        })
+    Ok(visible_page_box(document, page_id)?.map(f64::from))
 }
 
 fn validate_direct_edit_unrotated_page(
@@ -1902,7 +2023,7 @@ fn validate_direct_edit_unrotated_page(
     page_id: LopdfObjectId,
     page_number: u32,
 ) -> AppResult<()> {
-    let rotation = normalize_page_rotation(resolve_page_rotation(document, page_id).unwrap_or(0));
+    let rotation = page_rotation(document, page_id)?;
     if rotation != 0 {
         return Err(AppError::InvalidInput(format!(
             "Direct content editing rotated page {} is not supported yet; rotate it back to 0 degrees before editing",
@@ -1921,6 +2042,50 @@ fn direct_bounds_in_page_space(bounds: &DirectEditBounds, page_box: [f64; 4]) ->
     }
 }
 
+/// A page's streams execute as one program. Isolate the source graphics
+/// state and end any unfinished path before drawing in page coordinates.
+fn append_direct_content(
+    document: &mut LopdfDocument,
+    page_id: LopdfObjectId,
+    content: Vec<u8>,
+) -> AppResult<()> {
+    let invalid = || AppError::InvalidInput("Cannot preserve the original page contents.".into());
+    let page = document.get_dictionary(page_id).map_err(|_| invalid())?;
+    let original = document.get_page_contents(page_id);
+    if page.has(b"Contents") {
+        match page
+            .get_deref(b"Contents", document)
+            .map_err(|_| invalid())?
+        {
+            LopdfObject::Array(array) if array.len() == original.len() => {}
+            LopdfObject::Stream(_) if original.len() == 1 => {}
+            LopdfObject::Null if original.is_empty() => {}
+            _ => return Err(invalid()),
+        }
+    }
+    for id in &original {
+        document
+            .get_object(*id)
+            .and_then(LopdfObject::as_stream)
+            .map_err(|_| invalid())?;
+    }
+    let stream = |document: &mut LopdfDocument, bytes| {
+        LopdfObject::Reference(document.add_object(Stream::new(Dictionary::new(), bytes)))
+    };
+    let mut contents = Vec::new();
+    if !original.is_empty() {
+        contents.push(stream(document, b"q\n".to_vec()));
+        contents.extend(original.into_iter().map(LopdfObject::Reference));
+        contents.push(stream(document, b"\nQ\nn\n".to_vec()));
+    }
+    contents.push(stream(document, content));
+    document
+        .get_dictionary_mut(page_id)
+        .map_err(|_| invalid())?
+        .set("Contents", contents);
+    Ok(())
+}
+
 fn draw_direct_text_box(
     document: &mut LopdfDocument,
     page_id: LopdfObjectId,
@@ -1929,6 +2094,22 @@ fn draw_direct_text_box(
     bounds: &DirectEditBounds,
     style: &DirectEditTextStyle,
 ) -> AppResult<String> {
+    // Preserve legacy line-break flattening and measure the actual printed
+    // characters before escaping PDF string delimiters.
+    let text = text.replace(['\r', '\n'], " ");
+    if !text.bytes().all(|c| (32..=126).contains(&c)) {
+        return Err(AppError::InvalidInput(
+            "Use printable ASCII or select a TrueType font for Unicode text.".into(),
+        ));
+    }
+    let font_size = style.font_size.clamp(6.0, 240.0);
+    let padding = (font_size * 0.08).max(4.0);
+    let width = objects::text_width(&text, false) * font_size;
+    if width + 2.0 * padding > bounds.width || font_size > bounds.height {
+        return Err(AppError::InvalidInput(
+            "The text does not fit. Enlarge the text box or reduce the font size.".into(),
+        ));
+    }
     let font_name = set_page_resource_reference(
         document,
         page_id,
@@ -1937,9 +2118,9 @@ fn draw_direct_text_box(
         font_id,
     )?;
     let color = direct_color_to_rgb(&style.color).unwrap_or((0.0, 0.0, 0.0));
-    let font_size = style.font_size.clamp(6.0, 240.0);
-    let x = bounds.x + 4.0;
-    let y = bounds.y + (bounds.height - font_size).max(0.0) / 2.0;
+    let x = bounds.x + padding;
+    // Leave room beneath the baseline for Helvetica descenders.
+    let y = bounds.y + (bounds.height - font_size) / 2.0 + font_size * 0.225;
     Ok(format!(
         "q\n{} {} {} rg\nBT\n/{} {} Tf\n1 0 0 1 {} {} Tm\n({}) Tj\nET\nQ\n",
         fmt(color.0),
@@ -1949,7 +2130,7 @@ fn draw_direct_text_box(
         fmt(font_size),
         fmt(x),
         fmt(y),
-        escape_pdf_text(text)
+        escape_pdf_text(&text)
     ))
 }
 
@@ -2347,31 +2528,28 @@ fn direct_link_rect(bounds: &DirectEditBounds, page_box: [f64; 4]) -> LopdfObjec
 
 fn inspect_lopdf_page_objects(
     document: LopdfDocument,
-    source_path: &str,
+    revision: uuid::Uuid,
     page_index: u32,
 ) -> AppResult<DirectPageObjectInspection> {
     let page_number = page_index + 1;
     let pages = document.get_pages();
     let page_id = pages.get(&page_number).copied().ok_or_else(|| {
-        AppError::InvalidInput(format!(
-            "Page index {} is out of range for '{}'",
-            page_index, source_path
-        ))
+        AppError::InvalidInput(format!("Page index {page_index} is out of range"))
     })?;
     let page_box = page_box_for_direct_edit(&document, page_id, page_number)?;
     let mut warnings = Vec::new();
 
-    let mut objects = match inspect_content_stream_objects(&document, page_id, page_index, page_box)
-    {
-        Ok(objects) => objects,
-        Err(error) => {
-            warnings.push(format!(
-                "Some page content could not be inspected: {}",
-                error_message(&error)
-            ));
-            Vec::new()
-        }
-    };
+    let mut objects =
+        match inspect_content_stream_objects(&document, page_id, page_index, page_box, revision) {
+            Ok(objects) => objects,
+            Err(error) => {
+                warnings.push(format!(
+                    "Some page content could not be inspected: {}",
+                    error_message(&error)
+                ));
+                Vec::new()
+            }
+        };
     objects.extend(inspect_link_annotation_objects(
         &document, page_id, page_index, page_box,
     )?);
@@ -2397,11 +2575,9 @@ fn inspect_content_stream_objects(
     page_id: LopdfObjectId,
     page_index: u32,
     page_box: [f64; 4],
+    revision: uuid::Uuid,
 ) -> AppResult<Vec<DirectPageObject>> {
-    let content = document.get_page_content(page_id);
-    let content = Content::decode(&content)
-        .map_err(|e| map_lopdf_error("Failed to decode page content for inspection", e))?;
-
+    let mut content = objects::read(document, page_id, page_index, page_box, revision)?;
     let mut objects = Vec::new();
     let mut fill_color: Option<String> = None;
     let mut stroke_color: Option<String> = None;
@@ -2411,7 +2587,20 @@ fn inspect_content_stream_objects(
     let mut current_matrix: Option<[f64; 6]> = None;
     let mut path_bounds: Option<[f64; 4]> = None;
 
-    for operation in content.operations {
+    for (index, operation) in content.operations.into_iter().enumerate() {
+        if let Some(hit) = content.hits.remove(&index) {
+            let mut object = hit.object;
+            match object.kind {
+                DirectPageObjectKind::Shape => {
+                    path_bounds = None;
+                    object.color = stroke_color.clone().or_else(|| fill_color.clone());
+                }
+                DirectPageObjectKind::Text => object.color = fill_color.clone(),
+                _ => {}
+            }
+            objects.push(object);
+            continue;
+        }
         match operation.operator.as_str() {
             "rg" => fill_color = rgb_operands_to_hex(&operation.operands),
             "RG" => stroke_color = rgb_operands_to_hex(&operation.operands),
@@ -2432,6 +2621,7 @@ fn inspect_content_stream_objects(
                 ) {
                     let width = (text.chars().count() as f64 * size * 0.55).max(size * 0.5);
                     objects.push(DirectPageObject {
+                        object_id: None,
                         kind: DirectPageObjectKind::Text,
                         page_index,
                         bounds: Some(local_bounds_from_page_space(
@@ -2460,6 +2650,7 @@ fn inspect_content_stream_objects(
                     operation.operands.first().and_then(pdf_name_string),
                 ) {
                     objects.push(DirectPageObject {
+                        object_id: None,
                         kind: DirectPageObjectKind::Image,
                         page_index,
                         bounds: Some(local_bounds_from_page_space(
@@ -2499,6 +2690,7 @@ fn inspect_content_stream_objects(
             "S" | "B" | "b" | "f" | "F" | "f*" => {
                 if let Some(bounds) = path_bounds.take() {
                     objects.push(DirectPageObject {
+                        object_id: None,
                         kind: DirectPageObjectKind::Shape,
                         page_index,
                         bounds: Some(local_bounds_from_page_space(
@@ -2569,6 +2761,7 @@ fn inspect_link_annotation_objects(
                 )
             });
         objects.push(DirectPageObject {
+            object_id: None,
             kind: DirectPageObjectKind::Link,
             page_index,
             bounds,
@@ -2673,6 +2866,7 @@ fn pdf_object_text(object: &LopdfObject) -> Option<String> {
         .as_str()
         .ok()
         .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .filter(|text| !text.chars().any(char::is_control))
         .map(ToOwned::to_owned)
 }
 
@@ -2703,11 +2897,20 @@ fn set_page_resource_reference(
     resource_name: &str,
     object_id: LopdfObjectId,
 ) -> AppResult<String> {
-    let mut resources = resolve_page_resources(document, page_id).unwrap_or_default();
-    let mut group = match resources.get(resource_kind) {
-        Ok(LopdfObject::Dictionary(dictionary)) => dictionary.clone(),
-        Ok(LopdfObject::Reference(id)) => document.get_dictionary(*id).cloned().unwrap_or_default(),
-        _ => Dictionary::new(),
+    let mut resources = resolve_page_resources(document, page_id)?;
+    let mut group = if resources.has(resource_kind) {
+        let group = resources
+            .get_deref(resource_kind, document)
+            .map_err(|e| map_lopdf_error("Unresolved PDF resource group", e))?;
+        match group {
+            LopdfObject::Null => Dictionary::new(),
+            _ => group
+                .as_dict()
+                .cloned()
+                .map_err(|e| map_lopdf_error("Invalid PDF resource group", e))?,
+        }
+    } else {
+        Dictionary::new()
     };
     let assigned_name = available_resource_name(&group, resource_name, object_id);
     group.set(assigned_name.as_str(), LopdfObject::Reference(object_id));
@@ -2730,14 +2933,14 @@ fn available_resource_name(
         return preferred_name.to_string();
     }
 
-    for suffix in 1..10_000 {
+    for suffix in 1..=group.len() + 1 {
         let candidate = format!("{preferred_name}_{suffix}");
         if resource_name_can_be_used(group, &candidate, object_id) {
             return candidate;
         }
     }
 
-    format!("{preferred_name}_{}_{}", object_id.0, object_id.1)
+    unreachable!("more distinct names than entries in this resource group")
 }
 
 fn resource_name_can_be_used(
@@ -2752,68 +2955,24 @@ fn resource_name_can_be_used(
     }
 }
 
-fn resolve_page_resources(document: &LopdfDocument, page_id: LopdfObjectId) -> Option<Dictionary> {
-    let mut current_id = page_id;
-
-    for _ in 0..16 {
-        let dictionary = document.get_dictionary(current_id).ok()?;
-        if let Ok(object) = dictionary.get(b"Resources") {
-            match object {
-                LopdfObject::Dictionary(resources) => return Some(resources.clone()),
-                LopdfObject::Reference(id) => {
-                    return document.get_dictionary(*id).ok().cloned();
-                }
-                _ => return None,
-            }
-        }
-
-        current_id = match dictionary.get(b"Parent").ok()? {
-            LopdfObject::Reference(parent_id) => *parent_id,
-            _ => return None,
-        };
-    }
-
-    None
-}
-
-fn resolve_page_rotation(document: &LopdfDocument, page_id: LopdfObjectId) -> Option<i64> {
-    let mut current_id = page_id;
-
-    for _ in 0..16 {
-        let dictionary = document.get_dictionary(current_id).ok()?;
-        if let Ok(object) = dictionary.get(b"Rotate") {
-            return pdf_integer(object);
-        }
-
-        current_id = match dictionary.get(b"Parent").ok()? {
-            LopdfObject::Reference(parent_id) => *parent_id,
-            _ => return None,
-        };
-    }
-
-    None
-}
-
-fn pdf_integer(object: &LopdfObject) -> Option<i64> {
-    match object {
-        LopdfObject::Integer(value) => Some(*value),
-        LopdfObject::Real(value) => Some(*value as i64),
-        _ => None,
-    }
-}
-
-fn normalize_page_rotation(rotation: i64) -> i64 {
-    let normalized = rotation % 360;
-    if normalized < 0 {
-        normalized + 360
-    } else {
-        normalized
+fn resolve_page_resources(
+    document: &LopdfDocument,
+    page_id: LopdfObjectId,
+) -> AppResult<Dictionary> {
+    let (entry, _) =
+        crate::commands::annotation_export::inherited_entry(document, page_id, b"Resources")?;
+    match entry {
+        Some(resources) => resources
+            .as_dict()
+            .cloned()
+            .map_err(|e| map_lopdf_error("Invalid inherited page resources", e)),
+        None => Ok(Dictionary::new()),
     }
 }
 
 fn direct_color_to_rgb(value: &str) -> Option<(f64, f64, f64)> {
     let hex = value.trim().strip_prefix('#').unwrap_or(value.trim());
-    if hex.len() != 6 {
+    if hex.len() != 6 || !hex.is_ascii() {
         return None;
     }
     let red = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -2830,7 +2989,6 @@ fn escape_pdf_text(text: &str) -> String {
     text.replace('\\', "\\\\")
         .replace('(', "\\(")
         .replace(')', "\\)")
-        .replace(['\r', '\n'], " ")
 }
 
 fn fmt(value: f64) -> String {
@@ -3196,6 +3354,139 @@ mod tests {
     }
 
     #[test]
+    fn standard_text_fits_its_box_and_uses_winansi_punctuation() {
+        let source = temp_path("pdf");
+        let output = temp_path("pdf");
+        write_blank_pdf(&source);
+        let write = |text: &str, x, width, height| {
+            apply_direct_content_edits_to_copy(
+                LopdfSource::Path(source.to_str().unwrap()),
+                1,
+                &[DirectEditAddition::TextBox {
+                    page_index: 0,
+                    bounds: DirectEditBounds {
+                        x,
+                        y: 0.0,
+                        width,
+                        height,
+                    },
+                    text: text.into(),
+                    style: DirectEditTextStyle {
+                        font_path: None,
+                        font_size: 14.0,
+                        color: "#111111".into(),
+                    },
+                }],
+                &[],
+                &output,
+            )
+        };
+        for result in [
+            write("W", 299.0, 1.0, 20.0),
+            write("W", 280.0, 20.0, 20.0),
+            write("descender", 0.0, 200.0, 12.0),
+            write("bad\tcontrol", 0.0, 200.0, 20.0),
+        ] {
+            assert!(matches!(result, Err(AppError::InvalidInput(_))));
+            assert!(!output.exists());
+        }
+        write("It's\n`ok`", 0.0, 100.0, 20.0).unwrap();
+        let document = LopdfDocument::load(&output).unwrap();
+        let page = document.get_pages()[&1];
+        let content = String::from_utf8(document.get_page_content(page)).unwrap();
+        assert!(content.contains("(It's `ok`) Tj"));
+        let resources = super::resolve_page_resources(&document, page).unwrap();
+        let font = resources
+            .get(b"Font")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get_deref(b"F900PDFDirect", &document)
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        assert_eq!(
+            font.get(b"Encoding").unwrap().as_name().unwrap(),
+            b"WinAnsiEncoding"
+        );
+        fs::remove_file(source).unwrap();
+        fs::remove_file(output).unwrap();
+    }
+
+    #[test]
+    fn direct_additions_isolate_inherited_transforms_and_preserve_shared_streams() {
+        let mut document = LopdfDocument::new();
+        let data = b"2 0 0 2 45 45 cm\n0 0 20 20 re W n";
+        let stream = document.add_object(Stream::new(dictionary! {}, data.to_vec()));
+        let content = document.add_object(vec![LopdfObject::Reference(stream)]);
+        let page = document.add_object(dictionary! {"Contents" => content});
+        let shared = document.add_object(dictionary! {"Contents" => content});
+        super::append_direct_content(&mut document, page, b"q\nQ\n".to_vec()).unwrap();
+        let ids = document.get_page_contents(page);
+        assert_eq!(ids.len(), 4);
+        assert_eq!(ids[1], stream);
+        assert_eq!(document.get_page_contents(shared), vec![stream]);
+        let raw = |id| {
+            document
+                .get_object(id)
+                .unwrap()
+                .as_stream()
+                .unwrap()
+                .content
+                .as_slice()
+        };
+        assert_eq!(raw(ids[0]), b"q\n");
+        assert_eq!(raw(ids[1]), data);
+        assert_eq!(raw(ids[2]), b"\nQ\nn\n");
+        assert_eq!(raw(ids[3]), b"q\nQ\n");
+        let broken = document.add_object(dictionary! {"Contents" => vec![LopdfObject::Null]});
+        assert!(super::append_direct_content(&mut document, broken, vec![]).is_err());
+    }
+
+    #[test]
+    fn direct_additions_preserve_deep_inherited_resources_and_reject_broken_groups() {
+        use lopdf::{dictionary, Document, Object};
+        let mut document = Document::new();
+        let original = document.add_object(dictionary! { "Type" => "Font" });
+        let new_font = document.add_object(dictionary! { "Type" => "Font" });
+        let fonts = document.add_object(dictionary! { "Original" => original });
+        let resources =
+            document.add_object(dictionary! { "Font" => fonts, "XObject" => dictionary!{} });
+        let mut parent = document.add_object(dictionary! { "Resources" => resources });
+        for _ in 0..24 {
+            parent = document.add_object(dictionary! { "Parent" => parent });
+        }
+        let page =
+            document.add_object(dictionary! { "Parent" => parent, "Resources" => Object::Null });
+        let name =
+            super::set_page_resource_reference(&mut document, page, b"Font", "Original", new_font)
+                .unwrap();
+        let updated = super::resolve_page_resources(&document, page).unwrap();
+        assert!(updated.has(b"XObject"));
+        let group = updated.get(b"Font").unwrap().as_dict().unwrap();
+        assert_eq!(
+            group.get(b"Original").unwrap().as_reference().unwrap(),
+            original
+        );
+        assert_eq!(
+            group.get(name.as_bytes()).unwrap().as_reference().unwrap(),
+            new_font
+        );
+        assert_eq!(document.get_dictionary(fonts).unwrap().len(), 1);
+        let invalid = document.add_object(
+            dictionary! { "Resources" => dictionary!{ "Font" => Object::Reference((99_999, 0)) } },
+        );
+        assert!(super::set_page_resource_reference(
+            &mut document,
+            invalid,
+            b"Font",
+            "New",
+            new_font
+        )
+        .is_err());
+    }
+
+    #[test]
     fn direct_edits_persist_text_image_shape_and_link_objects() {
         let source = temp_path("pdf");
         let output = temp_path("pdf");
@@ -3217,6 +3508,7 @@ mod tests {
                     },
                     text: "Sprint 8 text".to_string(),
                     style: DirectEditTextStyle {
+                        font_path: None,
                         font_size: 14.0,
                         color: "#111111".to_string(),
                     },
@@ -3311,7 +3603,7 @@ mod tests {
             "https://example.com"
         );
 
-        let inspection = inspect_lopdf_page_objects(document, output.to_str().unwrap(), 0)
+        let inspection = inspect_lopdf_page_objects(document, uuid::Uuid::nil(), 0)
             .expect("direct objects should be inspectable");
         assert!(inspection.objects.iter().any(|object| {
             object.kind == DirectPageObjectKind::Text
@@ -3409,6 +3701,7 @@ mod tests {
                 },
                 text: "No overwrite".to_string(),
                 style: DirectEditTextStyle {
+                    font_path: None,
                     font_size: 14.0,
                     color: "#111111".to_string(),
                 },
@@ -3446,6 +3739,7 @@ mod tests {
                 },
                 text: "No clobber".to_string(),
                 style: DirectEditTextStyle {
+                    font_path: None,
                     font_size: 14.0,
                     color: "#111111".to_string(),
                 },
@@ -3510,7 +3804,7 @@ mod tests {
     }
 
     #[test]
-    fn direct_edits_reject_non_ascii_text_boxes() {
+    fn direct_edits_require_a_font_for_non_ascii_text_boxes() {
         let source = temp_path("pdf");
         let output = temp_path("pdf");
         write_blank_pdf(&source);
@@ -3528,6 +3822,7 @@ mod tests {
                 },
                 text: "Résumé".to_string(),
                 style: DirectEditTextStyle {
+                    font_path: None,
                     font_size: 14.0,
                     color: "#111111".to_string(),
                 },
@@ -3535,7 +3830,7 @@ mod tests {
             &[],
             &output,
         )
-        .expect_err("non-ASCII direct text should be rejected until embedded fonts exist");
+        .expect_err("non-ASCII direct text needs a selected font");
 
         match err {
             AppError::InvalidInput(message) => {

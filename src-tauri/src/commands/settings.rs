@@ -9,8 +9,8 @@ use crate::storage::settings;
 use crate::utils::error::{AppError, AppResult};
 use crate::AppState;
 
-const API_COMMAND_CONTRACT_VERSION: u32 = 1;
-const API_PDF_CONTRACT_VERSION: u32 = 2;
+const API_COMMAND_CONTRACT_VERSION: u32 = 2;
+const API_PDF_CONTRACT_VERSION: u32 = 3;
 const API_RUNTIME_PROTOCOL_VERSION: u32 = 1;
 
 #[derive(serde::Serialize)]
@@ -86,4 +86,22 @@ pub fn reset_settings(state: tauri::State<'_, AppState>) -> AppResult<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_advertises_the_object_editing_contract() {
+        let manifest = serde_json::to_value(get_api_contract_manifest()).unwrap();
+        assert_eq!(
+            manifest,
+            serde_json::json!({
+                "commandContractVersion": 2,
+                "pdfContractVersion": 3,
+                "runtimeProtocolVersion": 1,
+            })
+        );
+    }
 }

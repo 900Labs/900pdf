@@ -380,6 +380,7 @@ export interface PdfDirectEditBounds {
 }
 
 export interface PdfDirectEditTextStyle {
+  fontPath?: string | null
   fontSize: number
   color: string
 }
@@ -442,6 +443,7 @@ export interface PdfDirectTextEditResult {
 export type PdfDirectPageObjectKind = 'text' | 'image' | 'shape' | 'link'
 
 export interface PdfDirectPageObject {
+  objectId?: string | null
   kind: PdfDirectPageObjectKind
   pageIndex: number
   bounds: PdfDirectEditBounds | null

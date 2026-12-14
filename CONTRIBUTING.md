@@ -409,7 +409,7 @@ For small fixes (typos, obvious bugs), you can open a PR directly. For larger fe
 
 ### Translations
 
-Translating 900PDF into a new language is one of the most impactful contributions you can make. See the [Internationalization section](README.md#internationalization) in the README for instructions. Languages we especially need: Hindi, Portuguese (Brazilian), Arabic, Amharic, Bengali, Hausa, Yoruba, Tagalog, and Vietnamese.
+Translating 900PDF into a new language is one of the most impactful contributions you can make. See the [Internationalization section](README.md#internationalization) in the README for instructions. We welcome native-speaker review of the existing catalogs and new translations into Hausa, Yoruba, Tagalog and Vietnamese.
 
 ### Documentation Improvements
 
@@ -500,6 +500,13 @@ With English OCR enabled, add `NINEHUNDREDPDF_CHECK_LARGE_OCR=1` for a
 The mixed fixture also exercises combined English and Swedish recognition
 when both language models are installed. The independent Poppler check
 compares rendered pages, text positions and page geometry before and after OCR.
+
+Set `NINEHUNDREDPDF_TEST_FONT` to an embeddable DejaVu Sans TrueType file
+to run the Unicode text-box round trip. Set `NINEHUNDREDPDF_TEST_BENGALI`
+and `NINEHUNDREDPDF_TEST_ETHIOPIC` to the regular static TrueType files for
+Noto Sans Bengali and Noto Sans Ethiopic to exercise those scripts. Ubuntu
+CI uses Fontconfig to select the fonts from `fonts-dejavu-core` and
+`fonts-noto-core`. The tests verify visible text and extraction after reopening.
 
 ### Independent PDF checks
 

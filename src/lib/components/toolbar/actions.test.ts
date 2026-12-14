@@ -5,7 +5,6 @@ import {
   addDirectImageToCurrentPage,
   addDirectLinkToCurrentPage,
   addDirectShapeToCurrentPage,
-  addDirectTextBoxToCurrentPage,
   convertImageFilesToPdf,
   convertTextLikeFileToPdf,
   exportCurrentPageAsImage,
@@ -14,11 +13,9 @@ import {
   exportDocumentText,
   exportPdfToDocxUnsupported,
   inferImageExportFormat,
-  inspectDirectObjectsOnCurrentPage,
   optimizeCurrentPdfLossless,
   parsePrintPageRanges,
   printDocument,
-  reportDirectTextReplacementUnsupported,
   rotateCurrentPageClockwise,
   toggleTheme,
   type ToolbarExportActionContext,
@@ -37,9 +34,7 @@ const {
   exportPdfToDocx,
   exportTablesToCsv,
   exportText,
-  inspectDirectPageObjects,
   optimizePdfLossless,
-  replaceDirectText,
   rotatePages,
   openDialog,
   saveDialog,
@@ -52,9 +47,7 @@ const {
   exportPdfToDocx: vi.fn(),
   exportTablesToCsv: vi.fn(),
   exportText: vi.fn(),
-  inspectDirectPageObjects: vi.fn(),
   optimizePdfLossless: vi.fn(),
-  replaceDirectText: vi.fn(),
   rotatePages: vi.fn(),
   openDialog: vi.fn(),
   saveDialog: vi.fn(),
@@ -74,9 +67,7 @@ vi.mock('$lib/api/pdf/index.js', () => ({
   exportPdfToDocx,
   exportTablesToCsv,
   exportText,
-  inspectDirectPageObjects,
   optimizePdfLossless,
-  replaceDirectText,
   rotatePages,
 }))
 
@@ -194,39 +185,6 @@ beforeEach(() => {
     addedLinkAnnotationCount: 0,
     deletedLinkAnnotationCount: 0,
     unsupportedDeletionCount: 0,
-    warnings: [],
-  })
-  replaceDirectText.mockResolvedValue({
-    outputPath: null,
-    supported: false,
-    reason: 'Replacing arbitrary existing PDF text is unsupported.',
-  })
-  inspectDirectPageObjects.mockResolvedValue({
-    pageIndex: 1,
-    pageWidth: 612,
-    pageHeight: 792,
-    objects: [
-      {
-        kind: 'text',
-        pageIndex: 1,
-        bounds: { x: 72, y: 72, width: 120, height: 14 },
-        label: 'Reviewed',
-        fontName: 'F900PDFDirect',
-        fontSize: 14,
-        color: '#111111',
-        target: null,
-      },
-      {
-        kind: 'link',
-        pageIndex: 1,
-        bounds: { x: 72, y: 96, width: 120, height: 20 },
-        label: 'link annotation',
-        fontName: null,
-        fontSize: null,
-        color: null,
-        target: 'https://example.com',
-      },
-    ],
     warnings: [],
   })
   rotatePages.mockResolvedValue(undefined)
@@ -407,47 +365,6 @@ describe('toolbar actions', () => {
     })
   })
 
-  it('adds a direct text box to a saved PDF copy', async () => {
-    const { context, exportingTransitions } = createExportActionContext()
-    const promptSpy = vi.spyOn(window, 'prompt').mockReturnValueOnce('Reviewed')
-    saveDialog.mockResolvedValueOnce('/tmp/direct-text.pdf')
-
-    await addDirectTextBoxToCurrentPage(context)
-
-    expect(applyDirectContentEdits).toHaveBeenCalledWith({
-      docId: 'doc-1',
-      additions: [
-        {
-          kind: 'textBox',
-          pageIndex: 1,
-          bounds: { x: 72, y: 72, width: 240, height: 48 },
-          text: 'Reviewed',
-          style: { fontSize: 14, color: '#111111' },
-        },
-      ],
-      linkDeletions: [],
-      outputPath: '/tmp/direct-text.pdf',
-    })
-    expect(context.shellStore.setLoading).toHaveBeenCalledWith('direct-content-edit')
-    expect(context.shellStore.clearLoading).toHaveBeenCalledWith('direct-content-edit')
-    expect(exportingTransitions).toEqual([true, false])
-    promptSpy.mockRestore()
-  })
-
-  it('rejects non-ASCII direct text before opening the save dialog', async () => {
-    const { context } = createExportActionContext()
-    const promptSpy = vi.spyOn(window, 'prompt').mockReturnValueOnce('Résumé')
-
-    await addDirectTextBoxToCurrentPage(context)
-
-    expect(saveDialog).not.toHaveBeenCalled()
-    expect(applyDirectContentEdits).not.toHaveBeenCalled()
-    expect(context.toastStore.toastError).toHaveBeenCalledWith(
-      'Direct text boxes currently support ASCII text only.'
-    )
-    promptSpy.mockRestore()
-  })
-
   it('adds direct shape and link objects through the same persisted edit command', async () => {
     const { context } = createExportActionContext()
     saveDialog.mockResolvedValueOnce('/tmp/direct-shape.pdf')
@@ -512,40 +429,6 @@ describe('toolbar actions', () => {
       linkDeletions: [],
       outputPath: '/tmp/direct-image.pdf',
     })
-  })
-
-  it('surfaces direct text replacement as an explicit unsupported result', async () => {
-    const { context } = createExportActionContext()
-
-    await reportDirectTextReplacementUnsupported(context)
-
-    expect(replaceDirectText).toHaveBeenCalledWith({
-      docId: 'doc-1',
-      pageIndex: 1,
-      bounds: null,
-      searchText: '',
-      replacementText: '',
-      outputPath: '',
-    })
-    expect(context.toastStore.toastError).toHaveBeenCalledWith(
-      'Replacing arbitrary existing PDF text is unsupported.'
-    )
-  })
-
-  it('inspects direct objects on the current page with summary feedback', async () => {
-    const { context } = createExportActionContext()
-
-    await inspectDirectObjectsOnCurrentPage(context)
-
-    expect(inspectDirectPageObjects).toHaveBeenCalledWith({
-      docId: 'doc-1',
-      pageIndex: 1,
-    })
-    expect(context.shellStore.setLoading).toHaveBeenCalledWith('direct-object-inspector')
-    expect(context.shellStore.clearLoading).toHaveBeenCalledWith('direct-object-inspector')
-    expect(context.toastStore.toastSuccess).toHaveBeenCalledWith(
-      'Page objects: 1 text, 0 image, 0 shape, 1 link.'
-    )
   })
 
   it('surfaces DOCX as an explicit unsupported conversion boundary', async () => {

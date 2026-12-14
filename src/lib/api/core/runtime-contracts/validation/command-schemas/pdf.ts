@@ -299,6 +299,19 @@ export const PDF_COMMAND_SCHEMAS = {
       }),
     isPdfDirectTextEditResult
   ),
+  edit_direct_page_object: schemaFor<'edit_direct_page_object'>(
+    (value): value is ApiCommandArgs<'edit_direct_page_object'> =>
+      hasStrictShape(value, {
+        docId: isString,
+        pageIndex: isNumber,
+        objectId: (candidate): candidate is string =>
+          isString(candidate) && candidate.trim().length > 0,
+        action: isOneOf('transform', 'delete'),
+        bounds: candidate => candidate === null || isPdfDirectEditBounds(candidate),
+        outputPath: isString,
+      }) && (value.action === 'delete' ? value.bounds === null : value.bounds !== null),
+    isPdfDirectTextEditResult
+  ),
   inspect_direct_page_objects: schemaFor<'inspect_direct_page_objects'>(
     (value): value is ApiCommandArgs<'inspect_direct_page_objects'> =>
       hasStrictShape(value, {

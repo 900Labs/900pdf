@@ -110,6 +110,7 @@ fn replaced_page_source(state: tauri::State<'_, AppState>, temp_dir: &Path) {
             },
             text: "New local text".into(),
             style: edit::DirectEditTextStyle {
+                font_path: None,
                 font_size: 12.0,
                 color: "#000000".into(),
             },

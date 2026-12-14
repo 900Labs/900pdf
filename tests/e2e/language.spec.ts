@@ -31,8 +31,8 @@ for (const missingArrayAt of [false, true]) {
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 1,
-                  pdfContractVersion: 2,
+                  commandContractVersion: 2,
+                  pdfContractVersion: 3,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
@@ -84,7 +84,7 @@ for (const missingArrayAt of [false, true]) {
     await expect(englishPicker).toBeEnabled()
     await expect(englishPicker).toBeInViewport()
     await expect(englishPicker).toHaveValue('en')
-    await expect(englishPicker.getByRole('option')).toHaveCount(6)
+    await expect(englishPicker.getByRole('option')).toHaveCount(9)
 
     // The global toolbar height must not clip quick controls or let them cover the viewer.
     if (!missingArrayAt) {
@@ -92,6 +92,9 @@ for (const missingArrayAt of [false, true]) {
         [800, 'en'],
         [861, 'fr'],
         [1200, 'sw'],
+        [800, 'pt-BR'],
+        [800, 'bn'],
+        [800, 'am'],
       ] as const) {
         await page.setViewportSize({ width, height: 700 })
         await page.locator('.language-select').selectOption(language)
@@ -108,6 +111,28 @@ for (const missingArrayAt of [false, true]) {
       await page.setViewportSize({ width: 800, height: 700 })
       await page.locator('.language-select').selectOption('en')
       await expect(documentRoot).toHaveAttribute('lang', 'en')
+    }
+
+    if (!missingArrayAt) {
+      // Switch out of RTL too, and check the catalog still loads after restart.
+      const picker = page.locator('.language-select')
+      for (const [locale, native, file] of [
+        ['pt-BR', 'Português (Brasil)', 'Arquivo'],
+        ['am', 'አማርኛ', 'ፋይል'],
+        ['bn', 'বাংলা', 'ফাইল'],
+      ] as const) {
+        await picker.selectOption('ar')
+        await expect(documentRoot).toHaveAttribute('dir', 'rtl')
+        await picker.selectOption({ label: native })
+        await expect(documentRoot).toHaveAttribute('lang', locale)
+        await expect(documentRoot).toHaveAttribute('dir', 'ltr')
+        await expect.poll(persistedLanguage).toBe(locale)
+        await page.reload()
+        await expect(picker).toHaveValue(locale)
+        await expect(page.getByRole('button', { name: file, exact: true })).toBeVisible()
+      }
+      await picker.selectOption('en')
+      await expect(englishPicker).toHaveValue('en')
     }
 
     await englishPicker.selectOption({ label: 'العربية' })

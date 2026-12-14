@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte'
+  import PageEditor, { type PageEditorMode } from './toolbar/PageEditor.svelte'
   import SearchablePdf from './toolbar/SearchablePdf.svelte'
   import PasswordCopy, { type PasswordMode } from './toolbar/PasswordCopy.svelte'
   import type { OpenDocument } from '$lib/domain/document/contracts.js'
@@ -24,7 +25,6 @@
     addDirectImageToCurrentPage as runAddDirectImageToCurrentPage,
     addDirectLinkToCurrentPage as runAddDirectLinkToCurrentPage,
     addDirectShapeToCurrentPage as runAddDirectShapeToCurrentPage,
-    addDirectTextBoxToCurrentPage as runAddDirectTextBoxToCurrentPage,
     convertImageFilesToPdf as runConvertImageFilesToPdf,
     convertTextLikeFileToPdf as runConvertTextLikeFileToPdf,
     exportCurrentPageAsImage as runExportCurrentPageAsImage,
@@ -32,11 +32,9 @@
     exportDocumentTablesCsv as runExportDocumentTablesCsv,
     exportDocumentTextFormat as runExportDocumentTextFormat,
     exportPdfToDocxUnsupported as runExportPdfToDocxUnsupported,
-    inspectDirectObjectsOnCurrentPage as runInspectDirectObjectsOnCurrentPage,
     optimizeCurrentPdfLossless as runOptimizeCurrentPdfLossless,
     parsePrintPageRanges,
     printDocument,
-    reportDirectTextReplacementUnsupported as runReportDirectTextReplacementUnsupported,
     rotateCurrentPageClockwise as runRotateCurrentPageClockwise,
     rotateCurrentPageCounterClockwise as runRotateCurrentPageCounterClockwise,
     toggleTheme as toggleToolbarTheme,
@@ -161,8 +159,8 @@
   let isFlattening = $state<boolean>(false)
   let isOcrRunning = $state<boolean>(false)
   let copyDialog = $state.raw<{
-    mode: 'ocr' | PasswordMode
-    source: Pick<OpenDocument, 'docId' | 'fileName' | 'filePath' | 'pageCount'>
+    mode: 'ocr' | PasswordMode | PageEditorMode
+    source: Pick<OpenDocument, 'docId' | 'fileName' | 'filePath' | 'pageCount' | 'currentPage'>
     opener: HTMLButtonElement | null
   } | null>(null)
 
@@ -258,10 +256,6 @@
     await runConvertTextLikeFileToPdf(createToolbarActionContext(), format)
   }
 
-  async function addDirectTextBox(): Promise<void> {
-    await runAddDirectTextBoxToCurrentPage(createToolbarActionContext())
-  }
-
   async function addDirectImage(): Promise<void> {
     await runAddDirectImageToCurrentPage(createToolbarActionContext())
   }
@@ -280,14 +274,6 @@
 
   async function addDirectLine(): Promise<void> {
     await runAddDirectShapeToCurrentPage(createToolbarActionContext(), 'line')
-  }
-
-  async function reportDirectTextReplacementUnsupported(): Promise<void> {
-    await runReportDirectTextReplacementUnsupported(createToolbarActionContext())
-  }
-
-  async function inspectDirectObjects(): Promise<void> {
-    await runInspectDirectObjectsOnCurrentPage(createToolbarActionContext())
   }
 
   async function rotateCurrentPageClockwise(): Promise<void> {
@@ -1100,13 +1086,19 @@
     }
   }
 
-  function openCopyDialog(event: MouseEvent, mode: 'ocr' | PasswordMode): void {
+  function openCopyDialog(event: MouseEvent, mode: 'ocr' | PasswordMode | PageEditorMode): void {
     const active = documentStore.activeDocument
     if (!active || isOcrRunning || copyDialog) return
     const { docId, fileName, filePath } = active
     copyDialog = {
       mode,
-      source: { docId, fileName, filePath, pageCount: documentStore.pageCount },
+      source: {
+        docId,
+        fileName,
+        filePath,
+        pageCount: documentStore.pageCount,
+        currentPage: documentStore.currentPage,
+      },
       opener: optionsDialogOpener(event),
     }
   }
@@ -1314,7 +1306,12 @@
       <div class="menu-panel menu-grid-panel">
         <section class="menu-section">
           <span class="menu-heading">{t('toolbar.insert.objects')}</span>
-          <button class="menu-action" onclick={addDirectTextBox} disabled={!hasDoc || isExporting}>
+          <button
+            class="menu-action"
+            aria-haspopup="dialog"
+            onclick={event => openCopyDialog(event, 'add')}
+            disabled={!hasDoc || isExporting || isOcrRunning || !!copyDialog}
+          >
             {t('toolbar.insert.textBox')}
           </button>
           <button class="menu-action" onclick={addDirectImage} disabled={!hasDoc || isExporting}>
@@ -1323,15 +1320,21 @@
           <button class="menu-action" onclick={addDirectLink} disabled={!hasDoc || isExporting}>
             {t('toolbar.insert.link')}
           </button>
-          <button class="menu-action" onclick={inspectDirectObjects} disabled={!hasDoc}>
+          <button
+            class="menu-action"
+            aria-haspopup="dialog"
+            onclick={event => openCopyDialog(event, 'objects')}
+            disabled={!hasDoc || isExporting || isOcrRunning || !!copyDialog}
+          >
             {t('toolbar.insert.inspectObjects')}
           </button>
           <button
             class="menu-action"
-            onclick={reportDirectTextReplacementUnsupported}
-            disabled={!hasDoc}
+            aria-haspopup="dialog"
+            onclick={event => openCopyDialog(event, 'replace')}
+            disabled={!hasDoc || isExporting || isOcrRunning || !!copyDialog}
           >
-            {t('toolbar.insert.textReplaceUnsupported')}
+            {t('toolbar.insert.replaceText')}
           </button>
           <button class="menu-action" onclick={openSigningOptions} disabled={!hasDoc}>
             {t('toolbar.insert.signInitials')}
@@ -1809,7 +1812,14 @@
     parsePages={parseStrictPageList}
     onclose={() => (copyDialog = null)}
   />
-{:else if copyDialog}
+{:else if copyDialog && (copyDialog.mode === 'add' || copyDialog.mode === 'objects' || copyDialog.mode === 'replace')}
+  <PageEditor
+    mode={copyDialog.mode}
+    source={copyDialog.source}
+    opener={copyDialog.opener}
+    onclose={() => (copyDialog = null)}
+  />
+{:else if copyDialog && (copyDialog.mode === 'protect' || copyDialog.mode === 'change' || copyDialog.mode === 'remove')}
   <PasswordCopy
     mode={copyDialog.mode}
     source={copyDialog.source}

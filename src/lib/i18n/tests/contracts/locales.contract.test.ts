@@ -11,7 +11,17 @@ import { TRANSLATION_KEYS } from '../../contracts/schema.js'
 
 describe('i18n locales contract', () => {
   it('defines a closed declarative locale list', () => {
-    expect(LOCALE_INFOS.map(locale => locale.code)).toEqual(['en', 'fr', 'es', 'ar', 'sw', 'hi'])
+    expect(LOCALE_INFOS.map(locale => locale.code)).toEqual([
+      'en',
+      'fr',
+      'es',
+      'ar',
+      'sw',
+      'hi',
+      'pt-BR',
+      'am',
+      'bn',
+    ])
   })
 
   it('keeps locale contract entries immutable', () => {
@@ -20,7 +30,17 @@ describe('i18n locales contract', () => {
   })
 
   it('exposes a closed registered locale code contract', () => {
-    expect(Array.from(REGISTERED_LOCALE_CODES)).toEqual(['en', 'fr', 'es', 'ar', 'sw', 'hi'])
+    expect(Array.from(REGISTERED_LOCALE_CODES)).toEqual([
+      'en',
+      'fr',
+      'es',
+      'ar',
+      'sw',
+      'hi',
+      'pt-BR',
+      'am',
+      'bn',
+    ])
   })
 
   it('publishes locale metadata contract version marker', () => {

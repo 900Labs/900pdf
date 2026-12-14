@@ -11,6 +11,13 @@ describe('i18n key contract', () => {
     expect(TRANSLATION_KEY_CONVENTION).toBe('dot-delimited camelCase segments')
   })
 
+  it('keeps canonical region tags intact before legacy key normalization', () => {
+    for (const key of ['settings.languageNative.pt-BR', 'settings.languageOption.pt-BR']) {
+      expect(normalizeIngressTranslationKey(key)).toBe(key)
+    }
+    expect(normalizeIngressTranslationKey('settings.languageNative.unknown-XX')).toBeNull()
+  })
+
   it('maps legacy snake_case aliases to canonical keys', () => {
     expect(normalizeIngressTranslationKey('toolbar.previous_page')).toBe('toolbar.previousPage')
     expect(normalizeIngressTranslationKey('viewer.no_document')).toBe('viewer.noDocument')
