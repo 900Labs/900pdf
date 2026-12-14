@@ -41,6 +41,8 @@ mod pdfium_worker;
 mod redaction;
 #[path = "native_pdf_smoke/revisions.rs"]
 mod revisions;
+#[path = "native_pdf_smoke/searchable_ocr.rs"]
+mod searchable_ocr;
 #[path = "native_pdf_smoke/unicode_forms.rs"]
 mod unicode_forms;
 #[path = "native_pdf_smoke/unicode_output.rs"]
@@ -2225,14 +2227,10 @@ fn run_ocr_smoke(state: tauri::State<'_, AppState>, zero_text_path: &Path, dir: 
             .as_deref()
             .is_some_and(|path| !path.is_empty()));
     } else {
-        assert!(
-            availability
-                .reason
-                .as_deref()
-                .unwrap_or_default()
-                .contains("PATH"),
-            "missing OCR engine should report a PATH-based unsupported reason"
-        );
+        assert!(availability
+            .reason
+            .as_deref()
+            .is_some_and(|s| !s.is_empty()));
     }
 
     let opened = file::open_file(state.clone(), path_string(zero_text_path), None)
@@ -2259,8 +2257,26 @@ fn run_ocr_smoke(state: tauri::State<'_, AppState>, zero_text_path: &Path, dir: 
         None,
     )
     .expect("searchable OCR PDF command should return an explicit support result");
-    assert!(!searchable_pdf.supported);
-    assert!(searchable_pdf.reason.contains("deferred"));
+    let has_english =
+        availability.supported && availability.languages.iter().any(|lang| lang == "eng");
+    assert_eq!(searchable_pdf.supported, has_english);
+    assert!(searchable_pdf.output_path.is_none());
+    if !has_english {
+        assert!(!searchable_pdf.reason.is_empty());
+    }
+    let blank = dir.join("ocr-blank.pdf");
+    let empty = ocr::export_ocr_searchable_pdf(
+        state.clone(),
+        opened.doc_id.clone(),
+        None,
+        None,
+        Some(6),
+        Some(path_string(&blank)),
+    )
+    .unwrap();
+    assert_eq!(empty.supported, has_english);
+    assert!(empty.output_path.is_none() && !blank.exists());
+    assert!(!empty.reason.is_empty());
 
     if !availability.supported {
         let error = ocr::ocr_page_text(
@@ -2278,10 +2294,11 @@ fn run_ocr_smoke(state: tauri::State<'_, AppState>, zero_text_path: &Path, dir: 
     file::close_document(state.clone(), opened.doc_id).expect("zero-text document should close");
 
     // Ubuntu CI provisions the English model. Other builds can test without OCR installed.
-    if availability.supported && availability.languages.iter().any(|lang| lang == "eng") {
-        run_image_only_ocr(state, dir);
+    if has_english {
+        run_image_only_ocr(state.clone(), dir);
+        searchable_ocr::run(state, dir, &availability.languages);
     } else if std::env::var_os("NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR").is_some() {
-        panic!("Expected Tesseract with English data, got {availability:?}");
+        panic!("Expected Tesseract with English data");
     }
 }
 

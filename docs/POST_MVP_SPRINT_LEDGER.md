@@ -1153,3 +1153,18 @@ test command with `TMPDIR="$PWD/.tmp"`.
   as TIFF, JPEG or PNG. Image batches produce one file per page.
 - The native tests cover review data, output conflicts and TIFF decoding. The
   browser tests exercise the menus and cancellation with simulated file dialogs.
+
+### Sprint 2 · Searchable scans
+
+- Use **OCR → Save searchable PDF** with a local Tesseract installation that
+  includes PDF support and trained data. The selection controls which pages
+  receive recognition. The copy keeps the full document.
+- Existing selectable text, including a short caption, skips the entire page.
+  This prevents duplicate text but can leave other text in a scan unrecognized.
+  Apply pending redactions and reopen the resulting PDF before running OCR.
+- Recognition renders one page at a time at 200 dpi, up to 16 million pixels
+  and 16,384 pixels per side. The engine timeout is 25 seconds per page.
+  A failed job leaves prior output intact.
+- Native and independent reader tests cover cropped and rotated scans, mixed
+  content, text selection and unchanged page appearance. Browser tests cover
+  language selection, page ranges, cancellation and no new text.
