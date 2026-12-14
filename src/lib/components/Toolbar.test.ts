@@ -641,3 +641,186 @@ describe('Toolbar redaction workflow', () => {
     unmount(component)
   })
 })
+
+describe('Toolbar searchable PDF', () => {
+  beforeEach(() => {
+    Object.assign(documentStoreMock.activeDocument, { filePath: 'source.pdf' })
+    pdfApiMocks.inspectOcrAvailability.mockResolvedValue({
+      supported: true,
+      languages: ['eng', 'osd', 'fra', 'fra', 'script/Latin'],
+    })
+    saveDialogMock.mockResolvedValue('copy.pdf')
+    pdfApiMocks.exportOcrSearchablePdf.mockResolvedValue({
+      supported: true,
+      outputPath: 'copy.pdf',
+      reason: '',
+    })
+  })
+
+  async function openDialog() {
+    const component = mountToolbar()
+    findButton('toolbar.ocr.saveSearchable').click()
+    await flushPromises()
+    expect(document.querySelector('dialog[open]')).not.toBeNull()
+    return component
+  }
+
+  it('exports selected pages and installed languages to a separate copy', async () => {
+    const component = await openDialog()
+    const languages = [
+      ...document.querySelectorAll<HTMLInputElement>('dialog input[type=checkbox]'),
+    ]
+    expect(languages.map(item => item.value)).toEqual(['eng', 'fra'])
+    expect(languages[0].checked).toBe(true)
+    languages[1].click()
+    setInputValue('#ocr-pages', '2-3, 2')
+    await tick()
+    findButton('toolbar.ocr.saveCopy').click()
+    await flushPromises()
+    expect(saveDialogMock).toHaveBeenCalledWith(
+      expect.objectContaining({ defaultPath: 'source_searchable.pdf' })
+    )
+    expect(pdfApiMocks.exportOcrSearchablePdf).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      language: 'eng+fra',
+      pageIndices: [1, 2],
+      pageSegmentationMode: null,
+      outputPath: 'copy.pdf',
+    })
+    expect(toastStoreMock.toastSuccess).toHaveBeenCalledWith('toolbar.ocr.savedSearchable')
+    expect(document.querySelector('dialog')).toBeNull()
+    expect(document.activeElement?.textContent).toBe('toolbar.menu.ocr')
+    await unmount(component)
+  })
+
+  it('defaults to the first installed language when English is missing and reports no work', async () => {
+    pdfApiMocks.inspectOcrAvailability.mockResolvedValueOnce({
+      supported: true,
+      languages: ['fra'],
+    })
+    pdfApiMocks.exportOcrSearchablePdf.mockResolvedValueOnce({
+      supported: true,
+      outputPath: null,
+      reason: 'Existing text',
+    })
+    const component = await openDialog()
+    findButton('toolbar.ocr.saveCopy').click()
+    await flushPromises()
+    expect(pdfApiMocks.exportOcrSearchablePdf).toHaveBeenCalledWith(
+      expect.objectContaining({ pageIndices: null, language: 'fra' })
+    )
+    expect(document.querySelector('dialog [role=alert]')?.textContent).toBe('Existing text')
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('keeps invalid ranges, missing languages and the original file out of the export', async () => {
+    const component = await openDialog()
+    const saveCopy = findButton('toolbar.ocr.saveCopy')
+    for (const invalid of ['0', '2,4', '1-2-3', '2,,3', '1e0']) {
+      setInputValue('#ocr-pages', invalid)
+      await tick()
+      expect(saveCopy.disabled).toBe(true)
+    }
+    setInputValue('#ocr-pages', '')
+    const english = document.querySelector<HTMLInputElement>('dialog input[value=eng]')!
+    english.click()
+    await tick()
+    expect(saveCopy.disabled).toBe(true)
+    english.click()
+    await tick()
+    saveDialogMock.mockResolvedValueOnce('source.pdf')
+    saveCopy.click()
+    await flushPromises()
+    expect(document.querySelector('dialog [role=alert]')?.textContent).toBe(
+      'toolbar.ocr.chooseCopy'
+    )
+    expect(pdfApiMocks.exportOcrSearchablePdf).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('allows cancellation in the save picker and blocks export after a tab switch and return', async () => {
+    const dispose = vi.fn()
+    let notify!: (id: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return dispose
+    })
+    saveDialogMock.mockResolvedValueOnce(null).mockImplementationOnce(async () => {
+      notify('doc-2')
+      notify('doc-1')
+      return 'copy.pdf'
+    })
+    const component = await openDialog()
+    const saveCopy = findButton('toolbar.ocr.saveCopy')
+    saveCopy.click()
+    await flushPromises()
+    expect(saveCopy.disabled).toBe(false)
+    saveCopy.click()
+    await flushPromises()
+    expect(pdfApiMocks.exportOcrSearchablePdf).not.toHaveBeenCalled()
+    expect(dispose).toHaveBeenCalledOnce()
+    expect(toastStoreMock.toastError).toHaveBeenCalledWith('toolbar.ocr.sourceChanged')
+    expect(document.querySelector('dialog')).toBeNull()
+    await unmount(component)
+  })
+
+  it('can cancel while checking the engine without opening the save picker', async () => {
+    let finish!: (value: unknown) => void
+    pdfApiMocks.inspectOcrAvailability.mockReturnValueOnce(
+      new Promise(resolve => (finish = resolve))
+    )
+    const component = await openDialog()
+    expect(document.querySelector('dialog [role=status]')?.textContent).toContain(
+      'toolbar.ocr.checkingLanguages'
+    )
+    findButton('dialog.cancel').click()
+    finish({ supported: true, languages: ['eng'] })
+    await flushPromises()
+    expect(document.querySelector('dialog')).toBeNull()
+    expect(saveDialogMock).not.toHaveBeenCalled()
+    expect(pdfApiMocks.exportOcrSearchablePdf).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('reports missing language packs without starting a job', async () => {
+    pdfApiMocks.inspectOcrAvailability.mockResolvedValueOnce({
+      supported: true,
+      languages: ['osd'],
+    })
+    const component = await openDialog()
+    expect(document.querySelector('dialog [role=alert]')?.textContent).toBe(
+      'toolbar.ocr.noLanguages'
+    )
+    expect(findButton('toolbar.ocr.saveCopy').disabled).toBe(true)
+    expect(saveDialogMock).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('prevents duplicate jobs, shows progress and allows retry after an error', async () => {
+    let fail!: (cause: Error) => void
+    pdfApiMocks.exportOcrSearchablePdf.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = reject
+      })
+    )
+    const component = await openDialog()
+    const saveCopy = findButton('toolbar.ocr.saveCopy')
+    saveCopy.click()
+    saveCopy.click()
+    await flushPromises()
+    expect(pdfApiMocks.exportOcrSearchablePdf).toHaveBeenCalledOnce()
+    expect(saveCopy.disabled).toBe(true)
+    expect(findButton('dialog.cancel').disabled).toBe(true)
+    expect(document.querySelector('dialog [role=status]')?.textContent).toContain(
+      'toolbar.ocr.savingSearchable'
+    )
+    fail(new Error('OCR failed'))
+    await flushPromises()
+    expect(document.querySelector('dialog [role=alert]')?.textContent).toBe('OCR failed')
+    expect(saveCopy.disabled).toBe(false)
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+})

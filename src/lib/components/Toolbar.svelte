@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte'
+  import SearchablePdf from './toolbar/SearchablePdf.svelte'
+  import type { OpenDocument } from '$lib/domain/document/contracts.js'
   import { save as saveDialog } from '@tauri-apps/plugin-dialog'
   import { toApiError } from '$lib/api/core/errors.js'
   import type { AnnotationInput } from '$lib/api/annotations/index.js'
@@ -7,7 +9,6 @@
     applyRedactions,
     analyzeOcrPages,
     deletePages,
-    exportOcrSearchablePdf,
     exportOcrText,
     flattenPdf,
     getPageDimensions,
@@ -158,6 +159,10 @@
   let signingOptionsError = $state<string | null>(null)
   let isFlattening = $state<boolean>(false)
   let isOcrRunning = $state<boolean>(false)
+  let searchablePdf = $state.raw<{
+    source: Pick<OpenDocument, 'docId' | 'fileName' | 'filePath' | 'pageCount'>
+    opener: HTMLButtonElement | null
+  } | null>(null)
 
   onMount(() => {
     signatureLibrary = readLocalSignatureLibrary()
@@ -176,7 +181,7 @@
   })
 
   const hasDoc = $derived(documentStore.hasDocument)
-  const canUseHistoryControls = $derived(!showPrintOptions && !showSigningOptions)
+  const canUseHistoryControls = $derived(!showPrintOptions && !showSigningOptions && !searchablePdf)
 
   function createToolbarActionContext(): ToolbarActionContext {
     return {
@@ -1096,26 +1101,13 @@
     }
   }
 
-  async function checkSearchableOcrPdfSupport(): Promise<void> {
-    const activeDoc = documentStore.activeDocument
-    if (!activeDoc) return
-
-    try {
-      const result = await exportOcrSearchablePdf({
-        docId: activeDoc.docId,
-        pageIndices: null,
-        language: 'eng',
-        pageSegmentationMode: null,
-        outputPath: null,
-      })
-      if (result.supported) {
-        toastStore.toastSuccess(t('toolbar.ocr.searchableAvailable'))
-      } else {
-        toastStore.toastError(result.reason)
-      }
-    } catch (error) {
-      console.error('[Toolbar] Failed to inspect searchable OCR PDF support:', error)
-      toastStore.toastError(t('toolbar.ocr.errorInspectSearchable'))
+  function openSearchablePdf(event: MouseEvent): void {
+    const active = documentStore.activeDocument
+    if (!active || isOcrRunning || searchablePdf) return
+    const { docId, fileName, filePath } = active
+    searchablePdf = {
+      source: { docId, fileName, filePath, pageCount: documentStore.pageCount },
+      opener: optionsDialogOpener(event),
     }
   }
 
@@ -1141,7 +1133,7 @@
     const indices = new Set<number>()
     for (const token of input.split(',')) {
       const trimmed = token.trim()
-      if (!trimmed) continue
+      if (!/^\d+(?:\s*-\s*\d+)?$/.test(trimmed)) return null
       const [startRaw, endRaw] = trimmed.split('-')
       const start = Number(startRaw)
       const end = endRaw === undefined ? start : Number(endRaw)
@@ -1512,8 +1504,13 @@
 
         <section class="menu-section">
           <span class="menu-heading">{t('toolbar.ocr.searchablePdf')}</span>
-          <button class="menu-action" onclick={checkSearchableOcrPdfSupport} disabled={!hasDoc}>
-            {t('toolbar.ocr.checkSupport')}
+          <button
+            class="menu-action"
+            onclick={openSearchablePdf}
+            disabled={!hasDoc || isOcrRunning || !!searchablePdf}
+            aria-haspopup="dialog"
+          >
+            {t('toolbar.ocr.saveSearchable')}
           </button>
         </section>
       </div>
@@ -1792,6 +1789,15 @@
     >
   </div>
 </div>
+
+{#if searchablePdf}
+  <SearchablePdf
+    source={searchablePdf.source}
+    opener={searchablePdf.opener}
+    parsePages={parseStrictPageList}
+    onclose={() => (searchablePdf = null)}
+  />
+{/if}
 
 {#if showPrintOptions}
   <div

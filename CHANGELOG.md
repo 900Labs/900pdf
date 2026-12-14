@@ -10,6 +10,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Save a searchable PDF copy using installed Tesseract languages. Choose pages
+  to recognize while preserving the original page artwork and existing text.
 - Export local annotations, comments and threaded replies as CSV from the
   Annotations panel. Spreadsheet formula prefixes are escaped as text.
 - Export TIFF files from the current page, a page batch or the command line.

@@ -489,11 +489,17 @@ npm run test:e2e:production
 npm run test:e2e:native
 ```
 
-The native suite runs an image-only PDF through reading and text export when
+The native suite tests recognition, text export and searchable PDF copies when
 Tesseract and its English language data are installed. Ubuntu CI requires
 this case. To require it locally, set `NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR=1`
 before running the native suite. Other environments can exercise the
 unavailable-engine path without installing Tesseract.
+
+With English OCR enabled, add `NINEHUNDREDPDF_CHECK_LARGE_OCR=1` for a
+128-page synthetic scan. The test reopens the copy and searches every page.
+The mixed fixture also exercises combined English and Swedish recognition
+when both language models are installed. The independent Poppler check
+compares rendered pages, text positions and page geometry before and after OCR.
 
 ### Independent PDF checks
 

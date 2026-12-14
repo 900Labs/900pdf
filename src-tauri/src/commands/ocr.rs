@@ -5,6 +5,9 @@
 //! validate all CLI-facing options, and fail with explicit unsupported states
 //! when the engine or tessdata is unavailable.
 
+mod layer;
+mod searchable;
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,9 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::commands::file::{get_open_document, PendingOutput};
 use crate::commands::path_validation::validate_output_parent;
-use crate::commands::policy::{
-    enforce_ocr_allowed, enforce_path_allowed, enforce_resolved_path_allowed,
-};
+use crate::commands::policy::{enforce_ocr_allowed, enforce_resolved_path_allowed};
 use crate::pdf_engine::text;
 use crate::utils::base64::decode_standard;
 use crate::utils::error::{AppError, AppResult};
@@ -134,7 +135,7 @@ struct TesseractInspection {
     availability: OcrAvailability,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn inspect_ocr_availability(state: tauri::State<'_, AppState>) -> AppResult<OcrAvailability> {
     if let Err(error) = enforce_ocr_allowed(&state.app_data_dir) {
         return Ok(OcrAvailability {
@@ -323,7 +324,7 @@ pub(crate) fn export_ocr_text_for_handle(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_ocr_searchable_pdf(
     state: tauri::State<'_, AppState>,
     doc_id: String,
@@ -333,18 +334,14 @@ pub fn export_ocr_searchable_pdf(
     output_path: Option<String>,
 ) -> AppResult<OcrSearchablePdfResult> {
     enforce_ocr_allowed(&state.app_data_dir)?;
-    if let Some(path) = output_path.as_deref() {
-        enforce_path_allowed(&state.app_data_dir, path, "OCR searchable PDF output")?;
-    }
-    let _options = validate_ocr_options(language.as_deref(), page_segmentation_mode, None)?;
-    let handle = get_open_document(&state, &doc_id)?;
-    let _resolved_pages = resolve_page_indices(&handle, page_indices.as_deref())?;
-
-    Ok(OcrSearchablePdfResult {
+    let options = validate_ocr_options(language.as_deref(), page_segmentation_mode, None)?;
+    searchable::export(
+        &state,
+        &doc_id,
+        page_indices.as_deref(),
+        &options,
         output_path,
-        supported: false,
-        reason: "Searchable OCR PDF export is deferred in this lightweight build because safely merging Tesseract/OCRmyPDF-style text layers back into the source PDF needs a dedicated PDF text-layer writer and performance safeguards beyond the current dependency budget.".to_string(),
-    })
+    )
 }
 
 fn inspect_tesseract() -> TesseractInspection {
@@ -447,7 +444,10 @@ fn inspect_tesseract_languages(executable: &Path) -> Result<Vec<String>, String>
     let output = run_command_with_timeout(&mut command, inspection_timeout())
         .map_err(|error| error.to_string())?;
     if !output.status.success() {
-        return Err(command_failure_summary(&output));
+        return Err(format!(
+            "Language listing exited with status {}",
+            output.status
+        ));
     }
 
     let languages = command_output_text(&output)
@@ -513,6 +513,32 @@ fn is_executable_file(path: &Path) -> bool {
     path.is_file()
 }
 
+// Keep each page and all Tesseract side files together. The directory
+// belongs to this invocation and is removed on success, error or timeout.
+struct OcrScratch(PathBuf);
+
+impl OcrScratch {
+    fn new(app_data_dir: &Path) -> AppResult<Self> {
+        let root = app_data_dir.join("ocr");
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.recursive(true).create(&root)?;
+        let path = root.join(uuid::Uuid::new_v4().to_string());
+        builder.recursive(false).create(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for OcrScratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 fn ocr_page_with_tesseract(
     engine: &crate::pdf_engine::PdfEngine,
     app_data_dir: &Path,
@@ -521,11 +547,11 @@ fn ocr_page_with_tesseract(
     options: &OcrOptions,
     executable: &Path,
 ) -> AppResult<OcrPageTextResult> {
-    let image_path =
-        render_page_to_temp_png(engine, app_data_dir, handle, page_index, options.dpi)?;
+    let scratch = OcrScratch::new(app_data_dir)?;
+    let image_path = scratch.0.join("page.png");
+    render_page_to_temp_png(engine, &image_path, handle, page_index, options.dpi)?;
     let text_result = run_tesseract_text(executable, &image_path, options);
     let tsv_result = run_tesseract_tsv(executable, &image_path, options);
-    let _ = fs::remove_file(&image_path);
 
     let text = text_result?;
     let mut warnings = Vec::new();
@@ -552,20 +578,11 @@ fn ocr_page_with_tesseract(
 
 fn render_page_to_temp_png(
     engine: &crate::pdf_engine::PdfEngine,
-    app_data_dir: &Path,
+    image_path: &Path,
     handle: &crate::pdf_engine::DocumentHandle,
     page_index: u32,
     dpi: f32,
-) -> AppResult<PathBuf> {
-    let cache_dir = app_data_dir.join("ocr");
-    fs::create_dir_all(&cache_dir).map_err(|error| {
-        AppError::FileSystem(format!(
-            "Failed to create OCR cache directory '{}': {}",
-            cache_dir.display(),
-            error
-        ))
-    })?;
-
+) -> AppResult<()> {
     let base64_bytes = engine.render_page(handle, page_index, dpi)?;
 
     let base64_text = String::from_utf8(base64_bytes).map_err(|_| {
@@ -574,21 +591,8 @@ fn render_page_to_temp_png(
     let png_bytes = decode_standard(&base64_text)
         .map_err(|error| AppError::PdfEngine(format!("Failed to decode OCR page PNG: {error}")))?;
 
-    let image_path = cache_dir.join(format!(
-        "ocr-page-{}-{}-{}.png",
-        handle.id,
-        page_index,
-        uuid::Uuid::new_v4()
-    ));
-    fs::write(&image_path, png_bytes).map_err(|error| {
-        AppError::FileSystem(format!(
-            "Failed to write OCR page image '{}': {}",
-            image_path.display(),
-            error
-        ))
-    })?;
-
-    Ok(image_path)
+    fs::write(image_path, png_bytes)?;
+    Ok(())
 }
 
 fn run_tesseract_text(
@@ -619,7 +623,13 @@ fn run_tesseract_to_file(
     let output_path = output_base.with_extension(extension);
     let _ = fs::remove_file(&output_path);
 
-    let output = run_tesseract(executable, image_path, &output_base, options, config);
+    let output = run_tesseract(
+        executable,
+        image_path,
+        &output_base,
+        options,
+        config.as_slice(),
+    );
     if output.is_err() {
         let _ = fs::remove_file(&output_path);
     }
@@ -649,28 +659,37 @@ fn run_tesseract(
     image_path: &Path,
     output_base: &Path,
     options: &OcrOptions,
-    config: Option<&str>,
-) -> AppResult<Output> {
+    config: &[&str],
+) -> AppResult<()> {
     let mut command = Command::new(executable);
     command.arg(image_path).arg(output_base);
     command.arg("-l").arg(&options.language);
     if let Some(psm) = options.page_segmentation_mode {
         command.arg("--psm").arg(psm.to_string());
     }
-    if let Some(config) = config {
-        command.arg(config);
-    }
+    command.args(config);
 
     let output = run_command_with_timeout(&mut command, ocr_timeout())
         .map_err(|error| AppError::PdfEngine(format!("Failed to run Tesseract OCR: {}", error)))?;
-    if !output.status.success() {
-        return Err(AppError::PdfEngine(format!(
-            "Tesseract OCR failed: {}",
-            command_failure_summary(&output)
-        )));
-    }
+    check_recognition(output.status.success(), &output.stderr)
+}
 
-    Ok(output)
+// A multi-language invocation can exit successfully after silently falling
+// back to just one model. Never publish partial results or raw engine output.
+fn check_recognition(success: bool, stderr: &[u8]) -> AppResult<()> {
+    let detail = String::from_utf8_lossy(stderr);
+    if detail.contains("Failed loading language") || detail.contains("Error opening data file") {
+        return Err(AppError::PdfEngine(
+            "Tesseract could not load every selected language. Check the installed language files."
+                .into(),
+        ));
+    }
+    if !success {
+        return Err(AppError::PdfEngine(
+            "Tesseract OCR failed. Check the selected language files and OCR settings.".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn run_command_with_timeout(command: &mut Command, timeout: Duration) -> std::io::Result<Output> {
@@ -692,20 +711,6 @@ fn run_command_with_timeout(command: &mut Command, timeout: Duration) -> std::io
         }
         thread::sleep(Duration::from_millis(25));
     }
-}
-
-fn command_failure_summary(output: &Output) -> String {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let detail = stderr.trim();
-    if !detail.is_empty() {
-        return detail.to_string();
-    }
-    let detail = stdout.trim();
-    if !detail.is_empty() {
-        return detail.to_string();
-    }
-    format!("process exited with status {}", output.status)
 }
 
 fn command_output_text(output: &Output) -> String {
@@ -833,6 +838,7 @@ fn resolve_page_indices(
         None => (0..page_count).collect(),
     };
 
+    let mut seen = vec![false; page_count as usize];
     let mut resolved = Vec::with_capacity(requested.len());
     for page_index in requested {
         if page_index >= page_count {
@@ -841,7 +847,8 @@ fn resolve_page_indices(
                 page_index, page_count
             )));
         }
-        if !resolved.contains(&page_index) {
+        if !seen[page_index as usize] {
+            seen[page_index as usize] = true;
             resolved.push(page_index);
         }
     }
@@ -1048,6 +1055,39 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
             .as_deref()
             .unwrap_or_default()
             .contains("tessdata"));
+    }
+
+    #[test]
+    fn rejects_partial_language_loading_even_on_success_and_keeps_stderr_private() {
+        let detail = b"Failed loading language 'missing_model'\n";
+        let error = super::check_recognition(true, detail)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("language"));
+        assert!(!error.contains("missing_model"));
+        assert!(super::check_recognition(false, b"other failure").is_err());
+        assert!(super::check_recognition(true, b"Estimating resolution as 200").is_ok());
+    }
+
+    #[test]
+    fn scratch_is_private_and_removes_unexpected_outputs_on_drop() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let scratch = super::OcrScratch::new(&root).unwrap();
+        let path = scratch.0.clone();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        std::fs::write(path.join("page.png"), b"fixture").unwrap();
+        std::fs::write(path.join("layer.txt"), b"unexpected side file").unwrap();
+        drop(scratch);
+        assert!(!path.exists());
+        std::fs::remove_dir(root.join("ocr")).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
 
     #[cfg(unix)]

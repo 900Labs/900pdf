@@ -23,7 +23,9 @@ A school may need to print one page of a workbook. A small business may need to 
 | Create | Turn PNG or JPEG files into a PDF, one image per page. Convert TXT, Markdown or HTML to a simple text PDF. |
 | Print | Choose page ranges and scaling, then print through your system dialog. Cancel while pages are being prepared. |
 
-For scanned documents, install **Tesseract** and the language data you need locally. 900PDF can then recognize text on a page and export it to a text file. It cannot yet add a searchable text layer to the PDF.
+For scanned documents, install **Tesseract** with PDF support and your language data locally. Use **OCR → Save searchable PDF** to select one or more installed languages and, optionally, a page range. The new copy keeps every page and adds invisible text to recognized scans. Pages that already contain selectable text are skipped. You can also export plain text.
+
+Review the result before relying on it. Recognition can misread words, and no copy is written if OCR finds no new text. Use an unencrypted PDF and apply any pending redactions first.
 
 ## Quick Start
 
@@ -144,7 +146,7 @@ Before offering downloads, we still need production signatures and installed tes
 ### Planned for 1.1
 
 - Set or remove PDF passwords and change permissions.
-- Bundle OCR language data and the engine, and create searchable PDFs.
+- Bundle the OCR engine and language data for offline use without separate installation.
 - Improve Office conversion and add PDF/A verification and export.
 - Create digital signatures and validate certificates.
 - Add plugin support and more languages, including Portuguese, Amharic and Bengali.

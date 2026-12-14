@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 
 
 def require(condition, message):
@@ -88,6 +89,43 @@ def check_office_workflow(directory):
                 f"{path.name} page {page}: unexpected CropBox {coordinates}",
             )
     print("Poppler checked 120-page office workflow order and all 112 final CropBoxes")
+
+
+def check_searchable_ocr(directory):
+    source = directory / "ocr-mixed.pdf"
+    copy = directory / "ocr-searchable.pdf"
+    if not source.exists():
+        require("NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR" not in os.environ, "Missing mixed OCR fixture")
+        return
+
+    require(page_text(source) == ["ON FILE", "", "", "", "", ""], "Unexpected text in source scan")
+    expected = ["ON FILE", *(["OFFLINE READING TEST"] * 4), ""]
+    actual = [" ".join(text.split()) for text in page_text(copy)]
+    require(actual == expected, f"OCR changed, repeated or omitted text: {actual!r}")
+
+    def geometry(path):
+        info = poppler("pdfinfo", "-box", "-f", "1", "-l", "6", path).decode("utf-8")
+        rows = re.findall(r"^Page\s+(\d+) (rot|MediaBox|CropBox):[ \t]+([^\n]+)$", info, re.MULTILINE)
+        require(len(rows) == 18, f"{path.name}: incomplete page geometry")
+        return rows
+
+    require(geometry(source) == geometry(copy), "OCR changed page boxes or rotation")
+    xml = ET.fromstring(poppler("pdftotext", "-cropbox", "-bbox", copy, "-"))
+    pages = xml.findall(".//{*}page")
+    require(len(pages) == 6, "Missing pages in OCR text layer")
+    for number, page in enumerate(pages, start=1):
+        before = raster(source, number)
+        require(before == raster(copy, number), f"OCR changed visible pixels on page {number}")
+        if 2 <= number <= 5:
+            require(before[:2] == (400, 130), f"Incorrect scan dimensions on page {number}")
+            ink = color_positions(before, lambda r, g, b: max(r, g, b) < 100)
+            words = page.findall(".//{*}word")
+            require([w.text for w in words] == expected[number - 1].split(), f"OCR words on page {number}")
+            for word in words:
+                left, top, right, bottom = (float(word.attrib[key]) for key in ("xMin", "yMin", "xMax", "yMax"))
+                overlap = sum(left <= x <= right and top <= y <= bottom for x, y in ink)
+                require(overlap > 100, f"OCR word {word.text!r} off the scan on page {number}")
+    print("Poppler checked searchable text, OCR word placement, page geometry and identical visible pixels")
 
 
 def check_annotation(directory):
@@ -293,7 +331,7 @@ def check_batch(directory, executable):
 if __name__ == "__main__":
     try:
         directory = Path(sys.argv[1])
-        for check in (check_office_workflow, check_annotation, check_form, check_redaction):
+        for check in (check_office_workflow, check_searchable_ocr, check_annotation, check_form, check_redaction):
             check(directory)
         check_batch(directory, Path(sys.argv[2]).resolve(strict=True))
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:

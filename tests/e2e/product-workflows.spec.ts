@@ -159,3 +159,72 @@ test('exports all pages as TIFF through the batch menu', async ({ page }) => {
     ])
   await expect(page.getByText('Exported 1 page image.', { exact: true })).toBeVisible()
 })
+
+test.afterEach(async ({ page }) => {
+  expect(await page.pageErrors()).toEqual([])
+})
+
+const engine = {
+  engine: 'tesseract',
+  supported: true,
+  path: null,
+  version: '5',
+  languages: ['eng', 'fra'],
+  reason: null,
+}
+async function openOcrDialog(page: Page) {
+  await page.getByRole('button', { name: 'OCR', exact: true }).hover()
+  await page.getByRole('button', { name: /save searchable pdf/i }).click()
+  const dialog = page.getByRole('dialog', { name: 'Searchable PDF' })
+  await expect(dialog).toBeVisible()
+  return dialog
+}
+
+test('saves a searchable copy with multiple languages and a page selection', async ({ page }) => {
+  const outputPath = 'searchable.pdf'
+  await openSample(page, outputPath, {
+    inspect_ocr_availability: engine,
+    export_ocr_searchable_pdf: { outputPath, supported: true, reason: 'Text added.' },
+  })
+  const dialog = await openOcrDialog(page)
+  await expect(dialog.getByRole('checkbox', { name: 'eng' })).toBeChecked()
+  await dialog.getByRole('checkbox', { name: 'fra' }).check()
+  const pages = dialog.getByRole('textbox', { name: /pages/i })
+  await pages.fill('1')
+  await dialog.getByRole('button', { name: 'Save copy' }).click()
+  await expect
+    .poll(() => calls(page, 'export_ocr_searchable_pdf'))
+    .toMatchObject([{ docId: id, outputPath, language: 'eng+fra', pageIndices: [0] }])
+  await expect(page.getByText('Searchable PDF saved.', { exact: true })).toBeVisible()
+})
+
+test('canceling the searchable PDF save dialog leaves OCR idle', async ({ page }) => {
+  await openSample(page, null, { inspect_ocr_availability: engine })
+  const dialog = await openOcrDialog(page)
+  await dialog.getByRole('button', { name: 'Save copy' }).click()
+  await expect.poll(() => calls(page, 'plugin:dialog|save')).toHaveLength(1)
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeEnabled()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(await calls(page, 'export_ocr_searchable_pdf')).toEqual([])
+})
+
+test('a document that already has text does not get a false save confirmation', async ({
+  page,
+}) => {
+  await openSample(page, 'searchable.pdf', {
+    inspect_ocr_availability: engine,
+    export_ocr_searchable_pdf: {
+      supported: true,
+      outputPath: null,
+      reason: 'No new text was found.',
+    },
+  })
+  const dialog = await openOcrDialog(page)
+  await dialog.getByRole('button', { name: 'Save copy' }).click()
+  await expect
+    .poll(() => calls(page, 'export_ocr_searchable_pdf'))
+    .toMatchObject([{ docId: id, pageIndices: null, language: 'eng' }])
+  await expect(page.getByText('No new text was found.')).toBeVisible()
+  await expect(page.getByText('Searchable PDF saved.', { exact: true })).toHaveCount(0)
+})
