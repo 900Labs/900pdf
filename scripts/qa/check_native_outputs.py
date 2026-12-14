@@ -16,27 +16,29 @@ def require(condition, message):
 
 
 def poppler(*args):
-    result = subprocess.run(
-        args, capture_output=True, timeout=30, env={**os.environ, "LC_ALL": "C"}
-    )
-    require(
-        result.returncode == 0,
-        f"{' '.join(map(str, args))} failed ({result.returncode}): "
-        + result.stderr.decode("utf-8", errors="replace").strip(),
-    )
+    # Keep command arguments out of diagnostics, including synthetic access labels.
+    try:
+        result = subprocess.run(
+            args, capture_output=True, timeout=30, env={**os.environ, "LC_ALL": "C"}
+        )
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"{args[0]} timed out") from None
+    if result.returncode:
+        detail = "" if "-opw" in args or "-upw" in args else result.stderr.decode("utf-8", errors="replace").strip()
+        raise ValueError(f"{args[0]} failed ({result.returncode}) {detail}".rstrip())
     return result.stdout
 
 
-def page_text(path):
-    text = poppler("pdftotext", "-enc", "UTF-8", path, "-").decode("utf-8")
+def page_text(path, *options):
+    text = poppler("pdftotext", *options, "-enc", "UTF-8", path, "-").decode("utf-8")
     pages = text.split("\f")
     require(pages[-1] == "", f"{path.name}: missing final Poppler page boundary")
     return [page.strip() for page in pages[:-1]]
 
 
-def raster(path, page):
+def raster(path, page, *options):
     number = str(page)
-    ppm = poppler("pdftoppm", "-f", number, "-l", number, "-singlefile", "-r", "72", "-cropbox", path)
+    ppm = poppler("pdftoppm", *options, "-f", number, "-l", number, "-singlefile", "-r", "72", "-cropbox", path)
     header = re.match(rb"P6\n(\d+) (\d+)\n255\n", ppm)
     require(header, f"{path.name} page {page}: unexpected Poppler raster header")
     width, height = (int(value) for value in header.groups())
@@ -89,6 +91,35 @@ def check_office_workflow(directory):
                 f"{path.name} page {page}: unexpected CropBox {coordinates}",
             )
     print("Poppler checked 120-page office workflow order and all 112 final CropBoxes")
+
+
+def check_password_copies(directory):
+    source = directory / "password-source.pdf"
+    restored = directory / "password-removed.pdf"
+    expected = page_text(source)
+    require(expected == ["Printed invoice", "Second sheet"], "Invalid password fixture")
+    originals = [raster(source, page) for page in (1, 2)]
+    for revision, flags in enumerate([
+        "print:yes copy:no change:no addNotes:no",
+        "print:no copy:yes change:no addNotes:no",
+        "print:no copy:no change:yes addNotes:yes",
+    ], start=1):
+        path = directory / f"password-copy-{revision}.pdf"
+        # Only the generated labels from the synthetic Rust fixture are accepted here.
+        info = poppler("pdfinfo", "-upw", f"reader fixture {revision}", path).decode("utf-8")
+        require(re.search(r"^Encrypted:\s+yes\s+", info, re.MULTILINE), f"{path.name}: missing encryption")
+        require(flags in info and "algorithm:AES-256" in info, f"{path.name}: unexpected permissions or cipher")
+        owner = ("-opw", f"owner fixture {revision}")
+        require(page_text(path, *owner) == expected, f"{path.name}: changed encrypted text")
+        for page, before in enumerate(originals, start=1):
+            require(raster(path, page, *owner) == before, f"{path.name}: changed pixels on page {page}")
+
+    info = poppler("pdfinfo", restored).decode("utf-8")
+    require(re.search(r"^Encrypted:\s+no\s*$", info, re.MULTILINE), "Restored copy is still encrypted")
+    require(page_text(restored) == expected, "Removing protection changed text")
+    for page, before in enumerate(originals, start=1):
+        require(raster(restored, page) == before, f"Removing protection changed pixels on page {page}")
+    print("Poppler verified three AES-256 copies, permissions, text and pixels through password removal")
 
 
 def check_searchable_ocr(directory):
@@ -331,7 +362,7 @@ def check_batch(directory, executable):
 if __name__ == "__main__":
     try:
         directory = Path(sys.argv[1])
-        for check in (check_office_workflow, check_searchable_ocr, check_annotation, check_form, check_redaction):
+        for check in (check_office_workflow, check_password_copies, check_searchable_ocr, check_annotation, check_form, check_redaction):
             check(directory)
         check_batch(directory, Path(sys.argv[2]).resolve(strict=True))
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:

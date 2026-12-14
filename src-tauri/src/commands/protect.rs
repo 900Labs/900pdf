@@ -4,6 +4,8 @@
 //! are rasterized, redaction rectangles are burned into the bitmap, and the
 //! original page content/resources are replaced before saving a new PDF.
 
+mod passwords;
+
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -95,7 +97,7 @@ pub struct MetadataWriteResult {
     pub removed_object_count: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PasswordProtectionOptions {
     pub user_password: Option<String>,
@@ -625,40 +627,49 @@ fn check_copy_destination(source: &Path, destination: &Path) -> AppResult<()> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn password_protect_pdf(
-    _state: tauri::State<'_, AppState>,
-    _doc_id: String,
-    _options: PasswordProtectionOptions,
-    _output_path: String,
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    options: PasswordProtectionOptions,
+    output_path: String,
 ) -> AppResult<SecurityOperationResult> {
-    Err(unsupported_security_error())
+    passwords::write_copy(
+        &state,
+        &doc_id,
+        passwords::Action::Protect(&options),
+        output_path,
+    )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_pdf_password(
-    _state: tauri::State<'_, AppState>,
-    _doc_id: String,
-    _owner_password: Option<String>,
-    _output_path: String,
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    owner_password: Option<String>,
+    output_path: String,
 ) -> AppResult<SecurityOperationResult> {
-    Err(unsupported_security_error())
+    passwords::write_copy(
+        &state,
+        &doc_id,
+        passwords::Action::Remove(owner_password.as_deref()),
+        output_path,
+    )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn change_pdf_password(
-    _state: tauri::State<'_, AppState>,
-    _doc_id: String,
-    _current_owner_password: Option<String>,
-    _options: PasswordProtectionOptions,
-    _output_path: String,
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    current_owner_password: Option<String>,
+    options: PasswordProtectionOptions,
+    output_path: String,
 ) -> AppResult<SecurityOperationResult> {
-    Err(unsupported_security_error())
-}
-
-fn unsupported_security_error() -> AppError {
-    AppError::InvalidInput(
-        "Password protection and PDF permission changes are not available in this build because the current PDF writer stack does not support writing encrypted PDFs.".to_string(),
+    passwords::write_copy(
+        &state,
+        &doc_id,
+        passwords::Action::Change(current_owner_password.as_deref(), &options),
+        output_path,
     )
 }
 

@@ -35,6 +35,8 @@ mod form_thumbnails;
 mod office_workflow;
 #[path = "native_pdf_smoke/output_safety.rs"]
 mod output_safety;
+#[path = "native_pdf_smoke/password_copies.rs"]
+mod password_copies;
 #[path = "native_pdf_smoke/pdfium_worker.rs"]
 mod pdfium_worker;
 #[path = "native_pdf_smoke/redaction.rs"]
@@ -836,6 +838,7 @@ fn native_pdf_command_smoke_opens_renders_searches_and_exports_real_pdf() {
     ordinary_save_preserves_an_external_source_replacement(state.clone(), &temp_dir);
     ordinary_save_preserves_encryption(state.clone(), &temp_dir);
     encryption::run(state.clone(), &temp_dir);
+    password_copies::run(state.clone(), &temp_dir);
     racing_open_and_save_agree_on_destination(state.clone(), &temp_dir);
     identical_files_keep_independent_sessions(state.clone(), &temp_dir);
     run_open_render_search_export_smoke(state.clone(), &temp_dir);
@@ -2093,17 +2096,6 @@ fn run_protect_smoke(state: tauri::State<'_, AppState>, temp_dir: &Path) {
     )
     .expect("metadata scrub should save a copy");
     assert!(scrub_result.scrubbed);
-
-    assert!(
-        protect::password_protect_pdf(
-            state.clone(),
-            opened.doc_id.clone(),
-            protect::PasswordProtectionOptions::default(),
-            path_string(&temp_dir.join("unsupported-password.pdf")),
-        )
-        .is_err(),
-        "password encryption should not be reported as supported without writer support"
-    );
 
     file::close_document(state.clone(), opened.doc_id).expect("source should close");
 

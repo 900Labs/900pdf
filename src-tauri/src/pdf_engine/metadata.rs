@@ -32,6 +32,15 @@ pub struct OutlineEntry {
     pub children: Vec<OutlineEntry>,
 }
 
+/// The current bindings name only revisions 2 through 4. A modern encrypted
+/// document can open normally but still report an unknown security revision.
+pub(crate) fn is_protected(doc: &PdfDocument<'_>) -> bool {
+    !matches!(
+        doc.permissions().security_handler_revision(),
+        Ok(PdfSecurityHandlerRevision::Unprotected)
+    )
+}
+
 pub fn get_metadata(handle: &DocumentHandle) -> AppResult<DocumentMetadata> {
     let file_size_bytes = std::fs::metadata(&handle.path)
         .map(|m| m.len())
@@ -43,11 +52,7 @@ pub fn get_metadata(handle: &DocumentHandle) -> AppResult<DocumentMetadata> {
 
         let page_count = doc.pages().len() as u32;
 
-        let is_encrypted = match doc.permissions().security_handler_revision() {
-            Ok(PdfSecurityHandlerRevision::Unprotected) => false,
-            Ok(_) => true,
-            Err(_) => false,
-        };
+        let is_encrypted = is_protected(doc);
 
         Ok(DocumentMetadata {
             title: get_tag(PdfDocumentMetadataTagType::Title),

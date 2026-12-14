@@ -161,8 +161,7 @@
       "metadataUpdated": "Saved metadata-updated PDF copy.",
       "errorUpdateMetadata": "Could not update metadata.",
       "metadataScrubbed": "Saved metadata-scrubbed PDF copy.",
-      "errorScrubMetadata": "Could not scrub metadata.",
-      "passwordProtectionUnsupported": "Password protection output is not available in this build."
+      "errorScrubMetadata": "Could not scrub metadata."
     },
     "ocr": {
       "engine": "Engine",
@@ -476,7 +475,29 @@
     "passwordProtect": "Password Protect",
     "setPassword": "Set Password",
     "removePassword": "Remove Password",
-    "permissions": "Permissions"
+    "permissions": "Permissions",
+    "changePassword": "Change Password and Permissions",
+    "currentOwner": "Current owner password",
+    "newOpen": "New open password",
+    "newOwner": "New owner password",
+    "protectHelp": "Use different passwords for opening the copy and managing it. Keep the owner password private. You’ll need it to change or remove protection.",
+    "removeHelp": "Anyone with the new copy can open it without a password. The original stays protected.",
+    "savedContent": "Only saved PDF content is copied. To include edits, save them and reopen the saved PDF before continuing.",
+    "allowPrinting": "Allow printing",
+    "allowCopying": "Allow copying",
+    "allowModification": "Allow changes",
+    "viewerLimits": "These permissions replace previous settings. Some PDF readers ignore them.",
+    "invalidPassword": "Use a nonblank password of at most 127 UTF-8 bytes. Avoid control characters and special character variants.",
+    "samePassword": "Choose different open and owner passwords.",
+    "ownerRejected": "Check the current owner password and try again.",
+    "sourceChanged": "The document changed. Open the Protect menu again.",
+    "invalidCopy": "Check the PDF, passwords and destination. Changing or removing protection requires AES-256 revision 6.",
+    "saveFailed": "Could not save the PDF copy. Try a different destination.",
+    "saving": "Saving PDF copy…",
+    "protectedSaved": "Protected PDF saved.",
+    "unprotectedSaved": "Unprotected PDF saved.",
+    "chooseCopy": "Choose a different file to keep the original PDF intact.",
+    "saveCopy": "Save copy"
   },
   "export": {
     "exportAsImage": "Export as Image",

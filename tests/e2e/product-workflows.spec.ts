@@ -9,10 +9,11 @@ const preview =
 async function openSample(
   page: Page,
   savePath: string | null,
-  results: Record<string, unknown> = {}
+  results: Record<string, unknown> = {},
+  encrypted = false
 ) {
   await page.addInitScript(
-    ({ id, preview, savePath, results }) => {
+    ({ id, preview, savePath, results, encrypted }) => {
       const calls: { command: string; args: Record<string, unknown> }[] = []
       Object.assign(window, {
         workflowCalls: calls,
@@ -22,7 +23,31 @@ async function openSample(
           unregisterCallback() {},
           metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
           async invoke(command: string, args: Record<string, unknown> = {}) {
-            calls.push({ command, args })
+            if (
+              ['change_pdf_password', 'remove_pdf_password', 'password_protect_pdf'].includes(
+                command
+              )
+            ) {
+              // Keep credentials out of the recorded command history, even in a synthetic test.
+              const options = args.options as Record<string, unknown> | undefined
+              const current = args.currentOwnerPassword ?? args.ownerPassword
+              calls.push({
+                command,
+                args: {
+                  docId: args.docId,
+                  outputPath: args.outputPath,
+                  authorized: current === 'fixture-current',
+                  distinct:
+                    options?.ownerPassword === 'fixture-owner' &&
+                    options?.userPassword === 'fixture-open',
+                  print: options?.allowPrinting,
+                  copy: options?.allowCopying,
+                  modify: options?.allowModification,
+                },
+              })
+            } else {
+              calls.push({ command, args })
+            }
             if (Object.hasOwn(results, command)) return results[command]
             switch (command) {
               case 'get_api_contract_manifest':
@@ -53,7 +78,7 @@ async function openSample(
                   pageCount: 1,
                   fileSize: 1234,
                   hasForms: false,
-                  isEncrypted: false,
+                  isEncrypted: encrypted,
                   pdfVersion: '1.7',
                 }
               case 'get_page_dimensions':
@@ -72,7 +97,7 @@ async function openSample(
         },
       })
     },
-    { id, preview, savePath, results }
+    { id, preview, savePath, results, encrypted }
   )
   await page.goto('/')
   await page.locator('.welcome-screen .welcome-open-btn').click()
@@ -190,6 +215,9 @@ test('saves a searchable copy with multiple languages and a page selection', asy
   await expect(dialog.getByRole('checkbox', { name: 'eng' })).toBeChecked()
   await dialog.getByRole('checkbox', { name: 'fra' }).check()
   const pages = dialog.getByRole('textbox', { name: /pages/i })
+  await pages.press('Control+w')
+  await expect(dialog).toBeVisible()
+  expect(await calls(page, 'close_document')).toHaveLength(0)
   await pages.fill('1')
   await dialog.getByRole('button', { name: 'Save copy' }).click()
   await expect
@@ -228,3 +256,53 @@ test('a document that already has text does not get a false save confirmation', 
   await expect(page.getByText('No new text was found.')).toBeVisible()
   await expect(page.getByText('Searchable PDF saved.', { exact: true })).toHaveCount(0)
 })
+
+for (const [action, command] of [
+  ['Password Protect', 'password_protect_pdf'],
+  ['Change Password and Permissions', 'change_pdf_password'],
+  ['Remove Password', 'remove_pdf_password'],
+]) {
+  test(`saves a separate copy from Protect using ${action}`, async ({ page }) => {
+    const encrypted = command !== 'password_protect_pdf'
+    const remove = command === 'remove_pdf_password'
+    const outputPath = 'copy.pdf'
+    await openSample(page, outputPath, { [command]: { supported: true, outputPath } }, encrypted)
+    await page.getByRole('button', { name: 'Protect', exact: true }).hover()
+    await page.getByRole('button', { name: action, exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: action })
+    await expect(dialog).toBeVisible()
+    const save = dialog.getByRole('button', { name: 'Save copy' })
+    await expect(save).toBeDisabled()
+    await dialog.locator('input[type="password"]').first().press('Control+w')
+    await expect(dialog).toBeVisible()
+    expect(await calls(page, 'close_document')).toHaveLength(0)
+    if (encrypted) {
+      await dialog.getByLabel('Current owner password').fill('fixture-current')
+    }
+    if (!remove) {
+      await dialog.getByLabel('New open password').fill('fixture-open')
+      await dialog.getByLabel('New owner password').fill('fixture-owner')
+      await dialog.getByLabel('Allow printing').check()
+    }
+    await expect(dialog.locator('input[type="password"]')).toHaveCount(
+      Number(encrypted) + (remove ? 0 : 2)
+    )
+    await save.click()
+    await expect
+      .poll(() => calls(page, command))
+      .toMatchObject([
+        {
+          docId: id,
+          outputPath,
+          authorized: encrypted,
+          distinct: !remove,
+          ...(remove ? {} : { print: true, copy: false, modify: false }),
+        },
+      ])
+    await expect(dialog).toHaveCount(0)
+    await expect(
+      page.getByText(remove ? 'Unprotected PDF saved.' : 'Protected PDF saved.', { exact: true })
+    ).toBeVisible()
+    await expect(page.locator('input[type="password"]')).toHaveCount(0)
+  })
+}

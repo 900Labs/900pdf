@@ -81,7 +81,7 @@
 - Redaction marks are not normal annotations at export time. Keep them excluded from regular flattening paths; otherwise "flatten annotations" can create a dangerous cosmetic black-box PDF that still contains selectable sensitive text.
 - Secure redaction output needs a destructive saved-copy path. Rasterizing redacted pages to image-only page content is an acceptable local baseline when arbitrary PDF content-stream surgery would be riskier, but native smoke must prove the secret is not searchable, not extractable, and absent from raw saved bytes.
 - Page boxes matter for redaction burn-in. Search and annotation bounds are page-local, while PDF content can live under a non-zero CropBox/MediaBox origin; replacement image content must draw at the page box `left`/`bottom` origin and tests should include non-zero CropBox pages plus rendered-pixel checks.
-- Be explicit about PDF security limits. Current `lopdf` support can read/decrypt some existing encrypted PDFs, but this build cannot write newly encrypted password-protected PDFs; the UI and API must surface unsupported security output rather than pretending permission flags are enforceable security.
+- Verify encrypted copies in a second reader. Confirm the owner password before changing protection, refuse unrecognized encryption and keep ordinary Save As byte-identical. Treat permission flags as reader requests.
 
 ## OCR and scanned PDFs
 

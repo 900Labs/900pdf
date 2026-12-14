@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte'
   import SearchablePdf from './toolbar/SearchablePdf.svelte'
+  import PasswordCopy, { type PasswordMode } from './toolbar/PasswordCopy.svelte'
   import type { OpenDocument } from '$lib/domain/document/contracts.js'
   import { save as saveDialog } from '@tauri-apps/plugin-dialog'
   import { toApiError } from '$lib/api/core/errors.js'
@@ -159,7 +160,8 @@
   let signingOptionsError = $state<string | null>(null)
   let isFlattening = $state<boolean>(false)
   let isOcrRunning = $state<boolean>(false)
-  let searchablePdf = $state.raw<{
+  let copyDialog = $state.raw<{
+    mode: 'ocr' | PasswordMode
     source: Pick<OpenDocument, 'docId' | 'fileName' | 'filePath' | 'pageCount'>
     opener: HTMLButtonElement | null
   } | null>(null)
@@ -181,7 +183,8 @@
   })
 
   const hasDoc = $derived(documentStore.hasDocument)
-  const canUseHistoryControls = $derived(!showPrintOptions && !showSigningOptions && !searchablePdf)
+  const encrypted = $derived(documentStore.activeDocument?.isEncrypted)
+  const canUseHistoryControls = $derived(!showPrintOptions && !showSigningOptions && !copyDialog)
 
   function createToolbarActionContext(): ToolbarActionContext {
     return {
@@ -916,10 +919,6 @@
     }
   }
 
-  function passwordProtectionUnsupported(): void {
-    toastStore.toastError(t('toolbar.protect.passwordProtectionUnsupported'))
-  }
-
   function promptOcrLanguage(): string | null {
     const language = window.prompt(t('toolbar.ocr.promptLanguage'), 'eng')
     if (language === null) return null
@@ -1101,11 +1100,12 @@
     }
   }
 
-  function openSearchablePdf(event: MouseEvent): void {
+  function openCopyDialog(event: MouseEvent, mode: 'ocr' | PasswordMode): void {
     const active = documentStore.activeDocument
-    if (!active || isOcrRunning || searchablePdf) return
+    if (!active || isOcrRunning || copyDialog) return
     const { docId, fileName, filePath } = active
-    searchablePdf = {
+    copyDialog = {
+      mode,
       source: { docId, fileName, filePath, pageCount: documentStore.pageCount },
       opener: optionsDialogOpener(event),
     }
@@ -1465,12 +1465,24 @@
         <div class="menu-divider"></div>
         <section class="menu-section">
           <span class="menu-heading">{t('toolbar.protect.security')}</span>
-          <button class="menu-action" onclick={passwordProtectionUnsupported} disabled={!hasDoc}>
-            {t('security.passwordProtect')}
+          <button
+            class="menu-action"
+            aria-haspopup="dialog"
+            onclick={event => openCopyDialog(event, encrypted ? 'change' : 'protect')}
+            disabled={!hasDoc || isOcrRunning || !!copyDialog}
+          >
+            {encrypted ? t('security.changePassword') : t('security.passwordProtect')}
           </button>
-          <button class="menu-action" onclick={passwordProtectionUnsupported} disabled={!hasDoc}>
-            {t('security.permissions')}
-          </button>
+          {#if encrypted}
+            <button
+              class="menu-action"
+              aria-haspopup="dialog"
+              onclick={event => openCopyDialog(event, 'remove')}
+              disabled={isOcrRunning || !!copyDialog}
+            >
+              {t('security.removePassword')}
+            </button>
+          {/if}
         </section>
       </div>
     </div>
@@ -1506,8 +1518,8 @@
           <span class="menu-heading">{t('toolbar.ocr.searchablePdf')}</span>
           <button
             class="menu-action"
-            onclick={openSearchablePdf}
-            disabled={!hasDoc || isOcrRunning || !!searchablePdf}
+            onclick={event => openCopyDialog(event, 'ocr')}
+            disabled={!hasDoc || isOcrRunning || !!copyDialog}
             aria-haspopup="dialog"
           >
             {t('toolbar.ocr.saveSearchable')}
@@ -1790,12 +1802,19 @@
   </div>
 </div>
 
-{#if searchablePdf}
+{#if copyDialog?.mode === 'ocr'}
   <SearchablePdf
-    source={searchablePdf.source}
-    opener={searchablePdf.opener}
+    source={copyDialog.source}
+    opener={copyDialog.opener}
     parsePages={parseStrictPageList}
-    onclose={() => (searchablePdf = null)}
+    onclose={() => (copyDialog = null)}
+  />
+{:else if copyDialog}
+  <PasswordCopy
+    mode={copyDialog.mode}
+    source={copyDialog.source}
+    opener={copyDialog.opener}
+    onclose={() => (copyDialog = null)}
   />
 {/if}
 

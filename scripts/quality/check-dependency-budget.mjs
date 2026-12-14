@@ -7,7 +7,7 @@ const repoRoot = process.cwd()
 
 const MAX_DIRECT_RUNTIME_DEPS = 6
 const MAX_OPTIONAL_DEPS = 8
-const MAX_DIRECT_RUST_RUNTIME_DEPS = 15
+const MAX_DIRECT_RUST_RUNTIME_DEPS = 16
 const BANNED_RUNTIME_DEPS = [
   'react',
   'react-dom',
@@ -33,9 +33,10 @@ const BANNED_RUST_RUNTIME_DEPS = [
 const ALLOWED_RUST_RUNTIME_DEPS = new Map([
   ['chrono', 'annotation and recent-file timestamps'],
   ['env_logger', 'desktop log initialization'],
+  ['getrandom', 'operating system randomness for protected PDF copies'],
   ['image', 'PNG, JPEG and TIFF page export encoding'],
   ['log', 'shared Rust logging facade'],
-  ['lopdf', 'pure PDF object graph edits for merge, split, delete, rotate, and reorder'],
+  ['lopdf', 'PDF structure edits and encrypted copies'],
   ['pdfium-render', 'PDFium binding for open, render, search, and export workflows'],
   ['regex', 'bounded redaction target search for emails, phone-like text, and custom patterns'],
   ['rusqlite', 'local SQLite storage for annotations, bookmarks, settings, and recent files'],

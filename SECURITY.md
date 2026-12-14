@@ -57,7 +57,11 @@ SQLite can create journal files alongside the database. Saves and exports can cr
 
 ### Password-protected PDFs
 
-The password prompt passes the entered text through the WebView and Tauri IPC to the Rust open command and PDFium. 900PDF does not intentionally write that password to SQLite or diagnostic logs. The frontend and native libraries can hold transient copies in process memory, and erasure of those copies is not guaranteed.
+The password dialogs pass entered text through the WebView and Tauri IPC to native code for opening or saving the PDF. 900PDF does not intentionally write these passwords to SQLite or diagnostic logs. The frontend and native libraries can hold transient copies in process memory, and erasure of those copies is not guaranteed.
+
+The Protect menu writes separate files. The original, local notes and bookmarks remain as they were. Save the intended edits, apply pending redactions and reopen the resulting PDF before protecting it. Removing protection creates a readable copy and can create an unencrypted temporary file in its destination folder. Choose a private destination.
+
+Opening a protected copy requires a password. The owner password allows changes to protection. Printing, copying and modification flags rely on reader cooperation. They cannot prevent a reader from reproducing visible information.
 
 ### Native access and parsing
 

@@ -2,7 +2,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use lopdf::{Document, Object};
+use lopdf::Document;
 use pdfium_render::prelude::PdfRenderConfig;
 
 use super::{
@@ -10,7 +10,7 @@ use super::{
     AppError, AppResult, AppState, OcrOptions, OcrScratch, OcrSearchablePdfResult, PendingOutput,
 };
 use crate::commands::output_safety::guard_outputs;
-use crate::commands::pdf_write::load_open_unencrypted_pdf_for_write;
+use crate::commands::pdf_write::{load_open_unencrypted_pdf_for_write, reject_pending_redactions};
 use crate::commands::policy::{
     enforce_ocr_allowed, enforce_path_allowed, enforce_resolved_path_allowed,
 };
@@ -92,11 +92,7 @@ pub(super) fn export(
             "Could not match PDF pages to the scan.".into(),
         ));
     }
-    for &page in &pages {
-        if has_redaction(&document, page).map_err(layer::pdf_error)? {
-            return Err(pending_redactions());
-        }
-    }
+    reject_pending_redactions(state, &handle, Some(&document))?;
 
     let mut added = 0;
     let mut skipped = 0;
@@ -145,53 +141,11 @@ pub(super) fn export(
     })
 }
 
-fn pending_redactions() -> AppError {
-    AppError::InvalidInput(
-        "Apply pending redactions and reopen the redacted PDF before creating a searchable copy."
-            .into(),
-    )
-}
-
 fn check_for_export(state: &AppState, handle: &DocumentHandle, target: &Path) -> AppResult<()> {
     enforce_ocr_allowed(&state.app_data_dir)?;
     enforce_path_allowed(&state.app_data_dir, &handle.path, "OCR source")?;
     enforce_resolved_path_allowed(&state.app_data_dir, target, "OCR searchable PDF output")?;
-    let db = state
-        .db
-        .lock()
-        .map_err(|_| AppError::Database("Database mutex was poisoned".into()))?;
-    let pending: bool = db.conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM annotations WHERE doc_id = ?1 AND annotation_type = 'Redaction')",
-        [handle.content_id.to_string()],
-        |row| row.get(0),
-    )?;
-    if pending {
-        return Err(pending_redactions());
-    }
-    Ok(())
-}
-
-fn has_redaction(document: &Document, page: lopdf::ObjectId) -> lopdf::Result<bool> {
-    let page = document.get_dictionary(page)?;
-    if !page.has(b"Annots") {
-        return Ok(false);
-    }
-    let annotations = page.get_deref(b"Annots", document)?;
-    if matches!(annotations, Object::Null) {
-        return Ok(false);
-    }
-    for annotation in annotations.as_array()? {
-        let (_, object) = document.dereference(annotation)?;
-        if object
-            .as_dict()?
-            .get_deref(b"Subtype", document)?
-            .as_name()?
-            == b"Redact"
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    reject_pending_redactions(state, handle, None)
 }
 
 fn recognize(
@@ -259,7 +213,6 @@ fn render_size(width: f32, height: f32, dpi: f32) -> AppResult<(i32, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lopdf::dictionary;
 
     #[test]
     fn bounds_both_pixel_count_and_long_edges_before_rendering() {
@@ -267,19 +220,5 @@ mod tests {
         assert!(render_size(1800., 1800., 200.).is_err());
         assert!(render_size(6000., 50., 200.).is_err());
         assert!(render_size(50., f32::NAN, 200.).is_err());
-    }
-
-    #[test]
-    fn detects_unapplied_pdf_marks_in_indirect_annotation_arrays() {
-        let mut document = Document::new();
-        let mark = document.add_object(dictionary! { "Subtype" => "Redact" });
-        let annots = document.add_object(vec![Object::Reference(mark)]);
-        let page = document.add_object(dictionary! { "Annots" => annots });
-        assert!(has_redaction(&document, page).unwrap());
-        document
-            .get_dictionary_mut(mark)
-            .unwrap()
-            .set("Subtype", "Text");
-        assert!(!has_redaction(&document, page).unwrap());
     }
 }
