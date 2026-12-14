@@ -467,6 +467,7 @@
       registered.push(await listen('desktop-close-requested', () => void closeWindowFromUi()))
       registered.push(
         await listen('desktop-close-tab-requested', () => {
+          if (hasModal || toolbarDialogOpen()) return
           if (hasDocument) void closeDocumentFromUi()
           else void closeWindowFromUi()
         })
@@ -496,13 +497,18 @@
       return
     // Close must work while focus is in a form control, before its key handlers run.
     event.preventDefault()
-    if (!hasModal) void closeDocumentFromUi()
+    if (!hasModal && !toolbarDialogOpen()) void closeDocumentFromUi()
+  }
+
+  function toolbarDialogOpen(): boolean {
+    // Toolbar dialogs live outside the shell modal store. Capture-phase close
+    // shortcuts and native tab requests can arrive before their key handlers.
+    return !!document.querySelector('[role="dialog"][aria-modal="true"], dialog[open]')
   }
 
   function canApplyAnnotationHistory(command: AnnotationHistoryCommand): boolean {
     const available = command === 'undo' ? canUndoAnnotation : canRedoAnnotation
-    // Toolbar dialogs live outside the shell modal store.
-    return available && !document.querySelector('[role="dialog"][aria-modal="true"], dialog[open]')
+    return available && !toolbarDialogOpen()
   }
 
   async function applyAnnotationHistory(command: AnnotationHistoryCommand): Promise<void> {

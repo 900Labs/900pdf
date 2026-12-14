@@ -8,7 +8,7 @@ use std::path::Path;
 
 const FIRST_PAGE: &str = "Protected first page";
 
-fn write_protected_fixture(path: &Path, user_password: &str) {
+fn write_protected_fixture(path: &Path, user_password: &str, owner_password: &str) {
     write_text_pdf(path, &[FIRST_PAGE, "Protected second page"]);
     let mut document = Document::load(path).unwrap();
     let id = Object::String(
@@ -18,7 +18,7 @@ fn write_protected_fixture(path: &Path, user_password: &str) {
     document.trailer.set("ID", vec![id.clone(), id]);
     let encryption = EncryptionState::try_from(EncryptionVersion::V2 {
         document: &document,
-        owner_password: "test-owner",
+        owner_password,
         user_password,
         key_length: 128,
         permissions: Permissions::PRINTABLE,
@@ -49,7 +49,8 @@ pub(super) fn run(state: tauri::State<'_, AppState>, temp_dir: &Path) {
         let fresh = workspace.join("never-created.pdf");
         let split_dir = workspace.join("split");
         fs::create_dir(&split_dir).unwrap();
-        write_protected_fixture(&encrypted, password);
+        let owner = uuid::Uuid::new_v4().simple().to_string();
+        write_protected_fixture(&encrypted, password, &owner);
         write_text_pdf(&unencrypted, &["Unencrypted first input"]);
         write_text_pdf(&sentinel, &["Previous output must survive"]);
         let encrypted_bytes = fs::read(&encrypted).unwrap();
@@ -74,6 +75,20 @@ pub(super) fn run(state: tauri::State<'_, AppState>, temp_dir: &Path) {
         let inputs = || vec![path_string(&unencrypted), path_string(&encrypted)];
         let ranges = || vec![edit::PageRange { start: 0, end: 0 }];
 
+        // The password writer supports verified revision 6 owners only.
+        // A legacy input must remain protected even when it opens automatically.
+        assert!(
+            protect::remove_pdf_password(state.clone(), doc(), Some(owner.clone()), output())
+                .is_err()
+        );
+        assert!(protect::change_pdf_password(
+            state.clone(),
+            doc(),
+            Some(owner),
+            super::password_copies::options(2),
+            output(),
+        )
+        .is_err());
         assert_rejected(
             "Merge with encrypted second input",
             edit::merge_pdfs(state.clone(), inputs(), output()),

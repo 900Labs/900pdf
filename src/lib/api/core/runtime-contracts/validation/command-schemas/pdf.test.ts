@@ -534,6 +534,31 @@ describe('PDF command schemas', () => {
     ).toBe(true)
   })
 
+  it('accepts protected copies and requires explicit permission and owner fields', () => {
+    const base = { docId: 'doc-1', outputPath: 'copy.pdf' }
+    const options = {
+      userPassword: crypto.randomUUID(),
+      ownerPassword: crypto.randomUUID(),
+      allowPrinting: true,
+      allowCopying: false,
+      allowModification: true,
+    }
+    const currentOwnerPassword = crypto.randomUUID()
+    const protect = PDF_COMMAND_SCHEMAS.password_protect_pdf
+    const change = PDF_COMMAND_SCHEMAS.change_pdf_password
+    const remove = PDF_COMMAND_SCHEMAS.remove_pdf_password
+    expect(protect.args({ ...base, options })).toBe(true)
+    expect(protect.args({ ...base, options: { ...options, allowPrinting: 1 } })).toBe(false)
+    expect(change.args({ ...base, options, currentOwnerPassword })).toBe(true)
+    expect(change.args({ ...base, options })).toBe(false)
+    expect(remove.args({ ...base, ownerPassword: currentOwnerPassword })).toBe(true)
+    expect(remove.args({ ...base, currentOwnerPassword })).toBe(false)
+    for (const schema of [protect, change, remove]) {
+      expect(schema.result({ outputPath: base.outputPath, supported: true })).toBe(true)
+      expect(schema.result({ outputPath: base.outputPath })).toBe(false)
+    }
+  })
+
   it('validates OCR command contracts', () => {
     expect(PDF_COMMAND_SCHEMAS.inspect_ocr_availability.args(undefined)).toBe(true)
     expect(

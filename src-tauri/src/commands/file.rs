@@ -32,13 +32,12 @@ use std::io::Seek;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use pdfium_render::prelude::PdfSecurityHandlerRevision;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 use crate::commands::output_safety::{publish_no_clobber, resolve_output, same_file};
 use crate::commands::path_validation::validate_pdf_source_path;
-use crate::commands::pdf_write::{has_pdf_encryption, load_unencrypted_pdf_for_write};
+use crate::commands::pdf_write::load_unencrypted_pdf_for_write;
 use crate::commands::policy::enforce_resolved_path_allowed;
 use crate::pdf_engine::renderer::digest_source_file;
 use crate::pdf_engine::{metadata, DocumentHandle};
@@ -368,23 +367,21 @@ pub fn save_file(
     let staging = SaveStagingFile::new(&output)?;
     let staged_path = staging.path.clone();
     let (source_encrypted, page_count) = handle.with_document(move |doc| {
-        let source_encrypted = match doc.permissions().security_handler_revision() {
-            Ok(PdfSecurityHandlerRevision::Unprotected) => false,
-            Ok(_) => true,
-            Err(error) => {
-                return Err(AppError::PdfEngine(format!(
-                    "Cannot determine document encryption before saving: {error:?}"
-                )))
-            }
-        };
-        doc.save_to_file(&staged_path).map_err(|e| {
-            AppError::FileSystem(format!(
-                "Failed to save document to '{}': {:?}",
-                output_path, e
-            ))
-        })?;
+        let source_encrypted = metadata::is_protected(doc);
+        if !source_encrypted {
+            doc.save_to_file(&staged_path).map_err(|e| {
+                AppError::FileSystem(format!(
+                    "Failed to save document to '{}': {:?}",
+                    output_path, e
+                ))
+            })?;
+        }
         Ok((source_encrypted, doc.pages().len() as usize))
     })?;
+
+    if source_encrypted {
+        stage_protected_copy(source_path, &staging.path, handle.content_id)?;
+    }
 
     // The source is still open in PDFium. Never truncate the destination until
     // a complete copy has been written and all output processing has succeeded.
@@ -399,15 +396,6 @@ pub fn save_file(
         if !annotations.is_empty() || !owned_ids.is_empty() {
             return Err(AppError::InvalidInput(
                 "Saving local annotations into an encrypted PDF is not supported".to_string(),
-            ));
-        }
-        let saved = lopdf::Document::load(&staging.path).map_err(|error| {
-            AppError::PdfEngine(format!("Cannot verify saved PDF encryption: {error}"))
-        })?;
-        if !has_pdf_encryption(&saved) {
-            return Err(AppError::PdfEngine(
-                "Save would remove the document's encryption; the original was preserved"
-                    .to_string(),
             ));
         }
     } else if !annotations.is_empty() || !owned_ids.is_empty() {
@@ -769,6 +757,40 @@ fn transfer_document_metadata(
     } else {
         crate::storage::migrate_doc_identity(db, &previous, &new_content.to_string(), index_map)
     }
+}
+
+fn stage_protected_copy(
+    source_path: &Path,
+    staged_path: &Path,
+    expected: uuid::Uuid,
+) -> AppResult<()> {
+    // A protected Save As is an exact copy. Rewriting with PDFium can
+    // change the encryption revision or lose permissions. Stream the
+    // verified source and check the staged bytes before publication.
+    if !fs::symlink_metadata(source_path)?.is_file() {
+        return Err(AppError::FileSystem(
+            "The source PDF changed on disk".into(),
+        ));
+    }
+    let mut source = fs::File::open(source_path)?;
+    if digest_source_file(&mut source, source_path)? != expected {
+        return Err(AppError::FileSystem(
+            "The source PDF changed on disk".into(),
+        ));
+    }
+    source.rewind()?;
+    let mut stage = OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(staged_path)?;
+    std::io::copy(&mut source, &mut stage)?;
+    drop(stage);
+    if crate::pdf_engine::renderer::document_id_from_file(staged_path)? != expected {
+        return Err(AppError::FileSystem(
+            "The protected copy differs from the open PDF".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn require_source_identity(

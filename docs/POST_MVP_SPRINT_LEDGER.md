@@ -1168,3 +1168,15 @@ test command with `TMPDIR="$PWD/.tmp"`.
 - Native and independent reader tests cover cropped and rotated scans, mixed
   content, text selection and unchanged page appearance. Browser tests cover
   language selection, page ranges, cancellation and no new text.
+
+### Sprint 3 · Passwords and permissions
+
+- Save protected copies with distinct opening and owner passwords. The
+  permission choices cover printing, copying and changes. The owner password
+  is required to change these settings or remove protection.
+- Use standard AES-256 revision 6 for new files. Decline changes when owner
+  authentication or the encryption format cannot be verified. Ordinary
+  Save As preserves the exact encrypted file without local edits.
+- The native suite opens protected outputs with PDFium and checks changed
+  credentials, aliases, prior destinations, redactions and source revisions.
+  Poppler checks visible pages, text and permission flags independently.

@@ -26,17 +26,21 @@
 
 - Direct runtime npm dependencies: `<= 6`.
 - Optional npm dependencies: `<= 8`.
-- Cross-platform Rust runtime dependencies: `<= 15`.
+- Cross-platform Rust runtime dependencies: `<= 16`.
   - macOS also directly references the same vendored Tao 0.38.0 that Tauri
     uses. Its termination callback protects unsaved forms on Dock Quit.
     This target-specific entry adds no new package or default features.
   - File writers use `same-file` to recognize aliases and hard links on Windows,
     macOS and Linux. It was already in the dependency lockfile. The additional
     work is a file identity check at export time, independent of PDF size.
-  - The current Rust runtime dependency set is budget-full at 15/15, so any new
+  - `getrandom` supplies fresh file encryption bytes from the operating system
+    for each new protected PDF. It is already in the lockfile. A direct call
+    avoids relying on document identifiers or application-generated randomness.
+    The random input size is constant per protected copy.
+  - The current Rust runtime dependency set is budget-full at 16/16, so any new
     direct runtime crate requires removing another crate or documenting a budget
     policy update.
-  - `lopdf` is allowed only for pure PDF structure editing and should keep default features disabled.
+  - `lopdf` is allowed for PDF structure editing and encryption and should keep default features disabled.
 - Banned runtime dependencies (unless policy exception):
   - `react`, `react-dom`, `next`, `vue`, `@angular/core`, `lodash`, `moment`, `three`, `chart.js`
 

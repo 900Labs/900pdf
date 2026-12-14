@@ -45,6 +45,9 @@ const { pdfApiMocks, openDialogMock, saveDialogMock, shellStoreMock, toastStoreM
   () => ({
     pdfApiMocks: {
       applyRedactions: vi.fn(),
+      passwordProtectPdf: vi.fn(),
+      changePdfPassword: vi.fn(),
+      removePdfPassword: vi.fn(),
       analyzeOcrPages: vi.fn(),
       convertImagesToPdf: vi.fn(),
       convertTextFileToPdf: vi.fn(),
@@ -821,6 +824,210 @@ describe('Toolbar searchable PDF', () => {
     expect(document.querySelector('dialog [role=alert]')?.textContent).toBe('OCR failed')
     expect(saveCopy.disabled).toBe(false)
     expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+})
+
+describe('Toolbar password copies', () => {
+  const outputPath = 'copy.pdf'
+  const userPassword = crypto.randomUUID()
+  const ownerPassword = crypto.randomUUID()
+  const currentOwnerPassword = crypto.randomUUID()
+
+  async function openDialog(mode: 'protect' | 'change' | 'remove') {
+    Object.assign(documentStoreMock.activeDocument, {
+      filePath: 'source.pdf',
+      isEncrypted: mode !== 'protect',
+    })
+    saveDialogMock.mockResolvedValue(outputPath)
+    const result = { supported: true, outputPath }
+    pdfApiMocks.passwordProtectPdf.mockResolvedValue(result)
+    pdfApiMocks.changePdfPassword.mockResolvedValue(result)
+    pdfApiMocks.removePdfPassword.mockResolvedValue(result)
+    const component = mountToolbar()
+    const labels = {
+      protect: 'security.passwordProtect',
+      change: 'security.changePassword',
+      remove: 'security.removePassword',
+    }
+    findButton(labels[mode]).click()
+    await tick()
+    expect(document.querySelector('dialog[open]')).not.toBeNull()
+    return component
+  }
+
+  function enterPasswords() {
+    setInputValue('#copy-open', userPassword)
+    setInputValue('#copy-owner', ownerPassword)
+  }
+
+  it.each(['protect', 'change'] as const)(
+    'sends distinct passwords and explicit permissions in %s mode',
+    async mode => {
+      const component = await openDialog(mode)
+      const fields = [...document.querySelectorAll<HTMLInputElement>('dialog input[type=password]')]
+      expect(fields).toHaveLength(mode === 'protect' ? 2 : 3)
+      const action = findButton('security.saveCopy')
+      expect(action.disabled).toBe(true)
+      enterPasswords()
+      await tick()
+      if (mode === 'change') {
+        expect(action.disabled).toBe(true)
+        setInputValue('#copy-current', currentOwnerPassword)
+      }
+      const permissions = [
+        ...document.querySelectorAll<HTMLInputElement>('dialog input[type=checkbox]'),
+      ]
+      expect(permissions).toHaveLength(3)
+      expect(permissions.every(field => !field.checked)).toBe(true)
+      permissions[0].click()
+      permissions[2].click()
+      await tick()
+      action.click()
+      await flushPromises()
+      expect(saveDialogMock).toHaveBeenCalledWith(
+        expect.objectContaining({ defaultPath: 'source_protected.pdf' })
+      )
+      const request = {
+        docId: 'doc-1',
+        outputPath,
+        options: {
+          userPassword,
+          ownerPassword,
+          allowPrinting: true,
+          allowCopying: false,
+          allowModification: true,
+        },
+      }
+      if (mode === 'protect') {
+        expect(pdfApiMocks.passwordProtectPdf).toHaveBeenCalledWith(request)
+        expect(pdfApiMocks.changePdfPassword).not.toHaveBeenCalled()
+      } else {
+        expect(pdfApiMocks.changePdfPassword).toHaveBeenCalledWith({
+          ...request,
+          currentOwnerPassword,
+        })
+        expect(pdfApiMocks.passwordProtectPdf).not.toHaveBeenCalled()
+      }
+      expect(toastStoreMock.toastSuccess).toHaveBeenCalledWith('security.protectedSaved')
+      expect(document.activeElement?.textContent).toBe('toolbar.menu.protect')
+      expect(document.querySelector('dialog')).toBeNull()
+      expect(fields.every(field => !field.value)).toBe(true)
+      expect(localStorage.length).toBe(0)
+      await unmount(component)
+    }
+  )
+
+  it('removes protection only with the current owner password', async () => {
+    const component = await openDialog('remove')
+    expect(document.querySelectorAll('dialog input')).toHaveLength(1)
+    const action = findButton('security.saveCopy')
+    expect(action.disabled).toBe(true)
+    setInputValue('#copy-current', currentOwnerPassword)
+    await tick()
+    action.click()
+    await flushPromises()
+    expect(saveDialogMock).toHaveBeenCalledWith(
+      expect.objectContaining({ defaultPath: 'source_unprotected.pdf' })
+    )
+    expect(pdfApiMocks.removePdfPassword).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      ownerPassword: currentOwnerPassword,
+      outputPath,
+    })
+    expect(toastStoreMock.toastSuccess).toHaveBeenCalledWith('security.unprotectedSaved')
+    await unmount(component)
+  })
+
+  it('rejects invalid and identical passwords before choosing a destination and wipes on cancel', async () => {
+    const component = await openDialog('protect')
+    const action = findButton('security.saveCopy')
+    const field = document.querySelector<HTMLInputElement>('#copy-open')!
+    setInputValue('#copy-open', userPassword)
+    for (const invalid of ['', '  ', userPassword, 'é'.repeat(64), 'x\u0001', 'Ａ']) {
+      setInputValue('#copy-owner', invalid)
+      await tick()
+      expect(action.disabled).toBe(true)
+    }
+    setInputValue('#copy-owner', 'é'.repeat(63) + 'x')
+    await tick()
+    expect(action.disabled).toBe(false)
+    findButton('dialog.cancel').click()
+    await tick()
+    expect(field.value).toBe('')
+    expect(saveDialogMock).not.toHaveBeenCalled()
+    expect(document.querySelector('dialog')).toBeNull()
+    await unmount(component)
+  })
+
+  it('does not export on picker cancellation, source overwrite, or a switch away and back', async () => {
+    const dispose = vi.fn()
+    let notify!: (id: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return dispose
+    })
+    const component = await openDialog('protect')
+    const action = findButton('security.saveCopy')
+    const field = document.querySelector<HTMLInputElement>('#copy-owner')!
+    enterPasswords()
+    await tick()
+    saveDialogMock
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce('source.pdf')
+      .mockImplementationOnce(async () => {
+        notify('doc-2')
+        notify('doc-1')
+        return outputPath
+      })
+    action.click()
+    await flushPromises()
+    expect(action.disabled).toBe(false)
+    action.click()
+    await flushPromises()
+    expect(document.querySelector('dialog [role=alert]')?.textContent).toBe('security.chooseCopy')
+    action.click()
+    await flushPromises()
+    expect(dispose).toHaveBeenCalledOnce()
+    expect(field.value).toBe('')
+    expect(pdfApiMocks.passwordProtectPdf).not.toHaveBeenCalled()
+    expect(toastStoreMock.toastError).toHaveBeenCalledWith('security.sourceChanged')
+    expect(document.querySelector('dialog')).toBeNull()
+    await unmount(component)
+  })
+
+  it('clears fields at dispatch, blocks duplicate writes and never displays native error details', async () => {
+    const component = await openDialog('change')
+    enterPasswords()
+    setInputValue('#copy-current', currentOwnerPassword)
+    let reject!: (error: unknown) => void
+    pdfApiMocks.changePdfPassword.mockReturnValueOnce(
+      new Promise((_, fail) => {
+        reject = fail
+      })
+    )
+    const action = findButton('security.saveCopy')
+    await tick()
+    action.click()
+    action.click()
+    await flushPromises()
+    expect(pdfApiMocks.changePdfPassword).toHaveBeenCalledOnce()
+    expect(action.disabled).toBe(true)
+    expect(document.querySelector('dialog [role=status]')?.textContent).toBe('security.saving')
+    for (const field of document.querySelectorAll<HTMLInputElement>(
+      'dialog input[type=password]'
+    )) {
+      expect(field.value).toBe('')
+    }
+    reject({ code: 'Unauthorized', message: currentOwnerPassword })
+    await flushPromises()
+    expect(document.querySelector('dialog [role=alert]')?.textContent).toBe(
+      'security.ownerRejected'
+    )
+    expect(document.body.textContent).not.toContain(currentOwnerPassword)
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    expect(toastStoreMock.toastError).not.toHaveBeenCalled()
     await unmount(component)
   })
 })

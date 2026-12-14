@@ -144,8 +144,7 @@
       "metadataUpdated": "Copie du PDF avec métadonnées mises à jour enregistrée.",
       "errorUpdateMetadata": "Impossible de mettre à jour les métadonnées.",
       "metadataScrubbed": "Copie du PDF épurée des métadonnées enregistrée.",
-      "errorScrubMetadata": "Impossible de nettoyer les métadonnées.",
-      "passwordProtectionUnsupported": "La sortie protégée par mot de passe n’est pas disponible dans cette version."
+      "errorScrubMetadata": "Impossible de nettoyer les métadonnées."
     },
     "ocr": {
       "engine": "Moteur",
@@ -476,7 +475,29 @@
     "passwordProtect": "Protéger par mot de passe",
     "setPassword": "Définir le mot de passe",
     "removePassword": "Supprimer le mot de passe",
-    "permissions": "Autorisations"
+    "permissions": "Autorisations",
+    "changePassword": "Modifier le mot de passe et les autorisations",
+    "currentOwner": "Mot de passe propriétaire actuel",
+    "newOpen": "Nouveau mot de passe d’ouverture",
+    "newOwner": "Nouveau mot de passe propriétaire",
+    "protectHelp": "Utilisez des mots de passe différents pour ouvrir et gérer la copie. Gardez secret le mot de passe propriétaire. Il vous servira à modifier ou supprimer la protection.",
+    "removeHelp": "Tout le monde pourra ouvrir la copie sans mot de passe. L’original restera protégé.",
+    "savedContent": "Seul le contenu enregistré du PDF est copié. Pour inclure les modifications, enregistrez-les puis rouvrez le PDF enregistré avant de continuer.",
+    "allowPrinting": "Autoriser l’impression",
+    "allowCopying": "Autoriser la copie",
+    "allowModification": "Autoriser les modifications",
+    "viewerLimits": "Ces autorisations remplacent les réglages précédents. Certains lecteurs PDF les ignorent.",
+    "invalidPassword": "Saisissez un mot de passe non vide de 127 octets UTF-8 maximum. Évitez les caractères de contrôle et les variantes spéciales.",
+    "samePassword": "Choisissez deux mots de passe différents pour l’ouverture et le propriétaire.",
+    "ownerRejected": "Vérifiez le mot de passe propriétaire actuel et réessayez.",
+    "sourceChanged": "Le document a changé. Rouvrez le menu Protéger.",
+    "invalidCopy": "Vérifiez le PDF, les mots de passe et la destination. La modification ou la suppression de la protection exige AES-256 révision 6.",
+    "saveFailed": "Impossible d’enregistrer la copie PDF. Choisissez une autre destination.",
+    "saving": "Enregistrement de la copie PDF…",
+    "protectedSaved": "PDF protégé enregistré.",
+    "unprotectedSaved": "PDF sans protection enregistré.",
+    "chooseCopy": "Choisissez un autre fichier pour conserver le PDF original.",
+    "saveCopy": "Enregistrer la copie"
   },
   "export": {
     "exportAsImage": "Exporter en image",

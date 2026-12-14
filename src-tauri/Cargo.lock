@@ -2305,6 +2305,7 @@ version = "1.0.0"
 dependencies = [
  "chrono",
  "env_logger",
+ "getrandom 0.4.2",
  "image",
  "log",
  "lopdf",

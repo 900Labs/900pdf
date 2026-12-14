@@ -10,6 +10,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Protect PDF copies with separate opening and owner passwords. Change
+  permissions or remove protection on supported files with the owner password.
+  Save As preserves the exact encrypted bytes on copies without local edits.
+  The Rust dependency budget increases from 15 to 16 to use the already
+  locked `getrandom` crate directly.
 - Save a searchable PDF copy using installed Tesseract languages. Choose pages
   to recognize while preserving the original page artwork and existing text.
 - Export local annotations, comments and threaded replies as CSV from the

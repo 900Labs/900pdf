@@ -144,8 +144,7 @@
       "metadataUpdated": "Nakala ya PDF yenye metadata iliyosasishwa imehifadhiwa.",
       "errorUpdateMetadata": "Imeshindwa kusasisha metadata.",
       "metadataScrubbed": "Nakala ya PDF yenye metadata iliyofutwa imehifadhiwa.",
-      "errorScrubMetadata": "Imeshindwa kufuta metadata.",
-      "passwordProtectionUnsupported": "Matokeo yaliyolindwa kwa nywani hayapatikani katika toleo hili."
+      "errorScrubMetadata": "Imeshindwa kufuta metadata."
     },
     "ocr": {
       "engine": "Injini",
@@ -476,7 +475,29 @@
     "passwordProtect": "Linda kwa Nenosiri",
     "setPassword": "Weka Nenosiri",
     "removePassword": "Ondoa Nenosiri",
-    "permissions": "Ruhusa"
+    "permissions": "Ruhusa",
+    "changePassword": "Badili nenosiri na ruhusa",
+    "currentOwner": "Nenosiri la sasa la mmiliki",
+    "newOpen": "Nenosiri jipya la kufungua",
+    "newOwner": "Nenosiri jipya la mmiliki",
+    "protectHelp": "Tumia manenosiri tofauti kufungua na kudhibiti nakala. Weka nenosiri la mmiliki kwa siri. Utahitaji nenosiri hilo kubadili au kuondoa ulinzi.",
+    "removeHelp": "Mtu yeyote ataweza kufungua nakala mpya bila nenosiri. Faili asili itabaki imelindwa.",
+    "savedContent": "Maudhui yaliyohifadhiwa ya PDF pekee ndiyo yatakayonakiliwa. Ili kujumuisha mabadiliko, yahifadhi na ufungue tena PDF iliyohifadhiwa kabla ya kuendelea.",
+    "allowPrinting": "Ruhusu uchapishaji",
+    "allowCopying": "Ruhusu kunakili",
+    "allowModification": "Ruhusu mabadiliko",
+    "viewerLimits": "Ruhusa hizi zitachukua nafasi ya mipangilio ya awali. Baadhi ya visomaji PDF huzipuuza.",
+    "invalidPassword": "Tumia nenosiri lisilo tupu la hadi baiti 127 za UTF-8. Epuka vibambo vya udhibiti na maumbo maalumu.",
+    "samePassword": "Chagua manenosiri tofauti ya kufungua na ya mmiliki.",
+    "ownerRejected": "Kagua nenosiri la sasa la mmiliki na ujaribu tena.",
+    "sourceChanged": "Hati imebadilika. Fungua tena menyu ya ulinzi.",
+    "invalidCopy": "Kagua PDF, manenosiri na mahali pa kuhifadhi. Kubadili au kuondoa ulinzi kunahitaji AES-256 toleo la 6.",
+    "saveFailed": "Imeshindwa kuhifadhi nakala ya PDF. Jaribu eneo lingine.",
+    "saving": "Inahifadhi nakala ya PDF…",
+    "protectedSaved": "PDF iliyolindwa imehifadhiwa.",
+    "unprotectedSaved": "PDF isiyolindwa imehifadhiwa.",
+    "chooseCopy": "Chagua faili nyingine ili kuhifadhi PDF asili bila mabadiliko.",
+    "saveCopy": "Hifadhi nakala"
   },
   "export": {
     "exportAsImage": "Hamisha kama Picha",

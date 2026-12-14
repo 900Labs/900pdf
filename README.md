@@ -21,11 +21,22 @@ A school may need to print one page of a workbook. A small business may need to 
 | Edit | Add text boxes, images, shapes and links over existing pages. Inspect page objects, page boundaries, tags and document metadata. Measure distances and areas. Edit or scrub metadata in a copy. |
 | Export | Save one page or a batch as PNG, JPEG or TIFF. Export selectable text to TXT, RTF, HTML or XML. Try CSV extraction for simple tables. Save an optimized copy without downsampling images. |
 | Create | Turn PNG or JPEG files into a PDF, one image per page. Convert TXT, Markdown or HTML to a simple text PDF. |
+| Protect | Set or change PDF passwords and choose whether readers may print, copy or modify a document. Save a separate protected or unprotected copy. |
 | Print | Choose page ranges and scaling, then print through your system dialog. Cancel while pages are being prepared. |
 
 For scanned documents, install **Tesseract** with PDF support and your language data locally. Use **OCR → Save searchable PDF** to select one or more installed languages and, optionally, a page range. The new copy keeps every page and adds invisible text to recognized scans. Pages that already contain selectable text are skipped. You can also export plain text.
 
 Review the result before relying on it. Recognition can misread words, and no copy is written if OCR finds no new text. Use an unencrypted PDF and apply any pending redactions first.
+
+### Passwords and permissions
+
+Protection works on the saved file in the active tab. Save form entries and annotations, apply redactions and reopen the resulting PDF first.
+
+Choose **Protect → Password Protect** and enter two different passwords. Share the opening password with the reader and keep the owner password for future changes. Select the permissions to grant, then save a copy. Anyone who can read the original still has access to it.
+
+Open the protected copy and use **Protect → Change Password and Permissions** or **Remove Password**. Both require the current owner password and write a separate file. These actions support standard AES-256 revision 6 PDFs with a nonempty opening password, including copies created here. Digitally signed files and PDFs with pending redactions are refused. For protected originals, remove protection before marking the copy for redaction.
+
+Readers vary in how they honor permission requests. Keep sensitive content out of any document you share.
 
 ## Quick Start
 
@@ -88,7 +99,7 @@ The app refuses redaction on encrypted or tagged PDFs, interactive forms, files 
 - A visible signature is a graphic or text. 900PDF cannot create cryptographic PDF signatures or validate certificates. For lettering outside WinAnsi, use **Signatures → Source → Image** with a PNG or JPEG. Text-to-PDF conversion also requires WinAnsi characters.
 - Added text and images are overlays. You cannot rewrite arbitrary existing text. You can flatten ink on rotated pages, but some combinations with other overlays are unsupported. Early alpha drawings stored only as rectangles retain that appearance.
 - Use Undo and Redo for annotations in the active tab. Switching documents clears the undo history. On Windows and Linux use Ctrl+Z and Ctrl+Shift+Z. On macOS use Command+Z and Command+Shift+Z.
-- Open password-protected PDFs with the document password. When you enter a password, the renderer holds the file in memory until you close it. **Save As** preserves encryption when copying without local annotations. Operations that rewrite encrypted PDFs, including merging, optimizing and filling forms, are blocked even if the file opens with an empty password.
+- Open password-protected PDFs with the document password. When you enter a password, the renderer holds the file in memory until you close it. **Save As** preserves encryption when copying without local annotations. Other operations that rewrite encrypted PDFs, including merging, optimizing and filling forms, remain blocked even if the file opens with an empty password.
 
 </details>
 
@@ -145,7 +156,6 @@ Before offering downloads, we still need production signatures and installed tes
 
 ### Planned for 1.1
 
-- Set or remove PDF passwords and change permissions.
 - Bundle the OCR engine and language data for offline use without separate installation.
 - Improve Office conversion and add PDF/A verification and export.
 - Create digital signatures and validate certificates.
@@ -158,6 +168,8 @@ The 2.0 roadmap includes sharing annotations over a local network and a scriptin
 ## Development
 
 The desktop app uses Tauri 2 and Rust, with a SvelteKit and TypeScript interface. PDFium renders pages, `lopdf` handles structural edits and SQLite stores local working data. See the [architecture guide](CONTRIBUTING.md#architecture-guide) and [performance budget](PERFORMANCE_BUDGET.md).
+
+The Rust dependency budget now allows 16 direct cross-platform crates. Password protection uses the existing `getrandom` package directly for operating system randomness.
 
 After [setup](#quick-start), run the core checks from the repository root.
 
