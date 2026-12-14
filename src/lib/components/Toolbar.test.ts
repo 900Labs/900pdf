@@ -41,44 +41,47 @@ const { documentStoreMock, annotationStoreMock } = vi.hoisted(() => ({
   },
 }))
 
-const { pdfApiMocks, saveDialogMock, shellStoreMock, toastStoreMock } = vi.hoisted(() => ({
-  pdfApiMocks: {
-    applyRedactions: vi.fn(),
-    analyzeOcrPages: vi.fn(),
-    convertImagesToPdf: vi.fn(),
-    convertTextFileToPdf: vi.fn(),
-    deletePages: vi.fn(),
-    exportOcrSearchablePdf: vi.fn(),
-    exportOcrText: vi.fn(),
-    exportPageAsImage: vi.fn(),
-    exportPagesAsImageBatch: vi.fn(),
-    exportPdfToDocx: vi.fn(),
-    exportTablesToCsv: vi.fn(),
-    exportText: vi.fn(),
-    exportTextAsFormat: vi.fn(),
-    flattenPdf: vi.fn(),
-    getPageDimensions: vi.fn(),
-    inspectDocumentMetadata: vi.fn(),
-    inspectOcrAvailability: vi.fn(),
-    ocrPageText: vi.fn(),
-    optimizePdfLossless: vi.fn(),
-    rotatePages: vi.fn(),
-    scrubDocumentMetadata: vi.fn(),
-    searchRedactionTargets: vi.fn(),
-    updateDocumentMetadata: vi.fn(),
-  },
-  saveDialogMock: vi.fn(),
-  shellStoreMock: {
-    openModal: vi.fn(),
-    toggleSidebar: vi.fn(),
-    setLoading: vi.fn(),
-    clearLoading: vi.fn(),
-  },
-  toastStoreMock: {
-    toastError: vi.fn(),
-    toastSuccess: vi.fn(),
-  },
-}))
+const { pdfApiMocks, openDialogMock, saveDialogMock, shellStoreMock, toastStoreMock } = vi.hoisted(
+  () => ({
+    pdfApiMocks: {
+      applyRedactions: vi.fn(),
+      analyzeOcrPages: vi.fn(),
+      convertImagesToPdf: vi.fn(),
+      convertTextFileToPdf: vi.fn(),
+      deletePages: vi.fn(),
+      exportOcrSearchablePdf: vi.fn(),
+      exportOcrText: vi.fn(),
+      exportPageAsImage: vi.fn(),
+      exportPagesAsImageBatch: vi.fn(),
+      exportPdfToDocx: vi.fn(),
+      exportTablesToCsv: vi.fn(),
+      exportText: vi.fn(),
+      exportTextAsFormat: vi.fn(),
+      flattenPdf: vi.fn(),
+      getPageDimensions: vi.fn(),
+      inspectDocumentMetadata: vi.fn(),
+      inspectOcrAvailability: vi.fn(),
+      ocrPageText: vi.fn(),
+      optimizePdfLossless: vi.fn(),
+      rotatePages: vi.fn(),
+      scrubDocumentMetadata: vi.fn(),
+      searchRedactionTargets: vi.fn(),
+      updateDocumentMetadata: vi.fn(),
+    },
+    openDialogMock: vi.fn(),
+    saveDialogMock: vi.fn(),
+    shellStoreMock: {
+      openModal: vi.fn(),
+      toggleSidebar: vi.fn(),
+      setLoading: vi.fn(),
+      clearLoading: vi.fn(),
+    },
+    toastStoreMock: {
+      toastError: vi.fn(),
+      toastSuccess: vi.fn(),
+    },
+  })
+)
 
 const printDocumentMock = vi.hoisted(() =>
   vi.fn<(context: unknown, options: unknown, signal: AbortSignal) => Promise<boolean>>()
@@ -90,6 +93,7 @@ vi.mock('./toolbar/actions.js', async importOriginal => ({
 }))
 
 vi.mock('@tauri-apps/plugin-dialog', () => ({
+  open: openDialogMock,
   save: saveDialogMock,
 }))
 
@@ -227,6 +231,28 @@ beforeEach(() => {
 afterEach(() => {
   document.body.innerHTML = ''
   localStorage.clear()
+})
+
+it('uses the image format selector for both the current page and the full batch', async () => {
+  const component = mountToolbar()
+  saveDialogMock.mockResolvedValueOnce('source_page_1.tiff')
+  openDialogMock.mockResolvedValueOnce('pages')
+  pdfApiMocks.exportPagesAsImageBatch.mockResolvedValueOnce({ pageCount: 3 })
+  await tick()
+  setSelectValue('.image-format select', 'tiff')
+  await tick()
+  findButton('toolbar.export.currentPageImage').click()
+  await flushPromises()
+  expect(saveDialogMock.mock.calls[0][0].defaultPath).toBe('source_page_1.tiff')
+  expect(pdfApiMocks.exportPageAsImage).toHaveBeenCalledWith(
+    expect.objectContaining({ pageIndex: 0, format: 'tiff', outputPath: 'source_page_1.tiff' })
+  )
+  findButton('toolbar.export.imageBatch').click()
+  await flushPromises()
+  expect(pdfApiMocks.exportPagesAsImageBatch).toHaveBeenCalledWith(
+    expect.objectContaining({ pageIndices: null, format: 'tiff', outputDir: 'pages' })
+  )
+  await unmount(component)
 })
 
 describe('Toolbar print preparation', () => {

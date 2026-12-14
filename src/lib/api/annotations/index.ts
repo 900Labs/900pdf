@@ -9,6 +9,7 @@ export {
   exportAnnotationsToFile,
   exportReviewPackage,
   exportReviewPackageToFile,
+  exportAnnotationSummaryCsv,
   getAnnotations,
   getReviewComments,
   importAnnotations,

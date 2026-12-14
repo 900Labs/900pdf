@@ -46,7 +46,7 @@
   let cancelRequested = $state(false)
   let pageRangeInput = $state('')
   let splitRangeInput = $state('')
-  let imageFormat = $state<'png' | 'jpeg'>('png')
+  let imageFormat = $state<'png' | 'jpeg' | 'tiff'>('png')
   let imageDpi = $state(144)
   let textFormat = $state<'txt' | 'rtf' | 'html' | 'xml'>('txt')
   let ocrLanguage = $state('eng')
@@ -515,6 +515,7 @@
             <select bind:value={imageFormat} disabled={isRunning}>
               <option value="png">PNG</option>
               <option value="jpeg">JPEG</option>
+              <option value="tiff">TIFF</option>
             </select>
           </label>
           <label>

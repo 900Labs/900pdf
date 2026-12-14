@@ -16,6 +16,7 @@ import {
   importAnnotations as apiImportAnnotations,
   importAnnotationsFromFile as apiImportAnnotationsFromFile,
   exportReviewPackageToFile as apiExportReviewPackageToFile,
+  exportAnnotationSummaryCsv as apiExportAnnotationSummaryCsv,
   importReviewPackageFromFile as apiImportReviewPackageFromFile,
 } from '$lib/api/annotations/index.js'
 import { SvelteMap } from 'svelte/reactivity'
@@ -442,6 +443,11 @@ class AnnotationStore {
   exportReviewPackageToFile(outputPath: string): Promise<string> {
     const docId = this.requireCurrentDocId()
     return this.runMutation(() => apiExportReviewPackageToFile(docId, outputPath))
+  }
+
+  exportAnnotationSummaryCsv(outputPath: string): Promise<string> {
+    const docId = this.requireCurrentDocId()
+    return this.runMutation(() => apiExportAnnotationSummaryCsv(docId, outputPath))
   }
 
   async importAnnotations(jsonData: string): Promise<number> {

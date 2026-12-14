@@ -33,7 +33,7 @@ const BANNED_RUST_RUNTIME_DEPS = [
 const ALLOWED_RUST_RUNTIME_DEPS = new Map([
   ['chrono', 'annotation and recent-file timestamps'],
   ['env_logger', 'desktop log initialization'],
-  ['image', 'PNG and JPEG page export encoding'],
+  ['image', 'PNG, JPEG and TIFF page export encoding'],
   ['log', 'shared Rust logging facade'],
   ['lopdf', 'pure PDF object graph edits for merge, split, delete, rotate, and reorder'],
   ['pdfium-render', 'PDFium binding for open, render, search, and export workflows'],

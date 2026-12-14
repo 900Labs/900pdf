@@ -123,9 +123,22 @@ export function getPathBaseName(path: string): string {
   return fileName.replace(/\.[^.]+$/i, '') || 'document'
 }
 
-export function inferImageExportFormat(outputPath: string): PdfImageExportFormat {
+const IMAGE_EXPORT_FILTERS = {
+  png: { name: 'PNG Image', extensions: ['png'] },
+  jpeg: { name: 'JPEG Image', extensions: ['jpg', 'jpeg'] },
+  tiff: { name: 'TIFF Image', extensions: ['tiff', 'tif'] },
+} satisfies Partial<Record<PdfImageExportFormat, { name: string; extensions: string[] }>>
+
+export type ImageOutputFormat = keyof typeof IMAGE_EXPORT_FILTERS
+
+export function inferImageExportFormat(
+  outputPath: string,
+  fallback: ImageOutputFormat = 'png'
+): ImageOutputFormat {
   const normalized = outputPath.toLowerCase()
-  return normalized.endsWith('.jpg') || normalized.endsWith('.jpeg') ? 'jpeg' : 'png'
+  if (normalized.endsWith('.tif') || normalized.endsWith('.tiff')) return 'tiff'
+  if (normalized.endsWith('.jpg') || normalized.endsWith('.jpeg')) return 'jpeg'
+  return normalized.endsWith('.png') ? 'png' : fallback
 }
 
 async function promptForOutputPath(
@@ -195,27 +208,29 @@ async function runToolbarExportWorkflow(
   }
 }
 
-export async function exportCurrentPageAsImage(context: ToolbarExportActionContext): Promise<void> {
+export async function exportCurrentPageAsImage(
+  context: ToolbarExportActionContext,
+  format: ImageOutputFormat = 'png'
+): Promise<void> {
   const activeDoc = context.documentStore.activeDocument
   if (!activeDoc) return
 
   const baseName = getExportBaseName(activeDoc.fileName)
+  const page = context.documentStore.currentPage
+  const filter = IMAGE_EXPORT_FILTERS[format]
   await runToolbarExportWorkflow(context, {
     loadingKey: 'export-page-image',
     dialogLogLabel: 'image export',
     failureLogLabel: 'export page as image',
     dialogOptions: {
-      filters: [
-        { name: 'PNG Image', extensions: ['png'] },
-        { name: 'JPEG Image', extensions: ['jpg', 'jpeg'] },
-      ],
-      defaultPath: `${baseName}_page_${context.documentStore.currentPage}.png`,
+      filters: [filter, ...Object.values(IMAGE_EXPORT_FILTERS).filter(item => item !== filter)],
+      defaultPath: `${baseName}_page_${page}.${filter.extensions[0]}`,
     },
     run: outputPath =>
       exportPageAsImage({
         docId: activeDoc.docId,
-        pageIndex: Math.max(context.documentStore.currentPage - 1, 0),
-        format: inferImageExportFormat(outputPath),
+        pageIndex: Math.max(page - 1, 0),
+        format: inferImageExportFormat(outputPath, format),
         dpi: 144,
         outputPath,
       }),
@@ -259,7 +274,10 @@ export async function exportDocumentTextFormat(
   })
 }
 
-export async function exportDocumentImageBatch(context: ToolbarExportActionContext): Promise<void> {
+export async function exportDocumentImageBatch(
+  context: ToolbarExportActionContext,
+  format: ImageOutputFormat = 'png'
+): Promise<void> {
   const activeDoc = context.documentStore.activeDocument
   if (!activeDoc || context.isExporting()) return
 
@@ -281,7 +299,7 @@ export async function exportDocumentImageBatch(context: ToolbarExportActionConte
     const result = await exportPagesAsImageBatch({
       docId: activeDoc.docId,
       pageIndices: null,
-      format: 'png',
+      format,
       dpi: 144,
       outputDir,
       filePrefix: getExportBaseName(activeDoc.fileName),

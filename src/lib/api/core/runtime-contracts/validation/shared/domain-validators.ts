@@ -9,6 +9,7 @@ import {
   type AnnotationUpdate,
 } from '../../../../contracts/commands/annotations.js'
 import type { Bookmark } from '../../../../contracts/commands/bookmarks.js'
+import { PDF_IMAGE_EXPORT_FORMATS } from '../../../../contracts/pdf/types.js'
 import type {
   DocumentInfo,
   OcrAnalysisResult,
@@ -816,7 +817,7 @@ export function isPdfImageBatchExportResult(value: unknown): value is PdfImageBa
     outputDir: isString,
     files: candidate => isArrayOf(candidate, isString),
     pageCount: isNumber,
-    format: isString,
+    format: isOneOf(...PDF_IMAGE_EXPORT_FORMATS),
     dpi: isNumber,
   })
 }
@@ -895,7 +896,7 @@ function isPdfBatchOperation(value: unknown): value is PdfBatchOperation {
         kind: isOneOf('exportImages'),
         inputPath: isString,
         pageIndices: isNullableArrayOfNumbers,
-        format: isOneOf('png', 'jpeg', 'jpg'),
+        format: isOneOf(...PDF_IMAGE_EXPORT_FORMATS),
         dpi: isNumber,
         outputDir: isString,
         filePrefix: isNullableString,

@@ -222,6 +222,8 @@ def check_batch(directory, executable):
     text = root / "text.txt"
     table = root / "table.csv"
     ocr = root / "scan.txt"
+    tiff_dir = root / "TIFF"
+    tiff_dir.mkdir()
     operations = [
         dict(kind="merge", paths=[source, attachment], outputPath=combined),
         dict(kind="optimize", inputPath=combined, outputPath=optimized),
@@ -229,6 +231,8 @@ def check_batch(directory, executable):
         dict(kind="exportText", inputPath=optimized, outputPath=text),
         dict(kind="exportTables", inputPath=source, outputPath=table, pageIndices=[0]),
         dict(kind="exportImages", inputPath=optimized, pageIndices=[0, 2], dpi=144, format="png", outputDir=root),
+        dict(kind="exportImages", inputPath=optimized, pageIndices=[0, 2], dpi=144, format="tiff",
+             outputDir=tiff_dir, filePrefix="scan"),
         dict(kind="redact", inputPath=optimized, outputPath=redacted,
              marks=[dict(pageIndex=0, bounds=dict(x=68, y=664, width=220, height=28))]),
     ]
@@ -242,16 +246,25 @@ def check_batch(directory, executable):
         require(page_text(root / f"optimized_part_{idx}.pdf") == part, f"Split part {idx} changed")
     require("Rice" in text.read_text(encoding="utf-8"), "Missing selectable text")
     require("1,1,2,Rice,2,10" in table.read_text(encoding="utf-8"), "Missing table row")
-    images = jobs[5]["outputPaths"]
-    require(len(images) == 2, "Expected two exported images")
-    for image, phrase in zip(images, ("Rice", "OFFLINE READING TEST")):
-        require(Path(image).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), "Expected PNG output")
-        if use_ocr:
-            # Decode each PNG independently and check the requested pages, in order.
-            recognized = subprocess.check_output(
-                ["tesseract", image, "stdout", "-l", "eng", "--psm", "6"], timeout=30
-            ).decode("utf-8")
-            require(phrase in " ".join(recognized.split()), f"Expected {phrase!r} in {Path(image).name}")
+    for job, extension in ((jobs[5], "png"), (jobs[6], "tiff")):
+        images = [Path(path) for path in job["outputPaths"]]
+        require(len(images) == 2, f"Expected two {extension} images")
+        if extension == "tiff":
+            expected = [tiff_dir.resolve() / f"scan_page_{page:03}.tiff" for page in (1, 3)]
+            require(images == expected, "TIFF filenames do not match page numbers")
+        for image, phrase in zip(images, ("Rice", "OFFLINE READING TEST")):
+            with image.open("rb") as stream:
+                header = stream.read(8)
+            if extension == "png":
+                require(header == b"\x89PNG\r\n\x1a\n", "Expected PNG output")
+            else:
+                require(header[:4] in (b"II*\0", b"MM\0*"), "Expected TIFF output")
+            if use_ocr:
+                # Decode each image independently and check the requested pages, in order.
+                recognized = subprocess.check_output(
+                    ["tesseract", image, "stdout", "-l", "eng", "--psm", "6"], timeout=30
+                ).decode("utf-8")
+                require(phrase in " ".join(recognized.split()), f"Expected {phrase!r} in {image.name}")
     require(page_text(redacted) == ["", *pages[1:]], "Unexpected text in redacted file")
     width, _, pixels = raster(redacted, 1)
     center = (width * (792 - 678) + 145) * 3

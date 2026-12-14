@@ -1141,3 +1141,15 @@ test command with `TMPDIR="$PWD/.tmp"`.
   Regression tests require the exact downloads and signatures for each one.
   Keep trusted publisher signing and installed tests on target operating systems
   open until a production candidate passes them.
+
+## Offline document workflows
+
+### Sprint 1 · Review and image exports
+
+- Use **Export Review CSV** to read each annotation and reply as a row. Page
+  numbers start at one. Thread numbers link replies inside this export. The
+  parent row has no author field value. Only JSON supports reimport.
+- Choose **Image format** under Export to save single pages or whole documents
+  as TIFF, JPEG or PNG. Image batches produce one file per page.
+- The native tests cover review data, output conflicts and TIFF decoding. The
+  browser tests exercise the menus and cancellation with simulated file dialogs.

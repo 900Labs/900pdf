@@ -522,6 +522,89 @@ pub fn export_review_package_to_file(
     Ok(output_path)
 }
 
+/// Export all local annotations and their replies as a spreadsheet summary.
+/// Keep this separate from the JSON formats used to restore annotations.
+#[tauri::command]
+pub fn export_annotation_summary_csv(
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    output_path: String,
+) -> AppResult<String> {
+    let output = std::path::PathBuf::from(&output_path);
+    let guard = guard_outputs(Some(&state), std::slice::from_ref(&output), &[])?;
+    let target = guard.output(0);
+    for path in [output.as_path(), target] {
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+        {
+            return Err(AppError::InvalidInput(
+                "Choose a .csv file for the annotation summary".into(),
+            ));
+        }
+    }
+    crate::commands::policy::enforce_resolved_path_allowed(
+        &state.app_data_dir,
+        target,
+        "annotation summary export",
+    )?;
+    let pending = PendingOutput::capture(target)?;
+    let annotations = build_review_package(&state, &doc_id)?.annotations;
+    pending.write(|path| {
+        let writer = std::io::BufWriter::new(fs::File::create(path)?);
+        write_annotation_summary(writer, &annotations)?;
+        Ok(())
+    })?;
+    Ok(output_path)
+}
+
+fn summary_cell(value: &str) -> String {
+    // CSV quoting alone does not stop spreadsheets evaluating formulas.
+    let first =
+        value.trim_start_matches(|c: char| c.is_whitespace() || c.is_control() || c == '\u{feff}');
+    let prefix = if first.starts_with(['=', '+', '-', '@', '＝', '＋', '－', '＠'])
+        || value.starts_with(['\t', '\n', '\r'])
+    {
+        "'"
+    } else {
+        ""
+    };
+    format!("\"{prefix}{}\"", value.replace('"', "\"\""))
+}
+
+fn write_annotation_summary(
+    mut writer: impl std::io::Write,
+    annotations: &[Annotation],
+) -> std::io::Result<()> {
+    writer.write_all(b"page,thread,type,status,entry,author,comment,created_at\r\n")?;
+    for (index, annotation) in annotations.iter().enumerate() {
+        // Link rows by their position in this report, never by database IDs.
+        let thread = format!(
+            "{},{},{},{}",
+            u64::from(annotation.page_index) + 1,
+            index + 1,
+            annotation.annotation_type.as_str(),
+            annotation.status.as_str()
+        );
+        write!(
+            writer,
+            "{thread},annotation,,{},{}\r\n",
+            summary_cell(annotation.content.as_deref().unwrap_or_default()),
+            summary_cell(&annotation.created_at)
+        )?;
+        for reply in &annotation.replies {
+            write!(
+                writer,
+                "{thread},reply,{},{},{}\r\n",
+                summary_cell(&reply.author),
+                summary_cell(&reply.content),
+                summary_cell(&reply.created_at)
+            )?;
+        }
+    }
+    writer.flush()
+}
+
 #[tauri::command]
 pub fn import_review_package(
     state: tauri::State<'_, AppState>,
@@ -798,6 +881,36 @@ mod tests {
             replies: Vec::new(),
             created_at: "2026-05-11T00:00:00Z".to_string(),
             updated_at: "2026-05-11T00:00:00Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn annotation_summary_keeps_threads_and_escapes_spreadsheet_text() {
+        let mut note = annotation_for_doc("private-doc-id");
+        note.page_index = 2;
+        note.annotation_type = AnnotationType::TextNote;
+        note.content = Some("Åsa, \"東京\"\r\nمرحبا".into());
+        note.replies.push(super::AnnotationReply {
+            id: "private-reply-id".into(),
+            annotation_id: note.id.clone(),
+            author: "@Reviewer".into(),
+            content: "  =1+1".into(),
+            created_at: "2026-05-12T00:00:00Z".into(),
+        });
+        let mut highlight = annotation_for_doc("private-doc-id");
+        highlight.page_index = 3;
+        highlight.content = None;
+        highlight.status = AnnotationStatus::Resolved;
+        let mut csv = Vec::new();
+        super::write_annotation_summary(&mut csv, &[note, highlight]).unwrap();
+        assert_eq!(String::from_utf8(csv).unwrap(), concat!(
+            "page,thread,type,status,entry,author,comment,created_at\r\n",
+            "3,1,TextNote,open,annotation,,\"Åsa, \"\"東京\"\"\r\nمرحبا\",\"2026-05-11T00:00:00Z\"\r\n",
+            "3,1,TextNote,open,reply,\"'@Reviewer\",\"'  =1+1\",\"2026-05-12T00:00:00Z\"\r\n",
+            "4,2,Highlight,resolved,annotation,,\"\",\"2026-05-11T00:00:00Z\"\r\n",
+        ));
+        for cell in ["+1", "-1", "\u{feff}＝1", "\tvalue", "\rcomment", "\n@name"] {
+            assert!(super::summary_cell(cell).starts_with("\"'"));
         }
     }
 

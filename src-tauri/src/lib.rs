@@ -259,6 +259,7 @@ pub fn run() {
             commands::annotate::import_annotations_from_file,
             commands::annotate::export_review_package,
             commands::annotate::export_review_package_to_file,
+            commands::annotate::export_annotation_summary_csv,
             commands::annotate::import_review_package,
             commands::annotate::import_review_package_from_file,
             // PDF editing

@@ -3,11 +3,11 @@
 //! This module provides lightweight, local export and conversion commands:
 //!
 //! - [`export_page_as_image`] — Renders a single page and writes it to an image
-//!   file on disk (PNG or JPEG).
+//!   file on disk (PNG, JPEG or TIFF).
 //! - [`export_text`]          — Extracts all text from a document and writes it
 //!   to a plain-text `.txt` file.
 //! - [`export_pages_as_image_batch`] — Renders selected or all pages as a stable
-//!   PNG/JPEG file set in a caller-selected directory.
+//!   PNG/JPEG/TIFF file set in a caller-selected directory.
 //! - [`export_tables_to_csv`] — Extracts conservative delimiter-based table
 //!   candidates from selectable text into CSV.
 //! - [`convert_images_to_pdf`] and [`convert_text_file_to_pdf`] — Build simple
@@ -28,7 +28,8 @@
 //! The `format` parameter of [`export_page_as_image`] accepts:
 //!
 //! - `"png"`  — Lossless PNG (default, recommended for archival).
-//! - `"jpeg"` / `"jpg"` — Lossy JPEG with quality 90.
+//! - `"jpeg"` / `"jpg"` — Lossy JPEG.
+//! - `"tiff"` / `"tif"` — Lossless TIFF, one file per page.
 //!
 //! JPEG is useful when file size matters more than pixel-perfect fidelity (e.g.,
 //! sharing a single page via messaging apps with strict size limits).
@@ -144,14 +145,14 @@ struct PdfImagePage {
 // Commands
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Renders a single PDF page and saves it as a PNG or JPEG image file.
+/// Renders a single PDF page and saves it as a PNG, JPEG or TIFF image file.
 ///
 /// # Parameters
 ///
 /// - `state`       — Shared application state (injected by Tauri).
 /// - `doc_id`      — UUID string identifying the open document.
 /// - `page_index`  — Zero-based index of the page to render.
-/// - `format`      — Output image format: `"png"` or `"jpeg"` / `"jpg"`.
+/// - `format`      — Output format: `"png"`, `"jpeg"` / `"jpg"`, or `"tiff"` / `"tif"`.
 ///                   Case-insensitive.
 /// - `dpi`         — Render resolution in dots per inch (clamped to `[72, 600]`).
 /// - `output_path` — Absolute path where the image file will be written.
@@ -207,7 +208,7 @@ pub fn export_page_as_image(
     Ok(output_path)
 }
 
-/// Renders selected or all pages to a deterministic PNG/JPEG batch.
+/// Renders selected or all pages to a deterministic PNG/JPEG/TIFF batch.
 #[tauri::command]
 pub fn export_pages_as_image_batch(
     state: tauri::State<'_, AppState>,
@@ -777,8 +778,9 @@ fn normalize_image_export_format(format: &str) -> AppResult<(ImageFormat, String
     match format.to_lowercase().as_str() {
         "png" => Ok((ImageFormat::Png, "png".to_string(), "png")),
         "jpeg" | "jpg" => Ok((ImageFormat::Jpeg, "jpeg".to_string(), "jpg")),
+        "tiff" | "tif" => Ok((ImageFormat::Tiff, "tiff".to_string(), "tiff")),
         other => Err(AppError::InvalidInput(format!(
-            "Unsupported image format '{}'. Use 'png' or 'jpeg'.",
+            "Unsupported image format '{}'. Use 'png', 'jpeg' or 'tiff'.",
             other
         ))),
     }
@@ -1059,6 +1061,21 @@ fn csv_field(value: &str) -> String {
     } else {
         value.to_string()
     }
+}
+
+// Image export codecs must not silently expand the input formats for signatures
+// or direct edits. Both can receive raw bytes without a filename.
+pub(super) fn decode_overlay_image(bytes: &[u8], label: &str) -> AppResult<DynamicImage> {
+    let format = match image::guess_format(bytes) {
+        Ok(format @ (ImageFormat::Png | ImageFormat::Jpeg)) => format,
+        _ => {
+            return Err(AppError::InvalidInput(format!(
+                "{label} image must be PNG or JPEG"
+            )))
+        }
+    };
+    image::load_from_memory_with_format(bytes, format)
+        .map_err(|e| AppError::InvalidInput(format!("{label} image could not be decoded: {e}")))
 }
 
 fn decode_image_source(path: &Path) -> AppResult<DynamicImage> {
@@ -1655,6 +1672,23 @@ mod tests {
         DEFAULT_IMAGE_BATCH_PREFIX, TEXT_WRAP_CHARS,
     };
     use std::path::Path;
+
+    #[test]
+    fn overlay_inputs_stay_png_and_jpeg_when_tiff_export_is_enabled() {
+        use image::{DynamicImage, ImageFormat};
+
+        let pixel = DynamicImage::new_rgb8(1, 1);
+        for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Tiff] {
+            let mut output = std::io::Cursor::new(Vec::new());
+            pixel.write_to(&mut output, format).unwrap();
+            let decoded = super::decode_overlay_image(output.get_ref(), "Overlay");
+            if format == ImageFormat::Tiff {
+                assert!(decoded.unwrap_err().to_string().contains("PNG or JPEG"));
+            } else {
+                assert_eq!(decoded.unwrap().width(), 1);
+            }
+        }
+    }
 
     #[test]
     fn image_publication_preserves_externally_changed_output_on_later_failure() {

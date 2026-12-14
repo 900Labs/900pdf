@@ -2062,9 +2062,7 @@ fn draw_direct_image(
             DIRECT_EDIT_MAX_IMAGE_BYTES
         )));
     }
-    let image = image::load_from_memory(&image_bytes).map_err(|e| {
-        AppError::InvalidInput(format!("Direct edit image could not be decoded: {e}"))
-    })?;
+    let image = super::export::decode_overlay_image(&image_bytes, "Direct edit")?;
     let (width, height, rgb, alpha) = direct_image_to_rgb_and_alpha(image);
     if width == 0 || height == 0 {
         return Err(AppError::InvalidInput(

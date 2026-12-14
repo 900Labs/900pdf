@@ -10,6 +10,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Export local annotations, comments and threaded replies as CSV from the
+  Annotations panel. Spreadsheet formula prefixes are escaped as text.
+- Export TIFF files from the current page, a page batch or the command line.
+  PNG and JPEG remain available.
+
 - Poppler checks saved documents and printed pages independently, including page
   order, crops, annotations, rotated form text and redaction. Batch tests check
   output files and input preservation on both error paths.

@@ -18,10 +18,11 @@ describe('api/contracts/commands/annotations', () => {
       'import_annotations_from_file',
       'export_review_package',
       'export_review_package_to_file',
+      'export_annotation_summary_csv',
       'import_review_package',
       'import_review_package_from_file',
     ])
-    expect(ANNOTATION_COMMANDS).toHaveLength(16)
+    expect(ANNOTATION_COMMANDS).toHaveLength(17)
   })
 
   it('keeps annotation command map request/response contracts aligned', () => {

@@ -89,6 +89,11 @@ describe('annotation command schemas', () => {
         outputPath: '/tmp/review.json',
       })
     ).toBe(true)
+    const csv = ANNOTATION_COMMAND_SCHEMAS.export_annotation_summary_csv
+    expect(csv.args({ docId: 'doc-1', outputPath: 'review.csv' })).toBe(true)
+    expect(csv.args({ docId: 'doc-1' })).toBe(false)
+    expect(csv.result('review.csv')).toBe(true)
+    expect(csv.result({ outputPath: 'review.csv' })).toBe(false)
     expect(ANNOTATION_COMMAND_SCHEMAS.import_annotations.result([annotation])).toBe(true)
     expect(
       ANNOTATION_COMMAND_SCHEMAS.import_annotations.result([{ ...annotation, bounds: null }])

@@ -51,6 +51,7 @@ const { annotationStoreMock, formStoreMock, settingsStoreMock, toastStoreMock } 
       exportAnnotationsToFile: vi.fn(),
       importAnnotationsFromFile: vi.fn(),
       exportReviewPackageToFile: vi.fn(),
+      exportAnnotationSummaryCsv: vi.fn(),
       importReviewPackageFromFile: vi.fn(),
     },
     formStoreMock: {
@@ -184,6 +185,7 @@ describe('Sidebar review controls', () => {
     annotationStoreMock.exportAnnotationsToFile.mockReset()
     annotationStoreMock.importAnnotationsFromFile.mockReset()
     annotationStoreMock.exportReviewPackageToFile.mockReset()
+    annotationStoreMock.exportAnnotationSummaryCsv.mockReset()
     annotationStoreMock.importReviewPackageFromFile.mockReset()
     annotationStoreMock.updateAnnotationStatus.mockReset().mockResolvedValue(annotation())
     annotationStoreMock.addReply.mockReset().mockResolvedValue(
@@ -396,6 +398,27 @@ describe('Sidebar review controls', () => {
     expect(annotationStoreMock.importReviewPackageFromFile).not.toHaveBeenCalled()
   })
 
+  it('exports a CSV summary without changing either JSON format', async () => {
+    const path = 'review.csv'
+    saveDialogMock.mockResolvedValueOnce(path)
+    annotationStoreMock.exportAnnotationSummaryCsv.mockResolvedValueOnce(path)
+    mounted = mountSidebar()
+
+    findButton('annotations.exportReviewCsv').click()
+    await vi.waitFor(() =>
+      expect(toastStoreMock.toastSuccess).toHaveBeenCalledExactlyOnceWith(
+        'annotations.exportSuccess'
+      )
+    )
+    expect(saveDialogMock).toHaveBeenCalledExactlyOnceWith({
+      defaultPath: '900pdf-review.csv',
+      filters: [{ name: 'CSV', extensions: ['csv'] }],
+    })
+    expect(annotationStoreMock.exportAnnotationSummaryCsv).toHaveBeenCalledExactlyOnceWith(path)
+    expect(annotationStoreMock.exportReviewPackageToFile).not.toHaveBeenCalled()
+    expect(annotationStoreMock.exportAnnotationsToFile).not.toHaveBeenCalled()
+  })
+
   it('continues to export versioned review packages from their separate control', async () => {
     const path = '/tmp/review-package.json'
     saveDialogMock.mockResolvedValueOnce(path)
@@ -444,6 +467,7 @@ describe('Sidebar review controls', () => {
   it.each([
     ['annotations.importAnnotations', openDialogMock],
     ['annotations.exportAnnotations', saveDialogMock],
+    ['annotations.exportReviewCsv', saveDialogMock],
   ] as const)(
     'discards the file chosen by %s after switching away and back',
     async (label, dialog) => {
@@ -467,6 +491,7 @@ describe('Sidebar review controls', () => {
 
       await vi.waitFor(() => expect(unsubscribe).toHaveBeenCalledOnce())
       expect(annotationStoreMock.exportAnnotationsToFile).not.toHaveBeenCalled()
+      expect(annotationStoreMock.exportAnnotationSummaryCsv).not.toHaveBeenCalled()
       expect(annotationStoreMock.importAnnotationsFromFile).not.toHaveBeenCalled()
       expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
     }

@@ -198,6 +198,7 @@
     { direction: 'import', format: 'review', label: 'annotations.importReviewPackage' },
     { direction: 'export', format: 'annotations', label: 'annotations.exportAnnotations' },
     { direction: 'import', format: 'annotations', label: 'annotations.importAnnotations' },
+    { direction: 'export', format: 'csv', label: 'annotations.exportReviewCsv' },
   ] as const
 
   function fallbackTitle(title: string | null | undefined): string {
@@ -482,7 +483,7 @@
 
   async function handleAnnotationFile(
     direction: 'import' | 'export',
-    format: 'annotations' | 'review'
+    format: 'annotations' | 'review' | 'csv'
   ): Promise<void> {
     const targetDocId = docId
     if (!targetDocId || annotationFileActionsDisabled) return
@@ -494,15 +495,20 @@
     })
     const isCurrent = () => !documentChanged && docId === targetDocId
     const reviewPackage = format === 'review'
-    const filters = [{ name: 'JSON', extensions: ['json'] }]
+    const csv = format === 'csv'
+    const filters = csv
+      ? [{ name: 'CSV', extensions: ['csv'] }]
+      : [{ name: 'JSON', extensions: ['json'] }]
+    const defaultPath = csv
+      ? '900pdf-review.csv'
+      : reviewPackage
+        ? '900pdf-review-package.json'
+        : '900pdf-annotations.json'
     try {
       if (!isCurrent()) return
       const path =
         direction === 'export'
-          ? await saveDialog({
-              filters,
-              defaultPath: reviewPackage ? '900pdf-review-package.json' : '900pdf-annotations.json',
-            })
+          ? await saveDialog({ filters, defaultPath })
           : await openDialog({ multiple: false, filters })
       if (
         !path ||
@@ -515,7 +521,8 @@
       }
 
       if (direction === 'export') {
-        if (reviewPackage) await annotationStore.exportReviewPackageToFile(path)
+        if (csv) await annotationStore.exportAnnotationSummaryCsv(path)
+        else if (reviewPackage) await annotationStore.exportReviewPackageToFile(path)
         else await annotationStore.exportAnnotationsToFile(path)
         if (isCurrent()) {
           toastStore.toastSuccess(
