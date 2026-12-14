@@ -7,7 +7,7 @@ const repoRoot = process.cwd()
 
 const MAX_DIRECT_RUNTIME_DEPS = 6
 const MAX_OPTIONAL_DEPS = 8
-const MAX_DIRECT_RUST_RUNTIME_DEPS = 16
+const MAX_DIRECT_RUST_RUNTIME_DEPS = 18
 const BANNED_RUNTIME_DEPS = [
   'react',
   'react-dom',
@@ -40,12 +40,14 @@ const ALLOWED_RUST_RUNTIME_DEPS = new Map([
   ['pdfium-render', 'PDFium binding for open, render, search, and export workflows'],
   ['regex', 'bounded redaction target search for emails, phone-like text, and custom patterns'],
   ['rusqlite', 'local SQLite storage for annotations, bookmarks, settings, and recent files'],
+  ['rustybuzz', 'local TrueType glyph shaping for Unicode PDF text boxes'],
   ['same-file', 'protect open PDFs and input files when an output path is an alias'],
   ['serde', 'typed Tauri IPC and persistence serialization'],
   ['serde_json', 'JSON IPC, manifests, and annotation import/export'],
   ['sha2', 'content-derived document identity hashing'],
   ['tauri', 'desktop shell, IPC, app lifecycle, and resource handling'],
   ['tauri-plugin-dialog', 'OS file picker and save dialogs'],
+  ['unicode-script', 'identify supported writing systems before shaping a text box'],
   ['uuid', 'document, annotation, and bookmark identifiers'],
 ])
 const TOOLCHAIN_OWNED_OPTIONAL_DEP_PATTERNS = [/^@rollup\/rollup-/]

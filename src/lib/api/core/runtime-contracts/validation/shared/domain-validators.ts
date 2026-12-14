@@ -398,10 +398,14 @@ export function isPdfDirectEditBounds(value: unknown): value is PdfDirectEditBou
 }
 
 export function isPdfDirectEditTextStyle(value: unknown): value is PdfDirectEditTextStyle {
-  return hasShape(value, {
-    fontSize: isNumber,
-    color: isString,
-  })
+  return hasShape(
+    value,
+    {
+      fontSize: isNumber,
+      color: isString,
+    },
+    { fontPath: isNullableString }
+  )
 }
 
 export function isPdfDirectEditAddition(value: unknown): value is PdfDirectEditAddition {
@@ -467,16 +471,20 @@ export function isPdfDirectTextEditResult(value: unknown): value is PdfDirectTex
 }
 
 export function isPdfDirectPageObject(value: unknown): value is PdfDirectPageObject {
-  return hasShape(value, {
-    kind: isOneOf('text', 'image', 'shape', 'link'),
-    pageIndex: isNumber,
-    bounds: candidate => candidate === null || isPdfDirectEditBounds(candidate),
-    label: candidate => candidate === null || isString(candidate),
-    fontName: candidate => candidate === null || isString(candidate),
-    fontSize: candidate => candidate === null || isNumber(candidate),
-    color: candidate => candidate === null || isString(candidate),
-    target: candidate => candidate === null || isString(candidate),
-  })
+  return hasShape(
+    value,
+    {
+      kind: isOneOf('text', 'image', 'shape', 'link'),
+      pageIndex: isNumber,
+      bounds: candidate => candidate === null || isPdfDirectEditBounds(candidate),
+      label: candidate => candidate === null || isString(candidate),
+      fontName: candidate => candidate === null || isString(candidate),
+      fontSize: candidate => candidate === null || isNumber(candidate),
+      color: candidate => candidate === null || isString(candidate),
+      target: candidate => candidate === null || isString(candidate),
+    },
+    { objectId: isNullableString }
+  )
 }
 
 export function isPdfDirectPageObjectInspection(

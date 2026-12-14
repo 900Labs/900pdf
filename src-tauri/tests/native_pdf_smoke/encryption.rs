@@ -195,6 +195,30 @@ pub(super) fn run(state: tauri::State<'_, AppState>, temp_dir: &Path) {
             ),
         );
         assert_rejected(
+            "Replace text",
+            edit::replace_direct_text(
+                state.clone(),
+                doc(),
+                0,
+                None,
+                FIRST_PAGE.into(),
+                "Updated".into(),
+                path_string(&fresh),
+            ),
+        );
+        assert_rejected(
+            "Delete object",
+            edit::edit_direct_page_object(
+                state.clone(),
+                doc(),
+                0,
+                "selection".into(),
+                edit::DirectPageObjectAction::Delete,
+                None,
+                path_string(&fresh),
+            ),
+        );
+        assert_rejected(
             "Optimize",
             export::optimize_pdf_lossless(state.clone(), doc(), output()),
         );

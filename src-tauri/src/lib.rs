@@ -276,6 +276,7 @@ pub fn run() {
             commands::edit::crop_pages,
             commands::edit::apply_direct_content_edits,
             commands::edit::replace_direct_text,
+            commands::edit::edit_direct_page_object,
             commands::edit::inspect_direct_page_objects,
             // Compare
             commands::compare::compare_pdfs,

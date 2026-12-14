@@ -93,6 +93,72 @@ def check_office_workflow(directory):
     print("Poppler checked 120-page office workflow order and all 112 final CropBoxes")
 
 
+def check_direct_objects(directory):
+    reference = raster(directory / "objects-source.pdf", 2)
+    original_ink = replaced_ink = None
+    for stage in ("source", "text-moved", "text-deleted", "replaced", "moved", "deleted"):
+        path = directory / f"objects-{stage}.pdf"
+        label = {"source": "Original", "text-moved": "Original", "text-deleted": ""}.get(stage, "Edited")
+        require(page_text(path) == [label, "Untouched"], f"{path.name}: wrong text after editing")
+        require(raster(path, 2) == reference, f"{path.name}: editing changed a shared image on page two")
+        image = raster(path, 1)
+        require(image[:2] == (260, 200), f"{path.name}: lost the crop")
+        red = color_positions(image, lambda r, g, b: r > 200 and max(g, b) < 60)
+        green = color_positions(image, lambda r, g, b: g > 200 and max(r, b) < 60)
+
+        black = color_positions(image, lambda r, g, b: max(r, g, b) < 70)
+        if stage == "source":
+            original_ink = black
+        elif stage == "replaced":
+            require(black and black != original_ink, "Replacement did not change visible text")
+            replaced_ink = black
+        elif stage in ("moved", "deleted"):
+            require(black == replaced_ink, "Moving or deleting an object altered the replacement text")
+        elif stage == "text-deleted":
+            require(not black, "Deleted text is still visible")
+        elif stage == "text-moved":
+            require(black, "Moved text is missing")
+            x0, y0, x1, y1 = bounds((x, image[1] - y - 1) for x, y in black)
+            require(119 <= x0 < x1 <= 220 and 100 <= y0 < y1 <= 140 and x1 - x0 > 60,
+                    f"Misplaced text after move and resize: {(x0, y0, x1, y1)}")
+
+        def check_bounds(ink, expected, label):
+            require(ink, f"{path.name}: missing {label}")
+            actual = bounds((x, image[1] - y - 1) for x, y in ink)
+            require(all(abs(a - b) <= 1 for a, b in zip(actual, expected)),
+                    f"{path.name}: {label} at {actual}, expected {expected}")
+
+        target = (160, 100, 234, 137) if stage in ("moved", "deleted") else (110, 50, 159, 74)
+        check_bounds(red, target, "image")
+        if stage == "deleted":
+            require(not green, "Deleted rectangle is still visible")
+        else:
+            check_bounds(green, (20, 35, 79, 74), "rectangle")
+    print("Poppler verified text replacement, image position and size, shape deletion and shared resources")
+
+
+def check_unicode_boxes(directory):
+    for variable, name, expected in (
+        ("NINEHUNDREDPDF_TEST_FONT", "box-unicode.pdf", "Ångström Ωμέγα Привет"),
+        ("NINEHUNDREDPDF_TEST_BENGALI", "box-bengali.pdf", "বাংলা"),
+        ("NINEHUNDREDPDF_TEST_ETHIOPIC", "box-ethiopic.pdf", "አማርኛ"),
+    ):
+        if variable not in os.environ:
+            continue
+        path = directory / name
+        text = " ".join(page_text(path)[0].split())
+        require(text == f"Anchor text {expected}", f"{name}: unexpected embedded text {text!r}")
+        fonts = poppler("pdffonts", path).decode("utf-8")
+        require(re.search(r"CID TrueType\s+Identity-H\s+yes\s+(?:yes|no)\s+yes\b", fonts),
+                f"{name}: missing embedded TrueType font with Unicode mapping")
+        image = raster(path, 1)
+        blue = color_positions(image, lambda r, g, b: b > 150 and b - max(r, g) > 80)
+        require(len(blue) > 5 * len(expected), f"{name}: missing visible text in the Unicode box")
+        x0, y0, x1, y1 = bounds((x, image[1] - y - 1) for x, y in blue)
+        require(71 <= x0 < x1 <= 423 and 199 <= y0 < y1 <= 241, f"{name}: shifted box on the cropped page")
+        print(f"Poppler verified embedded TrueType, searchable text and visible ink in {name}")
+
+
 def check_password_copies(directory):
     source = directory / "password-source.pdf"
     restored = directory / "password-removed.pdf"
@@ -362,7 +428,10 @@ def check_batch(directory, executable):
 if __name__ == "__main__":
     try:
         directory = Path(sys.argv[1])
-        for check in (check_office_workflow, check_password_copies, check_searchable_ocr, check_annotation, check_form, check_redaction):
+        for check in (
+            check_office_workflow, check_password_copies, check_direct_objects, check_unicode_boxes,
+            check_searchable_ocr, check_annotation, check_form, check_redaction,
+        ):
             check(directory)
         check_batch(directory, Path(sys.argv[2]).resolve(strict=True))
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:

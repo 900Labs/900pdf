@@ -3,6 +3,21 @@ import { createPdfApiClient } from './client.js'
 import type { ApiCommandRunner } from '../protocol/client.js'
 
 describe('pdf API command client', () => {
+  it('routes object edits through the command runner without changing identity or bounds', async () => {
+    const runner = vi.fn(async () => undefined) as ApiCommandRunner
+    const client = createPdfApiClient(runner)
+    const request = {
+      docId: 'doc-1',
+      pageIndex: 1,
+      objectId: 'item-2',
+      action: 'transform',
+      bounds: { x: 25, y: 30, width: 120, height: 45 },
+      outputPath: 'edited.pdf',
+    } as const
+    await client.editDirectPageObject(request)
+    expect(runner).toHaveBeenCalledWith('edit_direct_page_object', request)
+  })
+
   it('builds batch command payloads through the shared runner', async () => {
     const runner = vi.fn(async () => undefined) as ApiCommandRunner
     const client = createPdfApiClient(runner)

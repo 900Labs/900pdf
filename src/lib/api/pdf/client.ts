@@ -51,6 +51,7 @@ export type ReplacePagesFromPdfRequest = PdfApiCommandMap['replace_pages_from_pd
 export type CropPagesRequest = PdfApiCommandMap['crop_pages']['args']
 export type ApplyDirectContentEditsRequest = PdfApiCommandMap['apply_direct_content_edits']['args']
 export type ReplaceDirectTextRequest = PdfApiCommandMap['replace_direct_text']['args']
+export type EditDirectPageObjectRequest = PdfApiCommandMap['edit_direct_page_object']['args']
 export type InspectDirectPageObjectsRequest =
   PdfApiCommandMap['inspect_direct_page_objects']['args']
 export type InspectPageBoxesRequest = PdfApiCommandMap['inspect_page_boxes']['args']
@@ -112,6 +113,9 @@ export interface PdfApiClient {
   replaceDirectText(
     request: ReplaceDirectTextRequest
   ): Promise<PdfApiCommandMap['replace_direct_text']['result']>
+  editDirectPageObject(
+    request: EditDirectPageObjectRequest
+  ): Promise<PdfApiCommandMap['edit_direct_page_object']['result']>
   inspectDirectPageObjects(
     request: InspectDirectPageObjectsRequest
   ): Promise<PdfApiCommandMap['inspect_direct_page_objects']['result']>
@@ -297,6 +301,11 @@ export function createPdfApiClient(runner?: ApiCommandRunner): PdfApiClient {
     replaceDirectText: createCommandHandler(
       'replace_direct_text',
       (request: ReplaceDirectTextRequest) => request,
+      runner
+    ),
+    editDirectPageObject: createCommandHandler(
+      'edit_direct_page_object',
+      (request: EditDirectPageObjectRequest) => request,
       runner
     ),
     inspectDirectPageObjects: createCommandHandler(
@@ -505,6 +514,7 @@ export const {
   inspectPdfAccessibility,
   inspectPdfTagTree,
   inspectPageBoxes,
+  editDirectPageObject,
   inspectDirectPageObjects,
   inspectOcrAvailability,
   measurePdfGeometry,

@@ -16,6 +16,9 @@ describe('i18n locales', () => {
       'ar',
       'sw',
       'hi',
+      'pt-BR',
+      'am',
+      'bn',
     ])
   })
 
@@ -39,7 +42,17 @@ describe('i18n locales', () => {
   })
 
   it('exposes a closed registered locale code contract', () => {
-    expect(Array.from(REGISTERED_LOCALE_CODES)).toEqual(['en', 'fr', 'es', 'ar', 'sw', 'hi'])
+    expect(Array.from(REGISTERED_LOCALE_CODES)).toEqual([
+      'en',
+      'fr',
+      'es',
+      'ar',
+      'sw',
+      'hi',
+      'pt-BR',
+      'am',
+      'bn',
+    ])
     expect(isRegisteredLocaleCode('fr')).toBe(true)
     expect(isRegisteredLocaleCode('xx')).toBe(false)
   })

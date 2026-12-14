@@ -50,6 +50,24 @@ export const LOCALE_INFOS = Object.freeze([
     nativeNameKey: 'settings.languageNative.hi',
     direction: 'ltr',
   }),
+  defineLocaleInfo({
+    code: 'pt-BR',
+    nameKey: 'settings.languageOption.pt-BR',
+    nativeNameKey: 'settings.languageNative.pt-BR',
+    direction: 'ltr',
+  }),
+  defineLocaleInfo({
+    code: 'am',
+    nameKey: 'settings.languageOption.am',
+    nativeNameKey: 'settings.languageNative.am',
+    direction: 'ltr',
+  }),
+  defineLocaleInfo({
+    code: 'bn',
+    nameKey: 'settings.languageOption.bn',
+    nativeNameKey: 'settings.languageNative.bn',
+    direction: 'ltr',
+  }),
 ] as const)
 
 export type RegisteredLocaleCode = (typeof LOCALE_INFOS)[number]['code']

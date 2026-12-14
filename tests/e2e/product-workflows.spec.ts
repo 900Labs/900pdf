@@ -52,8 +52,8 @@ async function openSample(
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 1,
-                  pdfContractVersion: 2,
+                  commandContractVersion: 2,
+                  pdfContractVersion: 3,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
@@ -64,8 +64,9 @@ async function openSample(
               case 'save_setting':
                 return null
               case 'plugin:dialog|open':
-                return (args.options as { directory?: boolean })?.directory
-                  ? 'pages'
+                if ((args.options as { directory?: boolean })?.directory) return 'pages'
+                return JSON.stringify(args.options).includes('ttf')
+                  ? 'Selected.ttf'
                   : 'Synthetic.pdf'
               case 'plugin:dialog|save':
                 return savePath
@@ -304,5 +305,139 @@ for (const [action, command] of [
       page.getByText(remove ? 'Unprotected PDF saved.' : 'Protected PDF saved.', { exact: true })
     ).toBeVisible()
     await expect(page.locator('input[type="password"]')).toHaveCount(0)
+  })
+}
+
+async function openEditor(page: Page, action: string) {
+  await page.getByRole('button', { name: 'Insert', exact: true }).hover()
+  await page.getByRole('button', { name: action, exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: action })
+  await expect(dialog).toBeVisible()
+  return dialog
+}
+
+test('requires a font for a Unicode text box and passes the selection to the writer', async ({
+  page,
+}) => {
+  const outputPath = 'text-box.pdf'
+  await openSample(page, outputPath, {
+    apply_direct_content_edits: {
+      outputPath,
+      addedContentObjectCount: 1,
+      addedLinkAnnotationCount: 0,
+      deletedLinkAnnotationCount: 0,
+      unsupportedDeletionCount: 0,
+      warnings: [],
+    },
+  })
+  const dialog = await openEditor(page, 'Text box')
+  await dialog.getByLabel('Text', { exact: true }).fill('Résumé Ω')
+  const save = dialog.getByRole('button', { name: 'Save copy' })
+  await expect(save).toBeDisabled()
+  await dialog.getByRole('button', { name: /choose font/i }).click()
+  await expect(dialog.getByText('Selected.ttf')).toBeVisible()
+  await save.click()
+  await expect
+    .poll(() => calls(page, 'apply_direct_content_edits'))
+    .toMatchObject([
+      {
+        docId: id,
+        outputPath,
+        additions: [
+          { pageIndex: 0, kind: 'textBox', text: 'Résumé Ω', style: { fontPath: 'Selected.ttf' } },
+        ],
+      },
+    ])
+  await expect(page.getByText('Edited PDF copy saved.', { exact: true })).toBeVisible()
+})
+
+const box = { x: 38, y: 56, width: 82, height: 19 }
+const objectInfo = {
+  pageIndex: 0,
+  pageWidth: 612,
+  pageHeight: 792,
+  warnings: [],
+  objects: [
+    {
+      kind: 'text',
+      label: 'Old label',
+      fontName: 'Helvetica',
+      fontSize: 12,
+      objectId: 'text-run',
+      pageIndex: 0,
+      bounds: box,
+      color: null,
+      target: null,
+    },
+    {
+      kind: 'image',
+      objectId: 'picture',
+      pageIndex: 0,
+      bounds: box,
+      label: null,
+      fontName: null,
+      fontSize: null,
+      color: null,
+      target: null,
+    },
+    {
+      kind: 'shape',
+      pageIndex: 0,
+      bounds: box,
+      label: 'Unsupported',
+      fontName: null,
+      fontSize: null,
+      color: null,
+      target: null,
+    },
+  ],
+}
+
+for (const action of ['transform', 'delete', 'replace']) {
+  test(`edits a supported page object with ${action}`, async ({ page }) => {
+    const outputPath = 'edited.pdf'
+    const replace = action === 'replace'
+    const command = replace ? 'replace_direct_text' : 'edit_direct_page_object'
+    await openSample(page, outputPath, {
+      inspect_direct_page_objects: objectInfo,
+      [command]: { outputPath, supported: true, reason: '' },
+    })
+    const dialog = await openEditor(page, replace ? 'Replace text' : 'Inspect objects')
+    const save = dialog.getByRole('button', { name: 'Save copy' })
+    if (replace) {
+      await dialog.getByLabel('Replacement text').fill('Revised')
+    } else {
+      const selector = dialog.getByLabel('Object', { exact: true })
+      await selector.selectOption('2')
+      await expect(save).toBeDisabled()
+      await selector.selectOption('1')
+      await dialog.getByLabel('Action', { exact: true }).selectOption(action)
+      if (action === 'transform') {
+        await dialog.getByLabel('X', { exact: true }).fill('600')
+        await expect(save).toBeDisabled()
+        await dialog.getByLabel('X', { exact: true }).fill('64')
+        await dialog.getByLabel('Width', { exact: true }).fill('92')
+      } else {
+        await expect(dialog.getByText(/does not securely redact/)).toBeVisible()
+      }
+    }
+    await save.click()
+    await expect
+      .poll(() => calls(page, command))
+      .toMatchObject([
+        {
+          docId: id,
+          outputPath,
+          pageIndex: 0,
+          ...(replace
+            ? { bounds: box, searchText: 'Old label', replacementText: 'Revised' }
+            : {
+                objectId: 'picture',
+                action,
+                bounds: action === 'delete' ? null : { ...box, x: 64, width: 92 },
+              }),
+        },
+      ])
+    await expect(page.getByText('Edited PDF copy saved.', { exact: true })).toBeVisible()
   })
 }

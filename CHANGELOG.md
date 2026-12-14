@@ -10,6 +10,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Select a local TrueType font when adding a Unicode text box. The Rust
+  dependency budget increases from 16 to 18 for `rustybuzz` and `unicode-script`.
+- Move, resize or delete supported page objects and replace simple text
+  in a separate copy. Complex objects remain read-only.
+- Choose Brazilian Portuguese, Amharic or Bengali in the language picker.
 - Protect PDF copies with separate opening and owner passwords. Change
   permissions or remove protection on supported files with the owner password.
   Save As preserves the exact encrypted bytes on copies without local edits.
@@ -33,6 +38,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   macOS. Every selected installer still requires its production signature.
 - Installer rehearsals exercise Linux and Windows signing and installation
   with disposable keys and check both Mac disk images without publishing them.
+
+### Compatibility
+
+- Rebuild the desktop backend and frontend together. The command, PDF and
+  localization contracts now use revisions 2, 3 and 3. The runtime protocol
+  remains at 1. Earlier desktop manifests are rejected. The new font path
+  and object identifier fields are optional.
 
 ### Fixed
 

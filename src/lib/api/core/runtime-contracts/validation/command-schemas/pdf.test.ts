@@ -534,6 +534,62 @@ describe('PDF command schemas', () => {
     ).toBe(true)
   })
 
+  it('checks supported object edits, optional inspection IDs and font paths', () => {
+    const target = { docId: 'doc-1', pageIndex: 0, outputPath: 'edited.pdf' }
+    const bounds = { x: 10, y: 20, width: 100, height: 20 }
+    const edit = PDF_COMMAND_SCHEMAS.edit_direct_page_object
+    const move = { ...target, objectId: 'item-1', action: 'transform', bounds }
+    expect(edit.args(move)).toBe(true)
+    expect(edit.args({ ...move, action: 'delete', bounds: null })).toBe(true)
+    expect(edit.args({ ...move, action: 'delete' })).toBe(false)
+    expect(edit.args({ ...move, action: 'other' })).toBe(false)
+    expect(edit.args({ ...move, objectId: ' ' })).toBe(false)
+    expect(edit.args({ ...move, bounds: null })).toBe(false)
+    expect(edit.args({ ...move, bounds: { ...bounds, width: NaN } })).toBe(false)
+    expect(edit.result({ supported: true, reason: '', outputPath: target.outputPath })).toBe(true)
+
+    for (const value of ['font.ttf', null, 3]) {
+      const expected = typeof value !== 'number'
+      expect(
+        PDF_COMMAND_SCHEMAS.apply_direct_content_edits.args({
+          docId: target.docId,
+          outputPath: target.outputPath,
+          linkDeletions: [],
+          additions: [
+            {
+              kind: 'textBox',
+              text: 'Étude',
+              pageIndex: 0,
+              bounds,
+              style: { fontSize: 12, color: '#111111', fontPath: value },
+            },
+          ],
+        })
+      ).toBe(expected)
+      expect(
+        PDF_COMMAND_SCHEMAS.inspect_direct_page_objects.result({
+          pageIndex: 0,
+          pageWidth: 612,
+          pageHeight: 792,
+          warnings: [],
+          objects: [
+            {
+              kind: 'shape',
+              pageIndex: 0,
+              objectId: value,
+              bounds,
+              label: null,
+              fontName: null,
+              fontSize: null,
+              color: null,
+              target: null,
+            },
+          ],
+        })
+      ).toBe(expected)
+    }
+  })
+
   it('accepts protected copies and requires explicit permission and owner fields', () => {
     const base = { docId: 'doc-1', outputPath: 'copy.pdf' }
     const options = {

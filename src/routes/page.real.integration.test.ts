@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushSync, mount, tick, unmount } from 'svelte'
 
 const { openDialogMock, saveDialogMock } = vi.hoisted(() => ({
@@ -198,6 +198,13 @@ async function settleUi(): Promise<void> {
   }
 }
 
+// Compile the actual Svelte component tree after its mocks are registered.
+// Keep the test timeout focused on mounting and interaction.
+let Page: typeof import('./+page.svelte').default
+beforeAll(async () => {
+  Page = (await import('./+page.svelte')).default
+})
+
 describe('app shell real component integration', () => {
   let target: HTMLDivElement
   let mounted: object | undefined
@@ -289,8 +296,6 @@ describe('app shell real component integration', () => {
   })
 
   it('mounts the page with real toolbar, sidebar, and welcome components', async () => {
-    const Page = (await import('./+page.svelte')).default
-
     mounted = mount(Page, { target })
     await settleUi()
 

@@ -134,11 +134,11 @@
 
 ## Direct content editing
 
-- Direct editing is additive PDF overlay work, not Word-like reflow. Text boxes, images, shapes, and link annotations can be appended to saved copies in page coordinates; arbitrary deletion or replacement of existing text/image/shape stream operators remains unsupported unless the original operator structure can be rewritten safely.
+- Limit edits to page objects with clearly identified drawing instructions. Keep ambiguous content read-only and use separate copies. Removing an object is not secure redaction.
 - Link annotations need `/URI` stored as a literal PDF string. In `lopdf`, bare Rust strings in `dictionary!` become PDF names, which makes external URI inspection and URL-based deletion unreliable.
 - Direct-edit smoke tests should inspect saved PDF objects externally: page content must include the new text/shape/image draw operators, resources must include the image XObject, and page annotations must include the link action.
 - Direct-edit commands must reject existing output paths, not just the open source PDF. The API is a saved-copy workflow and must not silently clobber unrelated PDFs selected by accident.
-- Base-font text boxes are ASCII-only until an embedded-font/Unicode text path exists. Reject non-ASCII at both UI and native boundaries instead of writing text that external readers may render incorrectly.
+- Keep base-font text boxes ASCII-only. For Unicode input, verify local font permissions and coverage, then check search and rendering in independent readers.
 
 ## Accessibility and navigation inspection
 

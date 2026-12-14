@@ -417,7 +417,7 @@ fn read_page_box(document: &Document, entry: &Object) -> AppResult<[f32; 4]> {
     Ok([x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2)])
 }
 
-fn inherited_entry<'a>(
+pub(super) fn inherited_entry<'a>(
     document: &'a Document,
     mut id: ObjectId,
     key: &[u8],
