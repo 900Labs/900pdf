@@ -314,6 +314,7 @@ fn platform_data_dir() -> Option<PathBuf> {
         0x4cf6,
         [0xa0, 0x3a, 0xe3, 0xef, 0x65, 0x72, 0x9f, 0x3d],
     );
+    const KF_FLAG_DONT_VERIFY: u32 = 0x0000_4000;
 
     #[link(name = "shell32")]
     extern "system" {
@@ -335,8 +336,15 @@ fn platform_data_dir() -> Option<PathBuf> {
     let mut buffer = ptr::null_mut();
     // The Windows shell returns a NUL-terminated UTF-16 allocation for the same
     // Roaming AppData known folder Tauri uses. Free it on both result paths.
+    // Its directory can be absent on a fresh profile. Resolving the location
+    // without an existence check lets the policy reader and OCR own filesystem access.
     unsafe {
-        let status = SHGetKnownFolderPath(&ROAMING_APP_DATA, 0, ptr::null_mut(), &mut buffer);
+        let status = SHGetKnownFolderPath(
+            &ROAMING_APP_DATA,
+            KF_FLAG_DONT_VERIFY,
+            ptr::null_mut(),
+            &mut buffer,
+        );
         let result = if status == 0 && !buffer.is_null() {
             let chars = std::slice::from_raw_parts(buffer, lstrlenW(buffer) as usize);
             Some(PathBuf::from(OsString::from_wide(chars)))
@@ -560,6 +568,41 @@ mod tests {
         assert!(copy_model_bytes(&mut &b"too long"[..], &mut output, 3, None).is_err());
         assert!(output.is_empty());
         assert!(copy_model_bytes(&mut &b"short"[..], &mut output, 6, None).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolves_roaming_app_data_for_an_isolated_windows_profile() {
+        const CHILD: &str = "NINEHUNDREDPDF_KNOWN_FOLDER_TEST_CHILD";
+        const READY: &[u8] = b"Isolated Roaming AppData resolved";
+        const TEST: &str =
+            "commands::ocr::engine::tests::resolves_roaming_app_data_for_an_isolated_windows_profile";
+        if let Some(marker) = env::var_os(CHILD) {
+            assert!(platform_data_dir().is_some_and(|path| path.is_absolute()));
+            fs::write(marker, READY).unwrap();
+            return;
+        }
+
+        let fixture = OcrScratch::new(env::temp_dir().as_path()).unwrap();
+        let profile = fixture.0.join("profile ÅÄÖ");
+        fs::create_dir(&profile).unwrap();
+        let marker = profile.join("resolved");
+        let mut child = Command::new(env::current_exe().unwrap());
+        child
+            .env_clear()
+            .env(CHILD, &marker)
+            .args(["--exact", TEST]);
+        for key in ["SYSTEMROOT", "SYSTEMDRIVE", "WINDIR"] {
+            if let Some(value) = env::var_os(key) {
+                child.env(key, value);
+            }
+        }
+        for key in ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"] {
+            child.env(key, &profile);
+        }
+        assert!(child.status().unwrap().success());
+        assert_eq!(fs::read(marker).unwrap(), READY);
+        assert!(!profile.join("AppData/Roaming").exists());
     }
 
     #[cfg(windows)]

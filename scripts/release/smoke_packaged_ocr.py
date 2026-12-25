@@ -4,12 +4,15 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 EXPECTED_TEXT = "OFFLINE READING TEST"
+FUSE_HELPERS = ("fusermount3", "fusermount", "umount")
 
 
 def pdf_bytes(objects):
@@ -56,22 +59,94 @@ def scanned_fixture(jpeg):
     ])
 
 
-def isolated_environment(profile):
+def isolated_environment(profile, appimage_tmp=None):
     commands = profile / "commands"
     tessdata = profile / "empty tessdata"
     commands.mkdir()
     tessdata.mkdir()
     # The Type 2 AppImage runtime may need a FUSE helper on its direct-mount path.
-    if sys.platform == "linux":
-        for name in ("fusermount", "fusermount3"):
+    if sys.platform == "linux" and appimage_tmp is not None:
+        for name in FUSE_HELPERS:
             if executable := shutil.which(name):
                 (commands / name).symlink_to(Path(executable).resolve(strict=True))
     env = {key: os.environ[key] for key in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR") if key in os.environ}
     for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR",
                 "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
         env[key] = str(profile)
+    if sys.platform == "win32":
+        # The Windows shell may expand these known folders from USERPROFILE.
+        for key, name in (("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local")):
+            folder = profile / "AppData" / name
+            folder.mkdir(parents=True)
+            env[key] = str(folder)
+    if appimage_tmp is not None:
+        env["TMPDIR"] = str(appimage_tmp)
     env.update(PATH=str(commands), TESSDATA_PREFIX=str(tessdata))
     return env
+
+
+def appimage_mounts(directory):
+    # mountinfo remains readable after the FUSE server disconnects. Avoid
+    # stat or traversal of a dying mount, which can fail with ENOTCONN.
+    mounts = []
+    for line in Path("/proc/self/mountinfo").read_bytes().splitlines():
+        fields, _, filesystem = line.partition(b" - ")
+        if not filesystem.startswith(b"fuse"):
+            continue
+        escaped = fields.split()[4]
+        path = Path(os.fsdecode(re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), escaped)))
+        if path.parent == directory and path.name.startswith(".mount_"):
+            mounts.append(path)
+    return mounts
+
+
+def wait_for_unmount(directory):
+    deadline = time.monotonic() + 2
+    while mounts := appimage_mounts(directory):
+        if time.monotonic() >= deadline:
+            return mounts
+        time.sleep(0.05)
+    return []
+
+
+def clean_appimage_temp(directory, commands):
+    for mount in wait_for_unmount(directory):
+        for name in FUSE_HELPERS:
+            helper = commands / name
+            if not helper.is_symlink():
+                continue
+            args = [helper] if name == "umount" else [helper, "-u"]
+            try:
+                result = subprocess.run([*args, "--", mount], env={"PATH": str(commands)},
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, timeout=2)
+            except subprocess.TimeoutExpired:
+                continue
+            if result.returncode == 0:
+                break
+    if wait_for_unmount(directory):
+        raise ValueError("Packaged OCR AppImage FUSE mounts did not unmount")
+    shutil.rmtree(directory)
+
+
+def failure_stage(message):
+    # Native errors can contain private paths. Only expose constant labels.
+    for marker, label in (
+        ("application data directory", "application data"),
+        ("version check", "engine version"),
+        ("could not be listed", "language query"),
+        ("no OCR languages", "missing languages"),
+        ("bundled OCR engine", "OCR resources"),
+        ("OCR engine unavailable", "engine discovery"),
+        ("Failed to run Tesseract", "engine launch"),
+        ("Tesseract OCR failed", "engine execution"),
+        ("could not load every selected language", "language loading"),
+        ("Tesseract output", "output readback"),
+        ("policy", "policy check"),
+    ):
+        if marker in message:
+            return label
+    return "batch execution"
 
 
 def batch(launcher, profile, env, jobs):
@@ -82,33 +157,55 @@ def batch(launcher, profile, env, jobs):
     try:
         result = subprocess.run(
             [launcher, "batch", "--plan", plan, "--json"], cwd=profile, env=env,
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             encoding="utf-8", errors="replace", timeout=60,
         )
     except subprocess.TimeoutExpired:
         raise ValueError(f"Packaged batch timed out during {job_names}") from None
-    if result.returncode != 0:
-        raise ValueError(f"Packaged batch exited {result.returncode} during {job_names}")
     try:
         report = json.loads(result.stdout)
         actual = [(job["id"], job["status"]) for job in report["jobs"]]
     except (ValueError, KeyError, TypeError):
-        raise ValueError(f"Invalid packaged batch report for {job_names}") from None
-    if actual != [(job_id, "succeeded") for job_id, _ in jobs]:
+        stage = failure_stage(result.stderr)
+        raise ValueError(f"No valid report for {job_names} during {stage} (exit {result.returncode})") from None
+    for job, (job_id, _) in zip(report["jobs"], jobs):
+        if job["id"] == job_id and job["status"] == "failed":
+            stage = failure_stage(str(job.get("message", "")))
+            raise ValueError(f"Packaged {job_id} failed during {stage}")
+    if result.returncode or actual != [(job_id, "succeeded") for job_id, _ in jobs]:
         raise ValueError(f"Packaged batch did not complete {job_names}")
 
 
 def smoke_ocr(launcher):
     try:
         with tempfile.TemporaryDirectory(prefix="900pdf-offline-ÅÄÖ-") as directory:
-            probe(launcher.absolute(), Path(directory).resolve(strict=True))
+            profile = Path(directory).resolve(strict=True)
+            if sys.platform == "linux" and launcher.suffix.casefold() == ".appimage":
+                # The runtime can outlive the batch child. Keep its mount
+                # points out of the directory that holds the OCR fixture.
+                appimage_tmp = Path(tempfile.mkdtemp(prefix="900pdf-ocr-mounts-", dir=profile.parent))
+                try:
+                    probe(launcher.absolute(), profile, appimage_tmp)
+                finally:
+                    earlier = sys.exc_info()[1]
+                    try:
+                        clean_appimage_temp(appimage_tmp, profile / "commands")
+                    except (OSError, ValueError):
+                        if isinstance(earlier, ValueError):
+                            raise ValueError(f"{earlier}. AppImage FUSE cleanup also failed") from None
+                        if isinstance(earlier, OSError):
+                            raise ValueError(f"Packaged OCR file operation failed (errno {earlier.errno})"
+                                             ". AppImage FUSE cleanup also failed") from None
+                        raise
+            else:
+                probe(launcher.absolute(), profile)
     except OSError as error:
         raise ValueError(f"Packaged OCR probe file operation failed (errno {error.errno})") from None
     print("Packaged 900PDF recognized the image-only PDF with isolated Tesseract paths and preserved the input.")
 
 
-def probe(launcher, profile):
-    env = isolated_environment(profile)
+def probe(launcher, profile, appimage_tmp=None):
+    env = isolated_environment(profile, appimage_tmp)
     layout = profile / "printed layout.pdf"
     layout.write_bytes(text_fixture(EXPECTED_TEXT))
     batch(launcher, profile, env, [("raster", {

@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 
+import smoke_packaged_ocr
 import verify
 
 
@@ -212,6 +213,88 @@ class ReleaseGateTests(unittest.TestCase):
             (staged / "notices/gcc-runtime-GPL-3").unlink()
             with self.assertRaisesRegex(ValueError, "OCR GCC runtime notices"):
                 verify.verify_ocr(app, packaged, "linux-x64")
+
+    def test_windows_ocr_uses_an_isolated_roaming_profile(self):
+        with mock.patch.object(smoke_packaged_ocr.sys, "platform", "win32"):
+            env = smoke_packaged_ocr.isolated_environment(self.directory)
+        for key, folder in (("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local")):
+            path = Path(env[key])
+            self.assertTrue(path.is_dir())
+            self.assertEqual(path, Path(env["USERPROFILE"]) / "AppData" / folder)
+
+    def test_ocr_errors_report_only_the_failing_stage(self):
+        jobs = [("recognize", {})]
+        for stdout, stderr, expected in (
+            ("", "application data directory: PRIVATE", "No valid report for recognize during application data"),
+            (json.dumps({"jobs": [{"id": "recognize", "status": "failed",
+                                  "message": "Tesseract OCR failed PRIVATE"}]}),
+             "PRIVATE", "Packaged recognize failed during engine execution"),
+        ):
+            result = mock.Mock(returncode=1, stdout=stdout, stderr=stderr)
+            with mock.patch.object(smoke_packaged_ocr.subprocess, "run", return_value=result):
+                with self.assertRaisesRegex(ValueError, expected) as error:
+                    smoke_packaged_ocr.batch("app", self.directory, {}, jobs)
+                self.assertNotIn("PRIVATE", str(error.exception))
+
+    def test_direct_appimage_ocr_waits_for_unmount_outside_its_fixture_profile(self):
+        scratch = self.directory / "caller temp"
+        scratch.mkdir()
+        system = self.directory / "system commands"
+        system.mkdir()
+        for name in ("fusermount", "fusermount3", "umount", "tesseract"):
+            (system / name).touch()
+            (system / name).chmod(0o755)
+        paths = {}
+
+        def exercise(launcher, profile, mount_dir):
+            self.assertEqual(launcher.name, "900PDF.AppImage")
+            self.assertEqual(mount_dir.parent, scratch.resolve())
+            self.assertEqual(profile.parent, mount_dir.parent)
+            self.assertNotEqual(profile, mount_dir)
+            env = smoke_packaged_ocr.isolated_environment(profile, mount_dir)
+            self.assertEqual(env["TMPDIR"], str(mount_dir))
+            self.assertEqual({entry.name for entry in Path(env["PATH"]).iterdir()},
+                             {"fusermount", "fusermount3", "umount"})
+            mount = mount_dir / ".mount_probe"
+            mount.mkdir()
+            paths.update(profile=profile, mount=mount)
+
+        def mountinfo(path):
+            self.assertEqual(path, Path("/proc/self/mountinfo"))
+            outside = b"82 24 0:42 / /elsewhere/.mount_other rw - fuse other rw\n"
+            if mountinfo.calls == 0:
+                mountinfo.calls += 1
+                mount = os.fsencode(paths["mount"]).replace(b" ", b"\\040")
+                return outside + b"83 24 0:43 / " + mount + b" rw - fuse probe rw\n"
+            return outside
+
+        mountinfo.calls = 0
+        with mock.patch.object(smoke_packaged_ocr.sys, "platform", "linux"), \
+                mock.patch.object(tempfile, "tempdir", str(scratch)), \
+                mock.patch.dict(os.environ, {"PATH": str(system)}), \
+                mock.patch.object(smoke_packaged_ocr, "probe", side_effect=exercise), \
+                mock.patch.object(Path, "read_bytes", autospec=True, side_effect=mountinfo), \
+                mock.patch.object(smoke_packaged_ocr.time, "sleep") as wait:
+            smoke_packaged_ocr.smoke_ocr(self.directory / "900PDF.AppImage")
+
+        wait.assert_called_once()
+        self.assertFalse(paths["profile"].exists())
+        self.assertFalse(paths["mount"].parent.exists())
+
+    def test_ocr_fuse_teardown_fails_if_ordinary_unmount_leaves_a_live_mount(self):
+        commands = self.directory / "commands"
+        commands.mkdir()
+        umount = commands / "umount"
+        umount.symlink_to(self.directory / "system-umount")
+        directory = self.directory / "appimage temp"
+        mount = directory / ".mount_probe"
+        mount.mkdir(parents=True)
+        with mock.patch.object(smoke_packaged_ocr, "wait_for_unmount", return_value=[mount]), \
+                mock.patch.object(smoke_packaged_ocr.subprocess, "run", return_value=mock.Mock(returncode=1)) as run:
+            with self.assertRaisesRegex(ValueError, "FUSE mounts did not unmount"):
+                smoke_packaged_ocr.clean_appimage_temp(directory, commands)
+        self.assertEqual(run.call_args.args[0], [umount, "--", mount])
+        self.assertTrue(mount.exists())
 
     def test_draft_requires_all_unchanged_files_from_same_commit_and_tag(self):
         version = json.loads(Path("package.json").read_text(encoding="utf-8"))["version"]
