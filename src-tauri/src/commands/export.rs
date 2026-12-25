@@ -363,12 +363,15 @@ fn publish_image_parts(
 struct ExportStaging(PathBuf);
 impl ExportStaging {
     fn new(parent: &Path, label: &str) -> AppResult<Self> {
-        let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let builder = {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
+            let mut private = fs::DirBuilder::new();
+            private.mode(0o700);
+            private
+        };
+        #[cfg(not(unix))]
+        let builder = fs::DirBuilder::new();
         for _ in 0..10 {
             let path = parent.join(format!(".900pdf-{label}-{}", uuid::Uuid::new_v4()));
             match builder.create(&path) {
