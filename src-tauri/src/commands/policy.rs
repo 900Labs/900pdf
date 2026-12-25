@@ -673,7 +673,6 @@ pub fn inspect_plugin_runtime(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     struct TempPolicyDir {
         path: PathBuf,
@@ -681,12 +680,10 @@ mod tests {
 
     impl TempPolicyDir {
         fn new() -> Self {
-            let suffix = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("system clock before epoch")
-                .as_nanos();
+            // Parallel tests can see the same clock tick. Never share a policy directory.
+            let suffix = uuid::Uuid::new_v4();
             let path = std::env::temp_dir().join(format!("900pdf-policy-test-{suffix}"));
-            fs::create_dir_all(&path).expect("create temp policy dir");
+            fs::create_dir(&path).expect("create temp policy dir");
             Self { path }
         }
     }

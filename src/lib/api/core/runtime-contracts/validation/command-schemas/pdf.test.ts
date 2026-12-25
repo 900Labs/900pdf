@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { MAX_PDF_DIRECT_OBJECT_EDITS } from '$lib/api/pdf/index.js'
 import { PDF_COMMAND_SCHEMAS } from './pdf.js'
 
 const documentInfo = {
@@ -532,6 +533,63 @@ describe('PDF command schemas', () => {
         outputPath: '/tmp/protected.pdf',
       })
     ).toBe(true)
+  })
+
+  it('accepts a mixed batch of object edits and the direct text edit result', () => {
+    const schema = PDF_COMMAND_SCHEMAS.apply_direct_object_edits
+    const outputPath = 'edited.pdf'
+    const edits = [
+      {
+        action: 'transform',
+        pageIndex: 0,
+        objectId: 'item-1',
+        bounds: { x: 10, y: 20, width: 100, height: 20 },
+      },
+      { action: 'delete', pageIndex: 1, objectId: 'item-2' },
+      {
+        action: 'replace',
+        pageIndex: 0,
+        objectId: 'item-3',
+        searchText: 'Before',
+        replacementText: 'After',
+      },
+    ]
+    expect(schema.args({ docId: 'doc-1', outputPath, edits })).toBe(true)
+    expect(schema.result({ outputPath, supported: true, reason: 'Saved' })).toBe(true)
+    expect(schema.result({ outputPath: null, supported: false, reason: 'Refused' })).toBe(true)
+  })
+
+  it('rejects invalid object edit variants, duplicate IDs and invalid batch sizes', () => {
+    const schema = PDF_COMMAND_SCHEMAS.apply_direct_object_edits
+    const target = { docId: 'doc-1', outputPath: 'edited.pdf' }
+    const deletion = { action: 'delete', pageIndex: 0, objectId: 'item-1' }
+    const bounds = { x: 10, y: 20, width: 100, height: 20 }
+    for (const edit of [
+      { ...deletion, pageIndex: -1 },
+      { ...deletion, pageIndex: 1.5 },
+      { ...deletion, pageIndex: 0x1_0000_0000 },
+      { ...deletion, objectId: ' ' },
+      { ...deletion, bounds },
+      { ...deletion, action: 'unsupported' },
+      { ...deletion, action: 'transform' },
+      { ...deletion, action: 'transform', bounds: { ...bounds, width: 0 } },
+      { ...deletion, action: 'transform', bounds: { ...bounds, width: NaN } },
+      { ...deletion, action: 'replace', searchText: 'Before' },
+      { ...deletion, action: 'replace', searchText: 123, replacementText: 'After' },
+    ]) {
+      expect(schema.args({ ...target, edits: [edit] })).toBe(false)
+    }
+    expect(schema.args({ ...target, edits: [deletion, { ...deletion, pageIndex: 1 }] })).toBe(false)
+    expect(schema.args({ ...target, edits: [] })).toBe(false)
+    expect(schema.args({ ...target, edits: new Array(1) })).toBe(false)
+    const fullBatch = Array.from({ length: MAX_PDF_DIRECT_OBJECT_EDITS }, (_, index) => ({
+      ...deletion,
+      objectId: `item-${index}`,
+    }))
+    expect(schema.args({ ...target, edits: fullBatch })).toBe(true)
+    expect(
+      schema.args({ ...target, edits: [...fullBatch, { ...deletion, objectId: 'last' }] })
+    ).toBe(false)
   })
 
   it('checks supported object edits, optional inspection IDs and font paths', () => {

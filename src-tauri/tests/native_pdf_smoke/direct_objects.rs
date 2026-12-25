@@ -1,5 +1,8 @@
 use super::*;
-use edit::{DirectEditBounds, DirectPageObjectAction as Action, DirectPageObjectKind as Kind};
+use edit::{
+    DirectEditBounds, DirectObjectEdit, DirectPageObjectAction as Action,
+    DirectPageObjectKind as Kind,
+};
 use lopdf::{dictionary, Dictionary, Object, Stream};
 
 pub(super) fn run(state: tauri::State<'_, AppState>, dir: &Path) {
@@ -205,7 +208,206 @@ pub(super) fn run(state: tauri::State<'_, AppState>, dir: &Path) {
             assert_eq!(color(125, 60), [255, 0, 0]);
         }
     }
-    file::close_document(state, id).unwrap();
+    file::close_document(state.clone(), id).unwrap();
+    run_batch(state, dir);
+}
+
+fn run_batch(state: tauri::State<'_, AppState>, dir: &Path) {
+    let source = dir.join("objects-batch-source.pdf");
+    let output = dir.join("objects-batch-edited.pdf");
+    let refused = dir.join("objects-batch-refused.pdf");
+    let alias = dir.join("objects-batch-alias.pdf");
+    let existing = dir.join("objects-batch-existing.pdf");
+    let image = "q 50 0 0 25 120 70 cm /Im0 Do Q\n";
+    write_object_pages(
+        &source,
+        [
+            vec![
+                concat!(
+                    "BT /F1 14 Tf 20 180 Td (Original) Tj ET\n",
+                    "0 1 0 rg 30 55 60 40 re f\n",
+                    "0 0 1 rg 30 105 60 28 re f\n"
+                )
+                .to_owned(),
+                image.to_owned(),
+            ],
+            vec![
+                "BT /F1 14 Tf 20 180 Td (Untouched) Tj ET\n".to_owned(),
+                image.to_owned(),
+            ],
+        ],
+    );
+    let original = fs::read(&source).unwrap();
+    fs::hard_link(&source, &alias).unwrap();
+    fs::write(&existing, b"existing batch destination").unwrap();
+
+    let open = |path: &Path| file::open_file(state.clone(), path_string(path), None).unwrap();
+    let inspect =
+        |id: &str, page| edit::inspect_direct_page_objects(state.clone(), id.into(), page).unwrap();
+    let apply = |id: &str, edits, path: &Path| {
+        edit::apply_direct_object_edits(state.clone(), id.into(), edits, path_string(path))
+    };
+    let id = open(&source).doc_id;
+    let first = inspect(&id, 0);
+    let second = inspect(&id, 1);
+    let old_text = object_id(&first, Kind::Text);
+    let mut edits = first
+        .objects
+        .iter()
+        .filter(|object| object.kind == Kind::Shape)
+        .map(|object| DirectObjectEdit::Delete {
+            page_index: 0,
+            object_id: object.object_id.clone().expect("editable fixture shape"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(edits.len(), 2);
+    edits.extend([
+        DirectObjectEdit::Transform {
+            page_index: 0,
+            object_id: object_id(&first, Kind::Image).into(),
+            bounds: DirectEditBounds {
+                x: 160.,
+                y: 100.,
+                width: 75.,
+                height: 38.,
+            },
+        },
+        DirectObjectEdit::Replace {
+            page_index: 1,
+            object_id: object_id(&second, Kind::Text).into(),
+            search_text: "Untouched".into(),
+            replacement_text: "Revised".into(),
+        },
+    ]);
+
+    for invalid in [vec![], vec![edits[0].clone(); 513]] {
+        assert!(matches!(
+            apply(&id, invalid, &refused),
+            Err(AppError::InvalidInput(message)) if message.contains("512")
+        ));
+    }
+    assert!(matches!(
+        apply(&id, vec![edits[0].clone(); 2], &refused),
+        Err(AppError::InvalidInput(message)) if message.contains("only one pending edit")
+    ));
+    let mut bad_last = edits[..3].to_vec();
+    bad_last.push(DirectObjectEdit::Replace {
+        page_index: 1,
+        object_id: object_id(&second, Kind::Text).into(),
+        search_text: "Untouch".into(),
+        replacement_text: "Revised".into(),
+    });
+    let failed = apply(&id, bad_last, &refused).unwrap();
+    assert!(!failed.supported && failed.output_path.is_none());
+    assert!(failed.reason.contains("exact") && failed.reason.to_lowercase().contains("page 2"));
+    assert!(!refused.exists());
+    for path in [&source, &alias, &existing] {
+        assert!(apply(&id, edits.clone(), path).is_err());
+    }
+    assert!(same_file::is_same_file(&source, &alias).unwrap());
+    assert_eq!(fs::read(&existing).unwrap(), b"existing batch destination");
+
+    check_written(apply(&id, edits.clone(), &output).unwrap(), &output);
+    let edited = open(&output);
+    assert_eq!(edited.page_count, 2);
+    let edited_first = inspect(&edited.doc_id, 0);
+    assert!(!edited_first
+        .objects
+        .iter()
+        .any(|obj| obj.kind == Kind::Shape));
+    let current_text = object_id(&edited_first, Kind::Text);
+    assert_ne!(old_text, current_text);
+    let delete_text = |object_id: &str| DirectObjectEdit::Delete {
+        page_index: 0,
+        object_id: object_id.into(),
+    };
+    assert!(matches!(
+        apply(&edited.doc_id, vec![delete_text(old_text)], &refused),
+        Err(AppError::InvalidInput(message)) if message.contains("revision")
+    ));
+    assert!(!refused.exists());
+    let next = dir.join("objects-batch-next.pdf");
+    check_written(
+        apply(&edited.doc_id, vec![delete_text(current_text)], &next).unwrap(),
+        &next,
+    );
+    let next = open(&next);
+    let text = |id: &str, page| search::extract_page_text(state.clone(), id.into(), page).unwrap();
+    assert!(text(&next.doc_id, 0).trim().is_empty());
+    assert_eq!(text(&next.doc_id, 1).trim(), "Revised");
+    file::close_document(state.clone(), next.doc_id).unwrap();
+
+    for (index, expected) in [(0, "Original"), (1, "Revised")] {
+        assert_eq!(text(&edited.doc_id, index).trim(), expected);
+        let page = render::render_page(state.clone(), edited.doc_id.clone(), index, 72.).unwrap();
+        let pixels = image::load_from_memory(&decode_standard(&page.data).unwrap())
+            .unwrap()
+            .to_rgb8();
+        assert_eq!(pixels.dimensions(), (260, 200));
+        let color = |x: u32, y: u32| pixels.get_pixel(x, 199 - y).0;
+        if index == 0 {
+            for (x, y) in [(50, 50), (50, 98), (125, 60)] {
+                assert_eq!(color(x, y), [255, 255, 255]);
+            }
+            assert_eq!(color(200, 125), [255, 0, 0]);
+        } else {
+            assert_eq!(color(125, 60), [255, 0, 0]);
+            assert_eq!(color(200, 125), [255, 255, 255]);
+        }
+    }
+
+    // A copy must honor pending redactions even on a different page from the edit.
+    let mark = annotate::create_annotation(
+        state.clone(),
+        id.clone(),
+        AnnotationInput {
+            page_index: 1,
+            annotation_type: AnnotationType::Redaction,
+            color: None,
+            bounds: AnnotationBounds {
+                x: 10.,
+                y: 160.,
+                width: 60.,
+                height: 20.,
+            },
+            content: None,
+            status: None,
+            stroke: None,
+        },
+    )
+    .unwrap();
+    assert!(apply(&id, vec![edits[0].clone()], &refused)
+        .unwrap_err()
+        .to_string()
+        .contains("redaction"));
+    annotate::delete_annotation(state.clone(), id.clone(), mark.id).unwrap();
+    let embedded = dir.join("objects-batch-embedded-redaction.pdf");
+    let mut pdf = LopdfDocument::load(&source).unwrap();
+    let second_page = pdf.get_pages()[&2];
+    let annotation = pdf.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Redact",
+        "Rect" => vec![20.into(), 180.into(), 80.into(), 200.into()],
+    });
+    pdf.get_dictionary_mut(second_page)
+        .unwrap()
+        .set("Annots", vec![Object::Reference(annotation)]);
+    pdf.save(&embedded).unwrap();
+    let embedded = open(&embedded);
+    let inspection = inspect(&embedded.doc_id, 0);
+    assert!(apply(
+        &embedded.doc_id,
+        vec![delete_text(object_id(&inspection, Kind::Text))],
+        &refused,
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("redaction"));
+    assert!(!refused.exists());
+    assert_eq!(fs::read(&source).unwrap(), original);
+
+    for doc in [id, edited.doc_id, embedded.doc_id] {
+        file::close_document(state.clone(), doc).unwrap();
+    }
 }
 
 fn object_id(inspection: &edit::DirectPageObjectInspection, kind: Kind) -> &str {
@@ -225,6 +427,20 @@ fn check_written(result: edit::DirectTextEditResult, path: &Path) {
 // The same red image is painted on both pages. Editing one occurrence must
 // preserve the other and use display coordinates relative to the cropped page.
 fn write_fixture(path: &Path, duplicate: bool) {
+    write_object_pages(
+        path,
+        ["Original", "Untouched"].map(|label| {
+            let mut content = format!("BT /F1 14 Tf 20 180 Td ({label}) Tj ET\n");
+            if duplicate {
+                content.push_str("BT /F1 14 Tf 100 180 Td (Original) Tj ET\n");
+            }
+            content.push_str("0 1 0 rg 30 55 60 40 re f\nq 50 0 0 25 120 70 cm /Im0 Do Q\n");
+            vec![content]
+        }),
+    );
+}
+
+fn write_object_pages(path: &Path, page_streams: [Vec<String>; 2]) {
     let mut pdf = LopdfDocument::with_version("1.5");
     let pages = pdf.new_object_id();
     let font = pdf.add_object(
@@ -242,18 +458,22 @@ fn write_fixture(path: &Path, duplicate: bool) {
         "XObject" => dictionary! { "Im0" => image },
     });
     let mut kids = Vec::new();
-    for label in ["Original", "Untouched"] {
-        let mut content = format!("BT /F1 14 Tf 20 180 Td ({label}) Tj ET\n");
-        if duplicate {
-            content.push_str("BT /F1 14 Tf 100 180 Td (Original) Tj ET\n");
-        }
-        content.push_str("0 1 0 rg 30 55 60 40 re f\nq 50 0 0 25 120 70 cm /Im0 Do Q\n");
-        let stream = pdf.add_object(Stream::new(Dictionary::new(), content.into_bytes()));
+    let mut shared_streams = HashMap::new();
+    for page in page_streams {
+        let contents = page
+            .into_iter()
+            .map(|stream| {
+                let id = shared_streams.entry(stream.clone()).or_insert_with(|| {
+                    pdf.add_object(Stream::new(Dictionary::new(), stream.into_bytes()))
+                });
+                Object::Reference(*id)
+            })
+            .collect::<Vec<_>>();
         kids.push(Object::Reference(pdf.add_object(dictionary! {
             "Type" => "Page", "Parent" => pages, "Resources" => resources,
             "MediaBox" => vec![0.into(), 0.into(), 300.into(), 230.into()],
             "CropBox" => vec![10.into(), 20.into(), 270.into(), 220.into()],
-            "Contents" => stream,
+            "Contents" => contents,
         })));
     }
     pdf.objects.insert(

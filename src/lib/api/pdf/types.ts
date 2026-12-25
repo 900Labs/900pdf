@@ -30,6 +30,7 @@ export type {
   PdfDirectEditBounds,
   PdfDirectEditLinkDeletion,
   PdfDirectEditResult,
+  PdfDirectObjectEdit,
   PdfDirectPageObject,
   PdfDirectPageObjectInspection,
   PdfDirectPageObjectKind,

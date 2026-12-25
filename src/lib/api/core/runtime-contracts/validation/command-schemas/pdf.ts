@@ -1,5 +1,10 @@
 import type { ApiCommandArgs, ApiCommandResult } from '../../../../contracts/commands/index.js'
 import {
+  MAX_PDF_DIRECT_OBJECT_EDITS,
+  type PdfDirectEditBounds,
+  type PdfDirectObjectEdit,
+} from '../../../../contracts/pdf/types.js'
+import {
   PDF_IMAGE_EXPORT_FORMATS,
   PDF_ROTATION_DEGREES,
   PDF_TEXT_EXPORT_FORMATS,
@@ -75,6 +80,41 @@ import {
   isPdfTableCsvExportResult,
   isPdfUnsupportedConversionResult,
 } from '../shared/domain-validators.js'
+
+function isPdfDirectObjectEdit(value: unknown): value is PdfDirectObjectEdit {
+  const target = {
+    pageIndex: (index: unknown): index is number =>
+      isNumber(index) && Number.isInteger(index) && index >= 0 && index <= 0xffff_ffff,
+    objectId: (id: unknown): id is string => isString(id) && id.trim().length > 0,
+  }
+  return (
+    hasStrictShape(value, {
+      ...target,
+      action: isOneOf('transform'),
+      bounds: (candidate): candidate is PdfDirectEditBounds =>
+        isPdfDirectEditBounds(candidate) && candidate.width > 0 && candidate.height > 0,
+    }) ||
+    hasStrictShape(value, { ...target, action: isOneOf('delete') }) ||
+    hasStrictShape(value, {
+      ...target,
+      action: isOneOf('replace'),
+      searchText: isString,
+      replacementText: isString,
+    })
+  )
+}
+
+function isPdfDirectObjectEditBatch(value: unknown): value is PdfDirectObjectEdit[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_PDF_DIRECT_OBJECT_EDITS) {
+    return false
+  }
+  const objectIds = new Set<string>()
+  for (const edit of value) {
+    if (!isPdfDirectObjectEdit(edit) || objectIds.has(edit.objectId)) return false
+    objectIds.add(edit.objectId)
+  }
+  return true
+}
 
 function isPdfImageExportFormat(value: unknown): value is PdfImageExportFormat {
   return isOneOf(...PDF_IMAGE_EXPORT_FORMATS)(value)
@@ -310,6 +350,15 @@ export const PDF_COMMAND_SCHEMAS = {
         bounds: candidate => candidate === null || isPdfDirectEditBounds(candidate),
         outputPath: isString,
       }) && (value.action === 'delete' ? value.bounds === null : value.bounds !== null),
+    isPdfDirectTextEditResult
+  ),
+  apply_direct_object_edits: schemaFor<'apply_direct_object_edits'>(
+    (value): value is ApiCommandArgs<'apply_direct_object_edits'> =>
+      hasStrictShape(value, {
+        docId: isString,
+        edits: isPdfDirectObjectEditBatch,
+        outputPath: isString,
+      }),
     isPdfDirectTextEditResult
   ),
   inspect_direct_page_objects: schemaFor<'inspect_direct_page_objects'>(

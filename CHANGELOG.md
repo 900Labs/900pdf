@@ -10,6 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Queue changes to supported objects across pages, undo or redo them and
+  save one new PDF. The writer checks each selection against the original
+  revision and rejects the whole set if any change fails.
 - Include Tesseract, English and the searchable PDF font in production
   packages. Add optional local recognition models without a network request.
   Installer rehearsals check a scanned page with system OCR paths isolated.
@@ -50,12 +53,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Compatibility
 
 - Rebuild the desktop backend and frontend together. The command, PDF and
-  localization contracts now use revisions 3, 4 and 4. The runtime protocol
+  localization contracts now use revisions 4, 5 and 5. The runtime protocol
   remains at 1. Earlier desktop manifests are rejected. The new font path
   and object identifier fields are optional.
 
 ### Fixed
 
+- Parallel policy tests now use separate temporary directories even when they start on the same clock tick.
 - Release AppImages use system GTK 3 and WebKitGTK 4.1 to stay within the
   installer size limit. Install these dependencies before offline use.
 
@@ -82,7 +86,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Closing a tab or quitting asks about unsaved form entries. Save Filled Copy
   checks the originating document and entries again after path selection.
   Exported entries survive in-place reordering. If desktop close protection
-  cannot start, form editing stays disabled.
+  cannot start, form and page object editing stay disabled.
 - Duplicated pages have independent fields for supported flat PDF forms.
   Checkboxes retain indirect appearance states. Unsupported widget structures
   leave the destination untouched.

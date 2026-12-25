@@ -50,6 +50,7 @@ export type InsertPdfPagesRequest = PdfApiCommandMap['insert_pdf_pages']['args']
 export type ReplacePagesFromPdfRequest = PdfApiCommandMap['replace_pages_from_pdf']['args']
 export type CropPagesRequest = PdfApiCommandMap['crop_pages']['args']
 export type ApplyDirectContentEditsRequest = PdfApiCommandMap['apply_direct_content_edits']['args']
+export type ApplyDirectObjectEditsRequest = PdfApiCommandMap['apply_direct_object_edits']['args']
 export type ReplaceDirectTextRequest = PdfApiCommandMap['replace_direct_text']['args']
 export type EditDirectPageObjectRequest = PdfApiCommandMap['edit_direct_page_object']['args']
 export type InspectDirectPageObjectsRequest =
@@ -110,6 +111,9 @@ export interface PdfApiClient {
   applyDirectContentEdits(
     request: ApplyDirectContentEditsRequest
   ): Promise<PdfApiCommandMap['apply_direct_content_edits']['result']>
+  applyDirectObjectEdits(
+    request: ApplyDirectObjectEditsRequest
+  ): Promise<PdfApiCommandMap['apply_direct_object_edits']['result']>
   replaceDirectText(
     request: ReplaceDirectTextRequest
   ): Promise<PdfApiCommandMap['replace_direct_text']['result']>
@@ -297,6 +301,11 @@ export function createPdfApiClient(runner?: ApiCommandRunner): PdfApiClient {
     applyDirectContentEdits: createCommandHandler(
       'apply_direct_content_edits',
       (request: ApplyDirectContentEditsRequest) => request,
+      runner
+    ),
+    applyDirectObjectEdits: createCommandHandler(
+      'apply_direct_object_edits',
+      (request: ApplyDirectObjectEditsRequest) => request,
       runner
     ),
     replaceDirectText: createCommandHandler(
@@ -496,6 +505,7 @@ export const {
   duplicatePages,
   applyRedactions,
   applyDirectContentEdits,
+  applyDirectObjectEdits,
   changePdfPassword,
   convertImagesToPdf,
   convertTextFileToPdf,

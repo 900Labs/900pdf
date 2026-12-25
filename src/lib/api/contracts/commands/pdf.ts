@@ -19,6 +19,7 @@ import type {
   PdfDirectEditBounds,
   PdfDirectEditLinkDeletion,
   PdfDirectEditResult,
+  PdfDirectObjectEdit,
   PdfDirectPageObjectInspection,
   PdfDirectTextEditResult,
   PdfAccessibilityReport,
@@ -240,6 +241,10 @@ export interface PdfApiCommandMap {
     } & ({ action: 'transform'; bounds: PdfDirectEditBounds } | { action: 'delete'; bounds: null })
     result: PdfDirectTextEditResult
   }
+  apply_direct_object_edits: {
+    args: { docId: string; edits: PdfDirectObjectEdit[]; outputPath: string }
+    result: PdfDirectTextEditResult
+  }
   inspect_direct_page_objects: {
     args: { docId: string; pageIndex: number }
     result: PdfDirectPageObjectInspection
@@ -431,6 +436,7 @@ export const PDF_COMMANDS = [
   'apply_direct_content_edits',
   'replace_direct_text',
   'edit_direct_page_object',
+  'apply_direct_object_edits',
   'inspect_direct_page_objects',
   'get_form_fields',
   'save_filled_form',

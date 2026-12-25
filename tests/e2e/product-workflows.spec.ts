@@ -16,10 +16,23 @@ async function openSample(
     ({ id, preview, savePath, results, encrypted }) => {
       const calls: { command: string; args: Record<string, unknown> }[] = []
       const callbacks: ((event: unknown) => void)[] = []
+      const listeners = new Map<string, number>()
       let progress: ((event: unknown) => void) | undefined
       let finishOcr: ((value: unknown) => void) | undefined
+      const savePaths = Array.isArray(results.workflowSavePaths)
+        ? [...results.workflowSavePaths]
+        : null
+      const editOutcomes = Array.isArray(results.workflowEditOutcomes)
+        ? [...results.workflowEditOutcomes]
+        : null
       Object.assign(window, {
+        isTauri: true,
         workflowCalls: calls,
+        workflowNativeEvent(event: string, payload?: unknown) {
+          const handler = listeners.get(event)
+          if (handler === undefined) throw new Error(`Missing listener: ${event}`)
+          callbacks[handler - 1]?.({ event, id: handler, payload })
+        },
         __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
         __TAURI_INTERNALS__: {
           transformCallback: (callback: (event: unknown) => void) => callbacks.push(callback),
@@ -70,18 +83,30 @@ async function openSample(
               })
               return true
             }
+            if (command === 'inspect_direct_page_objects' && results.workflowPageObjects) {
+              return (results.workflowPageObjects as Record<string, unknown>)[
+                String(args.pageIndex)
+              ]
+            }
+            if (command === 'apply_direct_object_edits' && editOutcomes) {
+              const outcome = editOutcomes.shift()
+              if (outcome === 'reject') throw new Error('Synthetic save failure')
+              return outcome
+            }
+            if (command === 'plugin:dialog|save' && savePaths) return savePaths.shift() ?? null
             if (Object.hasOwn(results, command)) return results[command]
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 3,
-                  pdfContractVersion: 4,
+                  commandContractVersion: 4,
+                  pdfContractVersion: 5,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
                 return { language: 'en' }
               case 'plugin:event|listen':
-                return 1
+                listeners.set(String(args.event), Number(args.handler))
+                return args.handler
               case 'plugin:event|emit':
               case 'save_setting':
                 return null
@@ -94,11 +119,12 @@ async function openSample(
                 return savePath
               case 'open_file':
                 return {
-                  docId: id,
-                  fileName: 'Synthetic.pdf',
+                  docId: args.path === 'Second.pdf' ? '32fcae42-633a-4a2d-b7a1-846e385aaa42' : id,
+                  fileName: args.path === 'Second.pdf' ? 'Second.pdf' : 'Synthetic.pdf',
                   title: 'Synthetic',
                   author: '',
-                  pageCount: 1,
+                  pageCount:
+                    typeof results.workflowPageCount === 'number' ? results.workflowPageCount : 1,
                   fileSize: 1234,
                   hasForms: false,
                   isEncrypted: encrypted,
@@ -432,15 +458,29 @@ const objectInfo = {
   ],
 }
 
+const secondPageInfo = {
+  ...objectInfo,
+  pageIndex: 1,
+  objects: objectInfo.objects.map(object => ({
+    ...object,
+    pageIndex: 1,
+    ...('objectId' in object ? { objectId: `${object.objectId}-2` } : {}),
+  })),
+}
+
+function objectFixture(outputPath = 'edited.pdf') {
+  return {
+    workflowPageCount: 2,
+    workflowPageObjects: { 0: objectInfo, 1: secondPageInfo },
+    apply_direct_object_edits: { outputPath, supported: true, reason: '' },
+  }
+}
+
 for (const action of ['transform', 'delete', 'replace']) {
-  test(`edits a supported page object with ${action}`, async ({ page }) => {
+  test(`saves one supported page object with ${action}`, async ({ page }) => {
     const outputPath = 'edited.pdf'
     const replace = action === 'replace'
-    const command = replace ? 'replace_direct_text' : 'edit_direct_page_object'
-    await openSample(page, outputPath, {
-      inspect_direct_page_objects: objectInfo,
-      [command]: { outputPath, supported: true, reason: '' },
-    })
+    await openSample(page, outputPath, objectFixture(outputPath))
     const dialog = await openEditor(page, replace ? 'Replace text' : 'Inspect objects')
     const save = dialog.getByRole('button', { name: 'Save copy' })
     if (replace) {
@@ -462,21 +502,187 @@ for (const action of ['transform', 'delete', 'replace']) {
     }
     await save.click()
     await expect
-      .poll(() => calls(page, command))
-      .toMatchObject([
+      .poll(() => calls(page, 'apply_direct_object_edits'))
+      .toEqual([
         {
           docId: id,
           outputPath,
-          pageIndex: 0,
-          ...(replace
-            ? { bounds: box, searchText: 'Old label', replacementText: 'Revised' }
-            : {
-                objectId: 'picture',
-                action,
-                bounds: action === 'delete' ? null : { ...box, x: 64, width: 92 },
-              }),
+          edits: [
+            replace
+              ? {
+                  pageIndex: 0,
+                  objectId: 'text-run',
+                  action,
+                  searchText: 'Old label',
+                  replacementText: 'Revised',
+                }
+              : action === 'delete'
+                ? { pageIndex: 0, objectId: 'picture', action }
+                : {
+                    pageIndex: 0,
+                    objectId: 'picture',
+                    action,
+                    bounds: { ...box, x: 64, width: 92 },
+                  },
+          ],
         },
       ])
+    expect(await calls(page, 'replace_direct_text')).toHaveLength(0)
+    expect(await calls(page, 'edit_direct_page_object')).toHaveLength(0)
     await expect(page.getByText('Edited PDF copy saved.', { exact: true })).toBeVisible()
   })
 }
+
+test('saves one atomic copy with queued edits on two pages and the current draft', async ({
+  page,
+}) => {
+  const outputPath = 'edited.pdf'
+  await page.setViewportSize({ width: 800, height: 500 })
+  await openSample(page, outputPath, objectFixture(outputPath))
+  const dialog = await openEditor(page, 'Inspect objects')
+  const object = dialog.getByLabel('Object', { exact: true })
+  const action = dialog.getByLabel('Action', { exact: true })
+  const add = dialog.getByRole('button', { name: 'Add change' })
+  await object.selectOption('1')
+  await action.selectOption('delete')
+  await add.click()
+  await expect(dialog.getByRole('heading', { name: 'Pending changes: 1' })).toBeVisible()
+  await dialog.getByLabel('Page', { exact: true }).fill('2')
+  await dialog.getByLabel('Page', { exact: true }).press('Tab')
+  await expect
+    .poll(() => calls(page, 'inspect_direct_page_objects'))
+    .toMatchObject([
+      { docId: id, pageIndex: 0 },
+      { docId: id, pageIndex: 1 },
+    ])
+  await object.selectOption('0')
+  await action.selectOption('replace')
+  await dialog.getByLabel('Replacement text').fill('Revised on page two')
+  await add.click()
+  await expect(dialog.getByRole('heading', { name: 'Pending changes: 2' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Undo change', exact: true }).click()
+  await expect(dialog.getByRole('heading', { name: 'Pending changes: 1' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Redo change', exact: true }).click()
+  await expect(dialog.getByRole('heading', { name: 'Pending changes: 2' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Undo change', exact: true }).click()
+  await object.selectOption('1')
+  await dialog.getByLabel('X', { exact: true }).fill('64')
+  await add.click()
+  await expect(dialog.getByRole('button', { name: 'Redo change', exact: true })).toBeDisabled()
+  await object.selectOption('0')
+  await action.selectOption('replace')
+  await dialog.getByLabel('Replacement text').fill('Final unqueued draft')
+  await dialog.getByRole('button', { name: 'Save copy' }).click()
+  await expect
+    .poll(() => calls(page, 'apply_direct_object_edits'))
+    .toEqual([
+      {
+        docId: id,
+        outputPath,
+        edits: [
+          { pageIndex: 0, objectId: 'picture', action: 'delete' },
+          { pageIndex: 1, objectId: 'picture-2', action: 'transform', bounds: { ...box, x: 64 } },
+          {
+            pageIndex: 1,
+            objectId: 'text-run-2',
+            action: 'replace',
+            searchText: 'Old label',
+            replacementText: 'Final unqueued draft',
+          },
+        ],
+      },
+    ])
+  await expect(dialog).toHaveCount(0)
+})
+
+test('replaces the pending change for the same object and retains it after canceled and failed saves', async ({
+  page,
+}) => {
+  const outputPath = 'edited.pdf'
+  await openSample(page, outputPath, {
+    ...objectFixture(outputPath),
+    workflowSavePaths: [null, 'attempt.pdf', 'failed.pdf', outputPath],
+    workflowEditOutcomes: [
+      { outputPath: null, supported: false, reason: 'Synthetic rejection' },
+      'reject',
+      { outputPath, supported: true, reason: '' },
+    ],
+  })
+  const dialog = await openEditor(page, 'Inspect objects')
+  await dialog.getByLabel('Object', { exact: true }).selectOption('1')
+  await dialog.getByLabel('X', { exact: true }).fill('64')
+  await dialog.getByRole('button', { name: 'Add change' }).click()
+  await dialog.getByLabel('X', { exact: true }).fill('72')
+  await dialog.getByRole('button', { name: 'Update change' }).click()
+  await expect(dialog.getByRole('heading', { name: 'Pending changes: 1' })).toBeVisible()
+
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  const confirmation = dialog.getByRole('alertdialog')
+  await expect(confirmation).toBeVisible()
+  await confirmation.getByRole('button', { name: 'Keep editing' }).click()
+  await expect(confirmation).toHaveCount(0)
+  const save = dialog.getByRole('button', { name: 'Save copy' })
+  await save.click()
+  await expect(dialog.getByRole('heading', { name: 'Pending changes: 1' })).toBeVisible()
+  expect(await calls(page, 'apply_direct_object_edits')).toHaveLength(0)
+  await save.click()
+  await expect(dialog.getByText('Synthetic rejection')).toBeVisible()
+  await expect(dialog.getByRole('heading', { name: 'Pending changes: 1' })).toBeVisible()
+  await save.click()
+  await expect(dialog.getByRole('alert')).toBeVisible()
+  await expect(dialog.getByRole('heading', { name: 'Pending changes: 1' })).toBeVisible()
+  await save.click()
+  const edit = { pageIndex: 0, objectId: 'picture', action: 'transform', bounds: { ...box, x: 72 } }
+  await expect
+    .poll(() => calls(page, 'apply_direct_object_edits'))
+    .toEqual([
+      { docId: id, outputPath: 'attempt.pdf', edits: [edit] },
+      { docId: id, outputPath: 'failed.pdf', edits: [edit] },
+      { docId: id, outputPath, edits: [edit] },
+    ])
+  await expect(dialog).toHaveCount(0)
+})
+
+test('native close asks before discarding pending object edits', async ({ page }) => {
+  await openSample(page, 'edited.pdf', objectFixture())
+  const dialog = await openEditor(page, 'Inspect objects')
+  await dialog.getByLabel('Object', { exact: true }).selectOption('1')
+  await dialog.getByLabel('Action', { exact: true }).selectOption('delete')
+  await dialog.getByRole('button', { name: 'Add change' }).click()
+  await page.evaluate(() => {
+    ;(window as Window & { workflowNativeEvent: (event: string) => void }).workflowNativeEvent(
+      'desktop-close-requested'
+    )
+  })
+  await expect(dialog.getByRole('alertdialog')).toBeVisible()
+  await expect
+    .poll(() => calls(page, 'plugin:event|emit'))
+    .toContainEqual(expect.objectContaining({ event: 'desktop-close-cancelled' }))
+  expect(await calls(page, 'plugin:event|emit')).not.toContainEqual(
+    expect.objectContaining({ event: 'desktop-close-confirmed' })
+  )
+  expect(await calls(page, 'close_document')).toHaveLength(0)
+  await dialog.getByRole('alertdialog').getByRole('button', { name: 'Keep editing' }).click()
+  await expect(dialog.getByRole('heading', { name: 'Pending changes: 1' })).toBeVisible()
+})
+
+test('native open waits for the editor so its pending changes are not lost', async ({ page }) => {
+  await openSample(page, 'edited.pdf', objectFixture())
+  const dialog = await openEditor(page, 'Inspect objects')
+  await dialog.getByLabel('Object', { exact: true }).selectOption('1')
+  await dialog.getByLabel('Action', { exact: true }).selectOption('delete')
+  await dialog.getByRole('button', { name: 'Add change' }).click()
+  await page.evaluate(() => {
+    ;(
+      window as Window & { workflowNativeEvent: (event: string, payload: string[]) => void }
+    ).workflowNativeEvent('desktop-open-paths', ['Second.pdf'])
+  })
+  expect((await calls(page, 'open_file'))?.some(call => call.path === 'Second.pdf')).toBe(false)
+  await expect(dialog.getByRole('heading', { name: 'Pending changes: 1' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await dialog.getByRole('alertdialog').getByRole('button', { name: 'Discard changes' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect
+    .poll(() => calls(page, 'open_file'))
+    .toContainEqual({ path: 'Second.pdf', password: null })
+})

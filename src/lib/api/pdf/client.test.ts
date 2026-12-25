@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createPdfApiClient } from './client.js'
+import { createPdfApiClient, type ApplyDirectObjectEditsRequest } from './index.js'
 import type { ApiCommandRunner } from '../protocol/client.js'
 
 describe('pdf API command client', () => {
@@ -16,6 +16,34 @@ describe('pdf API command client', () => {
     } as const
     await client.editDirectPageObject(request)
     expect(runner).toHaveBeenCalledWith('edit_direct_page_object', request)
+  })
+
+  it('passes a batch of direct object edits to the runner and returns its result', async () => {
+    const result = { outputPath: 'edited.pdf', supported: true, reason: 'Saved' }
+    const runner = vi.fn(async () => result) as ApiCommandRunner
+    const client = createPdfApiClient(runner)
+    const request = {
+      docId: 'doc-1',
+      edits: [
+        {
+          pageIndex: 0,
+          objectId: 'item-1',
+          action: 'transform',
+          bounds: { x: 10, y: 20, width: 100, height: 20 },
+        },
+        { pageIndex: 1, objectId: 'item-2', action: 'delete' },
+        {
+          pageIndex: 0,
+          objectId: 'item-3',
+          action: 'replace',
+          searchText: 'Before',
+          replacementText: 'After',
+        },
+      ],
+      outputPath: 'edited.pdf',
+    } satisfies ApplyDirectObjectEditsRequest
+    await expect(client.applyDirectObjectEdits(request)).resolves.toEqual(result)
+    expect(runner).toHaveBeenCalledWith('apply_direct_object_edits', request)
   })
 
   it('builds batch command payloads through the shared runner', async () => {

@@ -500,6 +500,12 @@ this case. To require it locally, set `NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR=1`
 before running the native suite. Other environments can exercise the
 unavailable-engine path without installing Tesseract.
 
+The object editor sends `apply_direct_object_edits` one pending change per
+object. Test fresh and stale selections and make sure a failed change
+leaves no partial copy. Use the independent Poppler check below to verify
+the final text and geometry across pages. Keep the frontend and native
+command revisions in sync.
+
 With English OCR enabled, add `NINEHUNDREDPDF_CHECK_LARGE_OCR=1` for a
 128-page synthetic scan with a different image and marker on each page.
 The test reopens the copy and checks every marker in page order.

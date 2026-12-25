@@ -92,6 +92,8 @@
     onOpenFile: () => void
     onSaveFile: () => void
     onCloseFile: () => void
+    canEditPage?: boolean
+    onPageEditorChange?: (open: boolean) => void
     annotationHistory?: {
       canUndo: boolean
       canRedo: boolean
@@ -100,7 +102,14 @@
     }
   }
 
-  const { onOpenFile, onSaveFile, onCloseFile, annotationHistory }: Props = $props()
+  const {
+    onOpenFile,
+    onSaveFile,
+    onCloseFile,
+    canEditPage = true,
+    onPageEditorChange,
+    annotationHistory,
+  }: Props = $props()
 
   const availableLocales = getAvailableLocales()
 
@@ -1089,6 +1098,10 @@
   function openCopyDialog(event: MouseEvent, mode: 'ocr' | PasswordMode | PageEditorMode): void {
     const active = documentStore.activeDocument
     if (!active || isOcrRunning || copyDialog) return
+    if (mode === 'add' || mode === 'objects' || mode === 'replace') {
+      if (!canEditPage || documentStore.isOpening) return
+      onPageEditorChange?.(true)
+    }
     const { docId, fileName, filePath } = active
     copyDialog = {
       mode,
@@ -1310,7 +1323,12 @@
             class="menu-action"
             aria-haspopup="dialog"
             onclick={event => openCopyDialog(event, 'add')}
-            disabled={!hasDoc || isExporting || isOcrRunning || !!copyDialog}
+            disabled={!hasDoc ||
+              !canEditPage ||
+              documentStore.isOpening ||
+              isExporting ||
+              isOcrRunning ||
+              !!copyDialog}
           >
             {t('toolbar.insert.textBox')}
           </button>
@@ -1324,7 +1342,12 @@
             class="menu-action"
             aria-haspopup="dialog"
             onclick={event => openCopyDialog(event, 'objects')}
-            disabled={!hasDoc || isExporting || isOcrRunning || !!copyDialog}
+            disabled={!hasDoc ||
+              !canEditPage ||
+              documentStore.isOpening ||
+              isExporting ||
+              isOcrRunning ||
+              !!copyDialog}
           >
             {t('toolbar.insert.inspectObjects')}
           </button>
@@ -1332,7 +1355,12 @@
             class="menu-action"
             aria-haspopup="dialog"
             onclick={event => openCopyDialog(event, 'replace')}
-            disabled={!hasDoc || isExporting || isOcrRunning || !!copyDialog}
+            disabled={!hasDoc ||
+              !canEditPage ||
+              documentStore.isOpening ||
+              isExporting ||
+              isOcrRunning ||
+              !!copyDialog}
           >
             {t('toolbar.insert.replaceText')}
           </button>
@@ -1817,7 +1845,10 @@
     mode={copyDialog.mode}
     source={copyDialog.source}
     opener={copyDialog.opener}
-    onclose={() => (copyDialog = null)}
+    onclose={() => {
+      copyDialog = null
+      onPageEditorChange?.(false)
+    }}
   />
 {:else if copyDialog && (copyDialog.mode === 'protect' || copyDialog.mode === 'change' || copyDialog.mode === 'remove')}
   <PasswordCopy

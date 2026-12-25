@@ -30,6 +30,7 @@ export type {
   PdfDirectEditBounds,
   PdfDirectEditLinkDeletion,
   PdfDirectEditResult,
+  PdfDirectObjectEdit,
   PdfDirectPageObject,
   PdfDirectPageObjectInspection,
   PdfDirectPageObjectKind,
@@ -79,6 +80,8 @@ export type {
   TextBounds,
 } from './types.js'
 
+export { MAX_PDF_DIRECT_OBJECT_EDITS } from '../contracts/pdf/types.js'
+
 export {
   closeDocument,
   cropPages,
@@ -87,6 +90,7 @@ export {
   duplicatePages,
   applyRedactions,
   applyDirectContentEdits,
+  applyDirectObjectEdits,
   changePdfPassword,
   comparePdfs,
   convertImagesToPdf,
@@ -144,6 +148,7 @@ export {
 export type {
   ApplyRedactionsRequest,
   ApplyDirectContentEditsRequest,
+  ApplyDirectObjectEditsRequest,
   ChangePdfPasswordRequest,
   ComparePdfsRequest,
   CropPagesRequest,

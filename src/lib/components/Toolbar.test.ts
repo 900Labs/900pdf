@@ -47,6 +47,7 @@ const { pdfApiMocks, openDialogMock, saveDialogMock, shellStoreMock, toastStoreM
     pdfApiMocks: {
       applyRedactions: vi.fn(),
       applyDirectContentEdits: vi.fn(),
+      applyDirectObjectEdits: vi.fn(),
       inspectDirectPageObjects: vi.fn(),
       editDirectPageObject: vi.fn(),
       replaceDirectText: vi.fn(),
@@ -1160,7 +1161,6 @@ describe('Toolbar password copies', () => {
 describe('Toolbar page editor', () => {
   const outputPath = 'edited.pdf'
   const bounds = { x: 12, y: 30, width: 130, height: 24 }
-  const target = { docId: 'doc-1', pageIndex: 1, outputPath }
   const saved = { supported: true, reason: '', outputPath }
   const item = {
     pageIndex: 1,
@@ -1180,6 +1180,7 @@ describe('Toolbar page editor', () => {
       outputPath,
       addedContentObjectCount: 1,
     })
+    pdfApiMocks.applyDirectObjectEdits.mockResolvedValue(saved)
     pdfApiMocks.editDirectPageObject.mockResolvedValue(saved)
     pdfApiMocks.replaceDirectText.mockResolvedValue(saved)
     pdfApiMocks.inspectDirectPageObjects.mockResolvedValue({
@@ -1223,6 +1224,19 @@ describe('Toolbar page editor', () => {
       ],
     })
     expect(document.activeElement?.textContent).toBe('toolbar.menu.insert')
+    await unmount(component)
+  })
+
+  it('confirms before discarding a typed text-box draft on native close', async () => {
+    const { component } = await editor('textBox')
+    setInputValue('#edit-text', 'Draft')
+    await tick()
+    window.dispatchEvent(new Event('900pdf:close-page-editor'))
+    await tick()
+    expect(document.querySelector('[role=alertdialog]')).not.toBeNull()
+    findButton('toolbar.insert.keepEditing').click()
+    await tick()
+    expect(document.querySelector<HTMLInputElement>('#edit-text')?.value).toBe('Draft')
     await unmount(component)
   })
 
@@ -1310,18 +1324,25 @@ describe('Toolbar page editor', () => {
     expect(save.disabled).toBe(true)
     setInputValue('#replacement', 'Updated')
     await tick()
-    pdfApiMocks.replaceDirectText.mockResolvedValueOnce({
+    pdfApiMocks.applyDirectObjectEdits.mockResolvedValueOnce({
       outputPath: null,
       supported: false,
       reason: 'Unsupported run',
     })
     save.click()
     await flushPromises()
-    expect(pdfApiMocks.replaceDirectText).toHaveBeenCalledWith({
-      ...target,
-      bounds,
-      searchText: 'Original',
-      replacementText: 'Updated',
+    expect(pdfApiMocks.applyDirectObjectEdits).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      outputPath,
+      edits: [
+        {
+          pageIndex: 1,
+          objectId: 'text-1',
+          action: 'replace',
+          searchText: 'Original',
+          replacementText: 'Updated',
+        },
+      ],
     })
     expect(document.querySelector('[role=alert]')?.textContent).toBe('Unsupported run')
     expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
@@ -1346,11 +1367,17 @@ describe('Toolbar page editor', () => {
     await tick()
     save.click()
     await flushPromises()
-    expect(pdfApiMocks.editDirectPageObject).toHaveBeenCalledWith({
-      ...target,
-      objectId: 'image-1',
-      action: 'transform',
-      bounds: { ...bounds, x: 41, width: 208 },
+    expect(pdfApiMocks.applyDirectObjectEdits).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      outputPath,
+      edits: [
+        {
+          pageIndex: 1,
+          objectId: 'image-1',
+          action: 'transform',
+          bounds: { ...bounds, x: 41, width: 208 },
+        },
+      ],
     })
     await unmount(component)
   })
@@ -1365,17 +1392,214 @@ describe('Toolbar page editor', () => {
     await flushPromises()
     save.click()
     await flushPromises()
-    expect(pdfApiMocks.editDirectPageObject).not.toHaveBeenCalled()
+    expect(pdfApiMocks.applyDirectObjectEdits).not.toHaveBeenCalled()
     expect(document.querySelector('[role=alert]')?.textContent).toBe('security.chooseCopy')
     save.click()
     await flushPromises()
-    expect(pdfApiMocks.editDirectPageObject).toHaveBeenCalledWith({
-      ...target,
-      objectId: 'shape-1',
-      action: 'delete',
-      bounds: null,
+    expect(pdfApiMocks.applyDirectObjectEdits).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      outputPath,
+      edits: [{ pageIndex: 1, objectId: 'shape-1', action: 'delete' }],
     })
     expect(documentStoreMock.activeDocument.docId).toBe('doc-1')
+    await unmount(component)
+  })
+
+  it('collects changes across pages, keeps them on refusal, and includes a valid unadded edit', async () => {
+    const { component, save } = await editor('inspectObjects')
+    pdfApiMocks.inspectDirectPageObjects.mockImplementation(async ({ pageIndex }) => ({
+      pageIndex,
+      pageWidth: 612,
+      pageHeight: 792,
+      warnings: [],
+      objects: [{ ...item, pageIndex, kind: 'shape', objectId: `shape-${pageIndex}` }],
+    }))
+    setSelectValue('#edit-action', 'delete')
+    await tick()
+    findButton('toolbar.insert.addChange').click()
+    await tick()
+    expect(document.querySelectorAll('.change-list li')).toHaveLength(1)
+    expect(document.querySelector('.change-list')?.textContent).not.toContain('shape-1')
+    setInputValue('#edit-page', '3')
+    document.querySelector('#edit-page')!.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushPromises()
+    expect(pdfApiMocks.inspectDirectPageObjects).toHaveBeenLastCalledWith({
+      docId: 'doc-1',
+      pageIndex: 2,
+    })
+    setInputValue('.bounds input', '42')
+    await tick()
+    pdfApiMocks.applyDirectObjectEdits.mockResolvedValueOnce({
+      supported: false,
+      outputPath: null,
+      reason: 'Refused',
+    })
+    save.click()
+    await flushPromises()
+    expect(pdfApiMocks.applyDirectObjectEdits).toHaveBeenLastCalledWith({
+      docId: 'doc-1',
+      outputPath,
+      edits: [
+        { pageIndex: 1, objectId: 'shape-1', action: 'delete' },
+        { pageIndex: 2, objectId: 'shape-2', action: 'transform', bounds: { ...bounds, x: 42 } },
+      ],
+    })
+    expect(document.querySelectorAll('.change-list li')).toHaveLength(1)
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('Refused')
+    expect(document.querySelector<HTMLInputElement>('.bounds input')?.value).toBe('42')
+    await unmount(component)
+  })
+
+  it('updates one queued object, blocks an invalid draft, and retains edits after canceling the picker', async () => {
+    const { component, save } = await editor('inspectObjects')
+    setInputValue('.bounds input', '40')
+    await tick()
+    findButton('toolbar.insert.addChange').click()
+    await tick()
+    setInputValue('.bounds input', '44')
+    await tick()
+    findButton('toolbar.insert.updateChange').click()
+    await tick()
+    expect(document.querySelectorAll('.change-list li')).toHaveLength(1)
+    saveDialogMock.mockResolvedValueOnce(null)
+    save.click()
+    await flushPromises()
+    expect(document.querySelectorAll('.change-list li')).toHaveLength(1)
+    setInputValue('.bounds input', '9999')
+    await tick()
+    expect(save.disabled).toBe(true)
+    setSelectValue('#edit-object', '2')
+    await tick()
+    expect(document.querySelector('[role=alertdialog]')?.textContent).toContain(
+      'toolbar.insert.discardDraftConfirm'
+    )
+    findButton('toolbar.insert.keepEditing').click()
+    await tick()
+    expect(document.querySelector<HTMLInputElement>('.bounds input')?.value).toBe('9999')
+    setInputValue('.bounds input', '44')
+    await tick()
+    save.click()
+    await flushPromises()
+    expect(pdfApiMocks.applyDirectObjectEdits).toHaveBeenLastCalledWith({
+      docId: 'doc-1',
+      outputPath,
+      edits: [
+        { pageIndex: 1, objectId: 'shape-1', action: 'transform', bounds: { ...bounds, x: 44 } },
+      ],
+    })
+    await unmount(component)
+  })
+
+  it('undoes and redoes changes, and confirms before discarding a dirty session', async () => {
+    const { component } = await editor('inspectObjects')
+    setSelectValue('#edit-action', 'delete')
+    await tick()
+    findButton('toolbar.insert.addChange').click()
+    await tick()
+    expect(document.querySelectorAll('.change-list li')).toHaveLength(1)
+    findButton('toolbar.insert.undoChange').click()
+    await tick()
+    expect(document.querySelectorAll('.change-list li')).toHaveLength(0)
+    findButton('toolbar.insert.redoChange').click()
+    await tick()
+    expect(document.querySelectorAll('.change-list li')).toHaveLength(1)
+    findButton('dialog.cancel').click()
+    await tick()
+    expect(document.querySelector('[role=alertdialog]')).not.toBeNull()
+    findButton('toolbar.insert.keepEditing').click()
+    await tick()
+    expect(document.querySelector('[role=alertdialog]')).toBeNull()
+    expect(document.querySelectorAll('.change-list li')).toHaveLength(1)
+    findButton('dialog.cancel').click()
+    await tick()
+    findButton('toolbar.insert.discardChanges').click()
+    await tick()
+    expect(document.querySelector('dialog')).toBeNull()
+    await unmount(component)
+  })
+
+  it('keeps an unadded draft and hides native errors after rejection', async () => {
+    const { component, save } = await editor('replaceText')
+    setInputValue('#replacement', 'Updated')
+    await tick()
+    pdfApiMocks.applyDirectObjectEdits.mockRejectedValueOnce({
+      code: 'InvalidInput',
+      message: 'Choose one exact, unique text run in a supported standard font.',
+    })
+    save.click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.insert.failed')
+    expect(document.querySelector<HTMLInputElement>('#replacement')?.value).toBe('Updated')
+    expect(save.disabled).toBe(false)
+    pdfApiMocks.applyDirectObjectEdits.mockRejectedValueOnce({
+      code: 'FileSystem',
+      message: 'private path',
+    })
+    save.click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.insert.failed')
+    await unmount(component)
+  })
+
+  it('keeps the queue and refuses to select an unrelated object when a queued target is missing', async () => {
+    const { component, save } = await editor('inspectObjects')
+    setSelectValue('#edit-action', 'delete')
+    await tick()
+    findButton('toolbar.insert.addChange').click()
+    await tick()
+    pdfApiMocks.inspectDirectPageObjects.mockResolvedValueOnce({
+      pageIndex: 1,
+      pageWidth: 612,
+      pageHeight: 792,
+      warnings: [],
+      objects: [{ ...item, kind: 'shape', objectId: 'other-object' }],
+    })
+    findButton('toolbar.insert.editQueued').click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.insert.loadFailed')
+    expect(document.querySelectorAll('.change-list li')).toHaveLength(1)
+    expect(document.querySelector('#edit-action')).toBeNull()
+    expect(save.disabled).toBe(true)
+    await unmount(component)
+  })
+
+  it('can select another page after an inspection failure', async () => {
+    pdfApiMocks.inspectDirectPageObjects.mockRejectedValueOnce(new Error('unsupported'))
+    const { component } = await editor('inspectObjects')
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.insert.loadFailed')
+    pdfApiMocks.inspectDirectPageObjects.mockResolvedValueOnce({
+      pageIndex: 2,
+      pageWidth: 612,
+      pageHeight: 792,
+      warnings: [],
+      objects: [{ ...item, pageIndex: 2, kind: 'shape', objectId: 'shape-2' }],
+    })
+    setInputValue('#edit-page', '3')
+    document.querySelector('#edit-page')!.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushPromises()
+    expect(pdfApiMocks.inspectDirectPageObjects).toHaveBeenLastCalledWith({
+      docId: 'doc-1',
+      pageIndex: 2,
+    })
+    expect(document.querySelector('#edit-action')).not.toBeNull()
+    await unmount(component)
+  })
+
+  it('honors native editor-close requests with a discard prompt', async () => {
+    const { component } = await editor('inspectObjects')
+    setSelectValue('#edit-action', 'delete')
+    await tick()
+    findButton('toolbar.insert.addChange').click()
+    await tick()
+    window.dispatchEvent(new Event('900pdf:close-page-editor'))
+    await tick()
+    expect(document.querySelector('[role=alertdialog]')).not.toBeNull()
+    window.dispatchEvent(new Event('900pdf:close-page-editor'))
+    await tick()
+    expect(document.querySelector('[role=alertdialog]')).not.toBeNull()
+    findButton('toolbar.insert.keepEditing').click()
+    await tick()
+    expect(document.querySelector('dialog')).not.toBeNull()
     await unmount(component)
   })
 
@@ -1398,7 +1622,7 @@ describe('Toolbar page editor', () => {
     save.click()
     await flushPromises()
     expect(dispose).toHaveBeenCalledOnce()
-    expect(pdfApiMocks.editDirectPageObject).not.toHaveBeenCalled()
+    expect(pdfApiMocks.applyDirectObjectEdits).not.toHaveBeenCalled()
     expect(toastStoreMock.toastError).toHaveBeenCalledWith('toolbar.insert.changed')
     expect(document.querySelector('dialog')).toBeNull()
     await unmount(component)

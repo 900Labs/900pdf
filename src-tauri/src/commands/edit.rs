@@ -183,6 +183,52 @@ pub struct DirectTextEditResult {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum DirectObjectEdit {
+    Transform {
+        page_index: u32,
+        object_id: String,
+        bounds: DirectEditBounds,
+    },
+    Delete {
+        page_index: u32,
+        object_id: String,
+    },
+    Replace {
+        page_index: u32,
+        object_id: String,
+        search_text: String,
+        replacement_text: String,
+    },
+}
+
+impl DirectObjectEdit {
+    fn target(&self) -> (u32, &str) {
+        match self {
+            Self::Transform {
+                page_index,
+                object_id,
+                ..
+            }
+            | Self::Delete {
+                page_index,
+                object_id,
+            }
+            | Self::Replace {
+                page_index,
+                object_id,
+                ..
+            } => (*page_index, object_id),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum DirectPageObjectKind {
@@ -1145,6 +1191,16 @@ pub fn edit_direct_page_object(
 }
 
 #[tauri::command(async)]
+pub fn apply_direct_object_edits(
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    edits: Vec<DirectObjectEdit>,
+    output_path: String,
+) -> AppResult<DirectTextEditResult> {
+    objects::write_batch(&state, &doc_id, &edits, output_path)
+}
+
+#[tauri::command(async)]
 pub fn replace_direct_text(
     state: tauri::State<'_, AppState>,
     doc_id: String,
@@ -1743,9 +1799,21 @@ fn publish_direct_copy(
     source: LopdfSource<'_>,
     output: &Path,
 ) -> AppResult<()> {
+    let staging = stage_direct_copy(document, output)?;
+    publish_staged_direct_copy(staging, source, output)
+}
+
+fn stage_direct_copy(document: &mut LopdfDocument, output: &Path) -> AppResult<PdfOutputStaging> {
     let staging = PdfOutputStaging::new(output.parent().unwrap_or_else(|| Path::new(".")))?;
-    let staged = staging.0.join("direct-edit.pdf");
-    stage_new_pdf(document, &staged, output)?;
+    stage_new_pdf(document, &staging.0.join("direct-edit.pdf"), output)?;
+    Ok(staging)
+}
+
+fn publish_staged_direct_copy(
+    staging: PdfOutputStaging,
+    source: LopdfSource<'_>,
+    output: &Path,
+) -> AppResult<()> {
     if let LopdfSource::Direct(handle, state) = source {
         if document_id_from_file(Path::new(&handle.path)).ok() != Some(handle.content_id)
             || !state
@@ -1771,7 +1839,7 @@ fn publish_direct_copy(
             "direct edit output",
         )?;
     }
-    publish_no_clobber(&staged, output).map(|_| ())
+    publish_no_clobber(&staging.0.join("direct-edit.pdf"), output).map(|_| ())
 }
 
 fn validate_direct_edit_output_path(source_path: &str, output_path: &Path) -> AppResult<()> {
