@@ -11,7 +11,6 @@ import {
   exportDocumentImageBatch,
   exportDocumentTablesCsv,
   exportDocumentText,
-  exportPdfToDocxUnsupported,
   inferImageExportFormat,
   optimizeCurrentPdfLossless,
   parsePrintPageRanges,
@@ -31,7 +30,6 @@ const {
   convertTextFileToPdf,
   exportPageAsImage,
   exportPagesAsImageBatch,
-  exportPdfToDocx,
   exportTablesToCsv,
   exportText,
   optimizePdfLossless,
@@ -44,7 +42,6 @@ const {
   convertTextFileToPdf: vi.fn(),
   exportPageAsImage: vi.fn(),
   exportPagesAsImageBatch: vi.fn(),
-  exportPdfToDocx: vi.fn(),
   exportTablesToCsv: vi.fn(),
   exportText: vi.fn(),
   optimizePdfLossless: vi.fn(),
@@ -64,7 +61,6 @@ vi.mock('$lib/api/pdf/index.js', () => ({
   convertTextFileToPdf,
   exportPageAsImage,
   exportPagesAsImageBatch,
-  exportPdfToDocx,
   exportTablesToCsv,
   exportText,
   optimizePdfLossless,
@@ -155,11 +151,6 @@ beforeEach(() => {
     pageCount: 1,
     format: 'png',
     dpi: 144,
-  })
-  exportPdfToDocx.mockResolvedValue({
-    outputPath: null,
-    supported: false,
-    reason: 'PDF-to-DOCX reconstruction is unsupported in this build.',
   })
   exportTablesToCsv.mockResolvedValue({
     outputPath: '/tmp/tables.csv',
@@ -429,23 +420,6 @@ describe('toolbar actions', () => {
       linkDeletions: [],
       outputPath: '/tmp/direct-image.pdf',
     })
-  })
-
-  it('surfaces DOCX as an explicit unsupported conversion boundary', async () => {
-    const { context, exportingTransitions } = createExportActionContext()
-    saveDialog.mockResolvedValueOnce('/tmp/source.docx')
-
-    await exportPdfToDocxUnsupported(context)
-
-    expect(exportPdfToDocx).toHaveBeenCalledWith({
-      docId: 'doc-1',
-      outputPath: '/tmp/source.docx',
-    })
-    expect(context.toastStore.toastError).toHaveBeenCalledWith(
-      'PDF-to-DOCX reconstruction is unsupported in this build.'
-    )
-    expect(context.shellStore.clearLoading).toHaveBeenCalledWith('export-docx-unsupported')
-    expect(exportingTransitions).toEqual([true, false])
   })
 
   it('keeps export loading state balanced when API errors use structured codes', async () => {

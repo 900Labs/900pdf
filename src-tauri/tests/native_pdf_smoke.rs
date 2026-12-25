@@ -27,6 +27,8 @@ mod crop_rotation;
 mod direct_objects;
 #[path = "native_pdf_smoke/display_geometry.rs"]
 mod display_geometry;
+#[path = "native_pdf_smoke/docx.rs"]
+mod docx;
 #[path = "native_pdf_smoke/duplicate_forms.rs"]
 mod duplicate_forms;
 #[path = "native_pdf_smoke/encryption.rs"]
@@ -2504,21 +2506,6 @@ fn run_conversion_smoke(state: tauri::State<'_, AppState>, temp_dir: &Path) {
     assert!(optimization.after_bytes > 0);
     assert_pdf_page_count(state.clone(), &path_string(&optimized_path), 2);
 
-    let docx_path = temp_dir.join("conversion-source.docx");
-    let docx_result = export::export_pdf_to_docx(
-        state.clone(),
-        opened.doc_id.clone(),
-        path_string(&docx_path),
-    )
-    .expect("DOCX export command should return an explicit support boundary");
-    assert!(!docx_result.supported);
-    assert!(docx_result.output_path.is_none());
-    assert!(docx_result.reason.contains("PDF-to-DOCX"));
-    assert!(
-        !docx_path.exists(),
-        "unsupported DOCX command must not write a placeholder file"
-    );
-
     file::close_document(state.clone(), opened.doc_id).expect("conversion source should close");
 
     let image_one = temp_dir.join("image-source-one.png");
@@ -2536,6 +2523,7 @@ fn run_conversion_smoke(state: tauri::State<'_, AppState>, temp_dir: &Path) {
     assert_eq!(image_conversion.source_count, 2);
     assert!(image_conversion.warnings.is_empty());
     assert_pdf_page_count(state.clone(), &path_string(&images_pdf), 2);
+    docx::run(state.clone(), temp_dir, &images_pdf);
 
     let text_source = temp_dir.join("plain-source.txt");
     fs::write(&text_source, "Plain text PDF conversion smoke")

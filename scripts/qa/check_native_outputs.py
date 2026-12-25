@@ -9,6 +9,8 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
+from check_docx import check_docx
+
 
 def require(condition, message):
     if not condition:
@@ -502,7 +504,7 @@ if __name__ == "__main__":
         else:
             for check in (
                 check_office_workflow, check_password_copies, check_direct_objects, check_object_batch, check_unicode_boxes,
-                check_searchable_ocr, check_annotation, check_form, check_redaction,
+                check_searchable_ocr, check_annotation, check_form, check_redaction, check_docx,
             ):
                 check(directory)
             check_batch(directory, Path(sys.argv[2]).resolve(strict=True))

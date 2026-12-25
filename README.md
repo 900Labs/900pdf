@@ -19,7 +19,7 @@ A school may need to print one page of a workbook. A small business may need to 
 | Organize | Merge or split files. Reorder, rotate, crop, duplicate, extract or delete pages. Insert blank pages or insert and replace pages from another PDF. |
 | Fill and mark | Fill supported PDF forms. Add visible signatures, initials, stamps and watermarks. Inspect signature fields. |
 | Edit | Add text boxes, images, shapes and links over existing pages. Move, resize or delete supported objects and replace simple text. Inspect page boundaries, tags and document metadata. Measure distances and areas. Edit or scrub metadata in a copy. |
-| Export | Save one page or a batch as PNG, JPEG or TIFF. Export selectable text to TXT, RTF, HTML or XML. Try CSV extraction for simple tables. Save an optimized copy without downsampling images. |
+| Export | Save one page or a batch as PNG, JPEG or TIFF. Export selectable text to DOCX, TXT, RTF, HTML or XML. Try CSV extraction for simple tables. Save an optimized copy without downsampling images. |
 | Create | Turn PNG or JPEG files into a PDF, one image per page. Convert TXT, Markdown or HTML to a simple text PDF. |
 | Protect | Set or change PDF passwords and choose whether readers may print, copy or modify a document. Save a separate protected or unprotected copy. |
 | Print | Choose page ranges and scaling, then print through your system dialog. Cancel while pages are being prepared. |
@@ -27,6 +27,12 @@ A school may need to print one page of a workbook. A small business may need to 
 Production builds include **Tesseract** and English for offline recognition. You can [add other languages](./docs/OCR.md) locally. Development builds use a system installation of Tesseract with PDF support. Use **OCR → Save searchable PDF** to select one or more installed languages and, optionally, a page range. The new copy keeps every page and adds invisible text to recognized scans. Pages that already contain selectable text are skipped. You can also export plain text.
 
 Watch the page counter while the copy is prepared. Choose **Cancel** to stop before the new file is put in place. If cancellation succeeds, an existing destination stays intact. The original PDF still needs to fit in memory. Review the result before relying on it. Recognition can misread words, and no copy is written if OCR finds no new text. Use an unencrypted PDF and apply any pending redactions first.
+
+### Exporting an editable Word document
+
+Choose **Export → Word document (.docx)** and save to a new file. The export works best on simple, single-column documents. It turns selectable text into editable paragraphs, estimates headings and inserts page breaks. Word may reflow the text. Images, table structure and complex layouts are omitted.
+
+Use an unencrypted PDF with at most 1,000 pages and a file size of up to 256 MiB. For scans, save a searchable PDF first and open that copy. Pages without selectable text stay blank. A document with no extractable text produces no Word file. Hidden text layers can be included. Review the exported file before sharing it and apply redactions to the PDF first.
 
 ### Editing a page
 
@@ -167,7 +173,7 @@ Before offering downloads, we still need production signatures and installed tes
 
 ### Planned for 1.1
 
-- Improve Office conversion and add PDF/A verification and export.
+- Improve Office layout conversion and add PDF/A verification and export.
 - Create digital signatures and validate certificates.
 - Add plugin support and extend language coverage.
 
@@ -179,7 +185,7 @@ The 2.0 roadmap includes sharing annotations over a local network and a scriptin
 
 The desktop app uses Tauri 2 and Rust, with a SvelteKit and TypeScript interface. PDFium renders pages, `lopdf` handles structural edits and SQLite stores local working data. See the [architecture guide](CONTRIBUTING.md#architecture-guide) and [performance budget](PERFORMANCE_BUDGET.md).
 
-The Rust dependency budget allows 18 direct cross-platform crates. The latest additions, `rustybuzz` and `unicode-script`, shape Unicode text with locally selected fonts.
+The direct Rust dependency limit increased from 18 to 19 to package editable Word documents locally with `zip`. Default features are disabled. LibreOffice is used only for testing.
 
 After [setup](#quick-start), run the core checks from the repository root.
 

@@ -254,8 +254,15 @@
       "txtToPdf": "TXT kwenda PDF",
       "markdownToPdf": "Markdown kwenda PDF",
       "htmlToPdf": "HTML kwenda PDF",
-      "officeBoundary": "Mipaka ya Office",
-      "docxUnsupported": "DOCX haiungwa mkono"
+      "docx": "Hati ya Word (.docx)",
+      "docxSummary": "Husafirisha maandishi yanayoweza kuchaguliwa kama aya zinazoweza kuhaririwa na huhifadhi migawanyo ya kurasa. Picha hazijumuishwi, na majedwali na mipangilio changamano hurahisishwa. Tumia OCR kwanza kwenye kurasa zilizochanganuliwa. Tabaka za maandishi yaliyofichwa zinaweza kujumuishwa.",
+      "docxSourceChanged": "Hati imebadilika. Fungua tena kidirisha cha kusafirisha hati kwenda Word.",
+      "docxSave": "Hifadhi nakala ya Word",
+      "docxSaved": "Nakala ya Word imehifadhiwa.",
+      "docxMissingText": "Kurasa zisizo na maandishi yanayoweza kuchaguliwa: {count}. Tumia OCR kwenye kurasa zilizochanganuliwa kabla ya kusafirisha ili kupata maandishi zaidi.",
+      "docxNoText": "Hakuna maandishi yanayoweza kuchaguliwa yaliyopatikana. Tumia OCR kwenye kurasa zilizochanganuliwa kabla ya kusafirisha.",
+      "docxFailed": "Imeshindwa kuhifadhi nakala ya Word.",
+      "docxNewFile": "Chagua faili mpya ya .docx."
     },
     "quick": {
       "leftPane": "Dirisha la kushoto",

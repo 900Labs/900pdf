@@ -7,7 +7,7 @@ const repoRoot = process.cwd()
 
 const MAX_DIRECT_RUNTIME_DEPS = 6
 const MAX_OPTIONAL_DEPS = 8
-const MAX_DIRECT_RUST_RUNTIME_DEPS = 18
+const MAX_DIRECT_RUST_RUNTIME_DEPS = 19
 const BANNED_RUNTIME_DEPS = [
   'react',
   'react-dom',
@@ -49,6 +49,7 @@ const ALLOWED_RUST_RUNTIME_DEPS = new Map([
   ['tauri-plugin-dialog', 'OS file picker and save dialogs'],
   ['unicode-script', 'identify supported writing systems before shaping a text box'],
   ['uuid', 'document, annotation, and bookmark identifiers'],
+  ['zip', 'write locally generated DOCX parts without additional codecs'],
 ])
 const TOOLCHAIN_OWNED_OPTIONAL_DEP_PATTERNS = [/^@rollup\/rollup-/]
 const CARGO_MANIFEST_PATH = path.join(repoRoot, 'src-tauri', 'Cargo.toml')

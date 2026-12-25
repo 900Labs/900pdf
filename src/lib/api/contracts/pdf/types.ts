@@ -590,10 +590,12 @@ export interface PdfOptimizationResult {
   warnings: string[]
 }
 
-export interface PdfUnsupportedConversionResult {
+export interface PdfDocxExportResult {
   outputPath: string | null
   supported: boolean
   reason: string
+  pageCount: number
+  pagesWithoutText: number
 }
 
 export type PdfBatchOperation =

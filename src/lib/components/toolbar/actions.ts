@@ -4,7 +4,6 @@ import {
   convertImagesToPdf,
   convertTextFileToPdf,
   exportPagesAsImageBatch,
-  exportPdfToDocx,
   exportPageAsImage,
   exportTablesToCsv,
   exportText,
@@ -356,44 +355,6 @@ export async function optimizeCurrentPdfLossless(
         outputPath,
       }),
   })
-}
-
-export async function exportPdfToDocxUnsupported(
-  context: ToolbarExportActionContext
-): Promise<void> {
-  const activeDoc = context.documentStore.activeDocument
-  if (!activeDoc || context.isExporting()) return
-
-  const baseName = getExportBaseName(activeDoc.fileName)
-  const outputPath = await promptForOutputPath(
-    context,
-    {
-      filters: [{ name: 'Word Document', extensions: ['docx'] }],
-      defaultPath: `${baseName}.docx`,
-    },
-    'DOCX export support'
-  )
-  if (!outputPath) return
-
-  context.setExporting(true)
-  context.shellStore.setLoading('export-docx-unsupported')
-
-  try {
-    const result = await exportPdfToDocx({
-      docId: activeDoc.docId,
-      outputPath,
-    })
-    if (result.supported) {
-      context.toastStore.toastSuccess(context.t('export.exportSuccess'))
-    } else {
-      context.toastStore.toastError(result.reason)
-    }
-  } catch (error) {
-    toastApiError(context, error, 'check DOCX export support')
-  } finally {
-    context.setExporting(false)
-    context.shellStore.clearLoading('export-docx-unsupported')
-  }
 }
 
 export async function convertImageFilesToPdf(context: ToolbarExportActionContext): Promise<void> {

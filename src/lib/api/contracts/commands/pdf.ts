@@ -47,7 +47,7 @@ import type {
   PdfSecurityOperationResult,
   PdfTagTreeInspection,
   PdfTableCsvExportResult,
-  PdfUnsupportedConversionResult,
+  PdfDocxExportResult,
   PageRange,
   PageRender,
   PageTextLayer,
@@ -397,7 +397,7 @@ export interface PdfApiCommandMap {
   }
   export_pdf_to_docx: {
     args: { docId: string; outputPath: string }
-    result: PdfUnsupportedConversionResult
+    result: PdfDocxExportResult
   }
   run_batch_job: {
     args: { job: PdfBatchJob; protectedPaths?: string[] }

@@ -71,7 +71,7 @@ export type {
   PdfTagTreeInspection,
   PdfTagTreeNode,
   PdfTableCsvExportResult,
-  PdfUnsupportedConversionResult,
+  PdfDocxExportResult,
   PageRange,
   PageTextLayer,
   PageTextSpan,

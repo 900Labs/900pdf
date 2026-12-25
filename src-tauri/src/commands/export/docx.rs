@@ -1,0 +1,245 @@
+//! Export selectable PDF text to a new Word document.
+mod layout;
+mod package;
+
+use std::collections::HashSet;
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use lopdf::Document;
+
+use super::{DocxExportResult, ExportStaging};
+use crate::commands::annotation_export::{page_rotation, visible_page_box};
+use crate::commands::file::get_open_document;
+use crate::commands::output_safety::{guard_outputs, publish_no_clobber};
+use crate::commands::pdf_write::{has_pdf_encryption, reject_pending_redactions};
+use crate::commands::policy::{enforce_path_allowed, enforce_resolved_path_allowed};
+use crate::pdf_engine::{
+    metadata,
+    renderer::{document_id_from_bytes, document_id_from_file},
+    DocumentHandle,
+};
+use crate::utils::error::{AppError, AppResult};
+use crate::AppState;
+
+use layout::SourcePage;
+use package::{DocxPackage, ParagraphStyle};
+
+static DOCX_EXPORT_LOCK: Mutex<()> = Mutex::new(());
+const MAX_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_PAGES: u32 = 1_000;
+const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PARAGRAPHS: usize = 100_000;
+
+pub(super) fn export(
+    state: &tauri::State<'_, AppState>,
+    doc_id: &str,
+    output_path: String,
+) -> AppResult<DocxExportResult> {
+    let requested = PathBuf::from(&output_path);
+    if !requested
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("docx"))
+    {
+        return Err(AppError::InvalidInput(
+            "Choose a new .docx file for the export.".into(),
+        ));
+    }
+    let _job = DOCX_EXPORT_LOCK
+        .lock()
+        .map_err(|_| AppError::PdfEngine("Could not start DOCX export.".into()))?;
+    let handle = get_open_document(state, doc_id)?;
+    let source = PathBuf::from(&handle.path);
+    let guard = guard_outputs(
+        Some(state),
+        std::slice::from_ref(&requested),
+        std::slice::from_ref(&source),
+    )?;
+    let destination = guard.output(0).to_owned();
+    require_new_destination(&destination)?;
+    check_paths(state, &handle, &destination)?;
+    drop(guard);
+
+    let (page_count, protected) =
+        handle.with_document(|doc| Ok((doc.pages().len() as u32, metadata::is_protected(doc))))?;
+    if protected {
+        return Err(encrypted());
+    }
+    if page_count > MAX_PAGES {
+        return Err(AppError::InvalidInput(format!(
+            "DOCX export supports PDFs of up to {MAX_PAGES} pages."
+        )));
+    }
+    let pages = source_pages(state, &handle, page_count)?;
+
+    let directory = destination.parent().ok_or_else(|| {
+        AppError::InvalidInput("Choose a destination for the DOCX export.".into())
+    })?;
+    let staging = ExportStaging::new(directory, "docx")?;
+    let staged = staging.0.join("content.docx");
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(&staged)?;
+    let mut package = DocxPackage::new(file)?;
+    let mut pages_without_text = 0;
+    let mut text_bytes = 0;
+    let mut paragraph_count = 0;
+    for (index, page) in pages.into_iter().enumerate() {
+        if index != 0 {
+            package.write_page_break()?;
+        }
+        let paragraphs = layout::extract(&handle, index as u16, page)?;
+        if paragraphs.is_empty() {
+            pages_without_text += 1;
+            package.write_paragraph("", ParagraphStyle::Body)?;
+        }
+        paragraph_count += paragraphs.len();
+        for paragraph in paragraphs {
+            text_bytes += paragraph.text.len();
+            if text_bytes > MAX_TEXT_BYTES || paragraph_count > MAX_PARAGRAPHS {
+                return Err(AppError::InvalidInput("This PDF contains too much text for one editable DOCX. Split it into smaller PDFs and try again.".into()));
+            }
+            package.write_paragraph(
+                &paragraph.text,
+                if paragraph.heading {
+                    ParagraphStyle::Heading
+                } else {
+                    ParagraphStyle::Body
+                },
+            )?;
+        }
+    }
+    if pages_without_text == page_count {
+        return Ok(DocxExportResult {
+            output_path: None,
+            supported: false,
+            reason: "No selectable text was found inside the visible pages.".into(),
+            page_count,
+            pages_without_text,
+        });
+    }
+    package.finish()?;
+    OpenOptions::new().write(true).open(&staged)?.sync_all()?;
+
+    let guard = guard_outputs(
+        Some(state),
+        std::slice::from_ref(&requested),
+        std::slice::from_ref(&source),
+    )?;
+    if guard.output(0) != destination {
+        return Err(AppError::FileSystem(
+            "The DOCX destination changed during export.".into(),
+        ));
+    }
+    require_new_destination(&destination)?;
+    if document_id_from_file(&source).ok() != Some(handle.content_id)
+        || get_open_document(state, doc_id)
+            .ok()
+            .is_none_or(|current| current.content_id != handle.content_id)
+    {
+        return Err(source_changed());
+    }
+    reject_pending_redactions(state, &handle, None)?;
+    check_paths(state, &handle, &destination)?;
+    publish_no_clobber(&staged, &destination)?;
+
+    Ok(DocxExportResult {
+        output_path: Some(output_path),
+        supported: true,
+        reason: "Saved the editable DOCX copy.".into(),
+        page_count,
+        pages_without_text,
+    })
+}
+
+fn source_pages(
+    state: &AppState,
+    handle: &DocumentHandle,
+    page_count: u32,
+) -> AppResult<Vec<SourcePage>> {
+    let path = Path::new(&handle.path);
+    let metadata = fs::symlink_metadata(path).map_err(|_| source_changed())?;
+    if !metadata.is_file() {
+        return Err(source_changed());
+    }
+    if metadata.len() > MAX_SOURCE_BYTES {
+        return Err(source_size_error());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    File::open(path)
+        .map_err(|_| source_changed())?
+        .take(MAX_SOURCE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| source_changed())?;
+    if bytes.len() as u64 > MAX_SOURCE_BYTES {
+        return Err(source_size_error());
+    }
+    if document_id_from_bytes(&bytes) != handle.content_id {
+        return Err(source_changed());
+    }
+    let document = Document::load_mem(&bytes).map_err(|_| {
+        AppError::PdfEngine("Could not read the PDF structure for DOCX export.".into())
+    })?;
+    drop(bytes);
+    if has_pdf_encryption(&document) || document.trailer.has(b"Encrypt") {
+        return Err(encrypted());
+    }
+    reject_pending_redactions(state, handle, Some(&document))?;
+    let ids = document.get_pages();
+    if ids.len() != page_count as usize
+        || ids.values().copied().collect::<HashSet<_>>().len() != ids.len()
+    {
+        return Err(AppError::PdfEngine(
+            "Could not match the visible pages to the source PDF.".into(),
+        ));
+    }
+    ids.into_values()
+        .map(|id| {
+            let crop = visible_page_box(&document, id).map_err(|_| invalid_geometry())?;
+            let rotation = page_rotation(&document, id).map_err(|_| invalid_geometry())? as u16;
+            Ok(SourcePage { crop, rotation })
+        })
+        .collect()
+}
+
+fn require_new_destination(destination: &Path) -> AppResult<()> {
+    match destination.symlink_metadata() {
+        Ok(_) => Err(AppError::InvalidInput(
+            "The DOCX destination already exists. Choose a new file.".into(),
+        )),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(AppError::FileSystem(
+            "Could not check the DOCX destination.".into(),
+        )),
+    }
+}
+
+fn check_paths(state: &AppState, handle: &DocumentHandle, destination: &Path) -> AppResult<()> {
+    enforce_path_allowed(&state.app_data_dir, &handle.path, "DOCX source")?;
+    enforce_resolved_path_allowed(&state.app_data_dir, destination, "DOCX output")
+}
+
+fn source_changed() -> AppError {
+    AppError::FileSystem(
+        "The source PDF changed on disk or was closed. Reopen it before exporting.".into(),
+    )
+}
+
+fn encrypted() -> AppError {
+    AppError::InvalidInput("Editable DOCX export does not support encrypted PDFs.".into())
+}
+
+fn source_size_error() -> AppError {
+    AppError::InvalidInput("Editable DOCX export supports source PDFs up to 256 MiB.".into())
+}
+
+fn invalid_geometry() -> AppError {
+    AppError::PdfEngine("Could not determine which text is inside the visible PDF page.".into())
+}

@@ -64,6 +64,8 @@ use crate::utils::base64::decode_standard;
 use crate::utils::error::{AppError, AppResult};
 use crate::AppState;
 
+mod docx;
+
 const DEFAULT_IMAGE_BATCH_PREFIX: &str = "page";
 const MAX_BATCH_EXPORT_PAGES: usize = 1_000;
 const MAX_IMPORT_FILES: usize = 250;
@@ -120,10 +122,12 @@ pub struct PdfOptimizationResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UnsupportedConversionResult {
+pub struct DocxExportResult {
     pub output_path: Option<String>,
     pub supported: bool,
     pub reason: String,
+    pub page_count: u32,
+    pub pages_without_text: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -289,7 +293,7 @@ pub(crate) fn export_pages_as_image_batch_for_handle(
             Err(error) => return Err(error.into()),
         }
     }
-    let staging = ImageStaging::new(&output_dir_path)?;
+    let staging = ExportStaging::new(&output_dir_path, "images")?;
     let mut staged = Vec::with_capacity(pages.len());
     for (index, page_index) in pages.into_iter().enumerate() {
         let stage = staging.0.join(format!("page-{index}.{extension}"));
@@ -356,23 +360,32 @@ fn publish_image_parts(
     Ok(())
 }
 
-struct ImageStaging(PathBuf);
-impl ImageStaging {
-    fn new(parent: &Path) -> AppResult<Self> {
+struct ExportStaging(PathBuf);
+impl ExportStaging {
+    fn new(parent: &Path, label: &str) -> AppResult<Self> {
+        #[cfg(unix)]
+        let builder = {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut private = fs::DirBuilder::new();
+            private.mode(0o700);
+            private
+        };
+        #[cfg(not(unix))]
+        let builder = fs::DirBuilder::new();
         for _ in 0..10 {
-            let path = parent.join(format!(".900pdf-images-{}", uuid::Uuid::new_v4()));
-            match fs::create_dir(&path) {
+            let path = parent.join(format!(".900pdf-{label}-{}", uuid::Uuid::new_v4()));
+            match builder.create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error.into()),
             }
         }
         Err(AppError::FileSystem(
-            "Could not create image staging directory".into(),
+            "Could not create export staging directory".into(),
         ))
     }
 }
-impl Drop for ImageStaging {
+impl Drop for ExportStaging {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
@@ -727,20 +740,14 @@ fn write_optimized_pdf(
     })
 }
 
-/// Explicit unsupported boundary for high-fidelity PDF-to-DOCX reconstruction.
-#[tauri::command]
+/// Save selectable text in a new editable DOCX with best-effort paragraph structure.
+#[tauri::command(async)]
 pub fn export_pdf_to_docx(
     state: tauri::State<'_, AppState>,
     doc_id: String,
     output_path: String,
-) -> AppResult<UnsupportedConversionResult> {
-    validate_output_parent(&output_path)?;
-    let _ = get_open_document(&state, &doc_id)?;
-    Ok(UnsupportedConversionResult {
-        output_path: None,
-        supported: false,
-        reason: "PDF-to-DOCX reconstruction is not available in this lightweight offline build. Creating real DOCX output requires a dedicated layout reconstruction engine; 900PDF does not write placeholder Office files.".to_string(),
-    })
+) -> AppResult<DocxExportResult> {
+    docx::export(&state, &doc_id, output_path)
 }
 
 fn format_as_rtf(text: &str) -> String {

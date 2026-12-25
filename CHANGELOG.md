@@ -10,6 +10,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Export selectable PDF text to an editable Word document with headings,
+  paragraphs and page breaks. Show the number of pages without text.
+  The direct Rust dependency budget increases from 18 to 19 for the
+  DOCX container writer, `zip` with default features disabled.
 - Queue changes to supported objects across pages, undo or redo them and
   save one new PDF. The writer checks each selection against the original
   revision and rejects the whole set if any change fails.
@@ -53,7 +57,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Compatibility
 
 - Rebuild the desktop backend and frontend together. The command, PDF and
-  localization contracts now use revisions 4, 5 and 5. The runtime protocol
+  localization contracts now use revisions 5, 6 and 6. The runtime protocol
   remains at 1. Earlier desktop manifests are rejected. The new font path
   and object identifier fields are optional.
 

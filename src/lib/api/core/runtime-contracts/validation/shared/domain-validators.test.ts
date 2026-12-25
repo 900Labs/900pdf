@@ -12,7 +12,7 @@ import {
   isPdfImageBatchExportResult,
   isPdfOptimizationResult,
   isPdfTableCsvExportResult,
-  isPdfUnsupportedConversionResult,
+  isPdfDocxExportResult,
   isRecentFile,
   isSearchResult,
   isStringRecord,
@@ -138,14 +138,16 @@ describe('api/runtime-contracts/validation/shared/domain-validators', () => {
     ).toBe(true)
 
     expect(
-      isPdfUnsupportedConversionResult({
+      isPdfDocxExportResult({
         outputPath: null,
         supported: false,
-        reason: 'PDF-to-DOCX reconstruction is unsupported.',
+        reason: 'No selectable text.',
+        pageCount: 2,
+        pagesWithoutText: 2,
       })
     ).toBe(true)
     expect(
-      isPdfUnsupportedConversionResult({
+      isPdfDocxExportResult({
         supported: false,
         reason: 'Missing explicit output path boundary.',
       })
@@ -177,4 +179,24 @@ it('accepts quarter-turns only for text and form orientation', () => {
       })
     ).toBe(valid)
   }
+})
+
+it('validates DOCX results and rejects contradictory or malformed outputs', () => {
+  const mixed = {
+    supported: true,
+    outputPath: 'result.DOCX',
+    reason: '',
+    pageCount: 3,
+    pagesWithoutText: 1,
+  }
+  expect(isPdfDocxExportResult(mixed)).toBe(true)
+  expect(isPdfDocxExportResult({ ...mixed, outputPath: 'result.docx.pdf' })).toBe(false)
+  expect(isPdfDocxExportResult({ ...mixed, outputPath: null })).toBe(false)
+  expect(isPdfDocxExportResult({ ...mixed, pagesWithoutText: 3 })).toBe(false)
+  expect(isPdfDocxExportResult({ ...mixed, pagesWithoutText: 4 })).toBe(false)
+  expect(isPdfDocxExportResult({ ...mixed, pagesWithoutText: -1 })).toBe(false)
+  expect(isPdfDocxExportResult({ ...mixed, pageCount: 1.5 })).toBe(false)
+  expect(isPdfDocxExportResult({ ...mixed, pageCount: Number.MAX_SAFE_INTEGER + 1 })).toBe(false)
+  expect(isPdfDocxExportResult({ ...mixed, supported: false })).toBe(false)
+  expect(isPdfDocxExportResult({ ...mixed, supported: false, outputPath: null })).toBe(true)
 })
