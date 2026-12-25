@@ -3,6 +3,25 @@ import { createPdfApiClient, type ApplyDirectObjectEditsRequest } from './index.
 import type { ApiCommandRunner } from '../protocol/client.js'
 
 describe('pdf API command client', () => {
+  it('routes PDF/A checks and exports with their exact requests and results', async () => {
+    const check = { status: 'nonCompliant', findings: ['6.1.3-1'], outputPath: null, pageCount: 2 }
+    const saved = { status: 'compliant', findings: [], outputPath: 'archive.pdf', pageCount: 2 }
+    const runner = vi
+      .fn()
+      .mockResolvedValueOnce(check)
+      .mockResolvedValueOnce(saved) as ApiCommandRunner
+    const client = createPdfApiClient(runner)
+    await expect(client.checkPdfa({ docId: 'doc-1' })).resolves.toEqual(check)
+    await expect(client.exportPdfa({ docId: 'doc-1', outputPath: 'archive.pdf' })).resolves.toEqual(
+      saved
+    )
+    expect(runner).toHaveBeenNthCalledWith(1, 'check_pdfa', { docId: 'doc-1' })
+    expect(runner).toHaveBeenNthCalledWith(2, 'export_pdfa', {
+      docId: 'doc-1',
+      outputPath: 'archive.pdf',
+    })
+  })
+
   it('routes object edits through the command runner without changing identity or bounds', async () => {
     const runner = vi.fn(async () => undefined) as ApiCommandRunner
     const client = createPdfApiClient(runner)

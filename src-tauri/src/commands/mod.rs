@@ -15,6 +15,7 @@
 //! | [`edit`]      | `merge_pdfs`, `split_pdf`, `delete_pages`, `rotate_pages`, `reorder_pages` |
 //! | [`search`]    | `search_document`, `extract_page_text` |
 //! | [`export`]    | `export_page_as_image`, `export_pages_as_image_batch`, `export_text`, `export_text_as_format`, `export_tables_to_csv`, `convert_images_to_pdf`, `convert_text_file_to_pdf`, `optimize_pdf_lossless`, `export_pdf_to_docx` |
+//! | [`pdfa`]      | `check_pdfa`, `export_pdfa` |
 //! | [`signatures`]| `flatten_pdf` |
 //! | [`settings`]  | `get_api_contract_manifest`, `get_all_settings`, `get_setting`, `save_setting`, `reset_settings` |
 //! | [`policy`]    | `get_admin_policy_status`, `inspect_plugin_runtime` |
@@ -51,6 +52,7 @@ pub mod ocr;
 pub(crate) mod output_safety;
 pub(crate) mod path_validation;
 mod pdf_write;
+pub mod pdfa;
 pub mod policy;
 pub mod protect;
 pub mod render;

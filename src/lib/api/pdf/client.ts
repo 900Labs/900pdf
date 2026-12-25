@@ -39,6 +39,7 @@ import type {
   PdfTagTreeInspection,
   PdfTableCsvExportResult,
   PdfDocxExportResult,
+  PdfaResult,
   RecentFile,
   SearchResult,
 } from './types.js'
@@ -71,6 +72,8 @@ export type ExportTablesToCsvRequest = PdfApiCommandMap['export_tables_to_csv'][
 export type ConvertImagesToPdfRequest = PdfApiCommandMap['convert_images_to_pdf']['args']
 export type ConvertTextFileToPdfRequest = PdfApiCommandMap['convert_text_file_to_pdf']['args']
 export type OptimizePdfLosslessRequest = PdfApiCommandMap['optimize_pdf_lossless']['args']
+export type CheckPdfaRequest = PdfApiCommandMap['check_pdfa']['args']
+export type ExportPdfaRequest = PdfApiCommandMap['export_pdfa']['args']
 export type ExportPdfToDocxRequest = PdfApiCommandMap['export_pdf_to_docx']['args']
 export type OcrPageTextRequest = PdfApiCommandMap['ocr_page_text']['args']
 export type OcrTextExportRequest = PdfApiCommandMap['export_ocr_text']['args']
@@ -176,6 +179,8 @@ export interface PdfApiClient {
   convertTextFileToPdf(request: ConvertTextFileToPdfRequest): Promise<PdfFileConversionResult>
   optimizePdfLossless(request: OptimizePdfLosslessRequest): Promise<PdfOptimizationResult>
   exportPdfToDocx(request: ExportPdfToDocxRequest): Promise<PdfDocxExportResult>
+  checkPdfa(request: CheckPdfaRequest): Promise<PdfaResult>
+  exportPdfa(request: ExportPdfaRequest): Promise<PdfaResult>
   runBatchJob(job: PdfBatchJob, protectedPaths?: string[]): Promise<PdfBatchJobResult>
   runBatchPlan(plan: PdfBatchPlan, options?: PdfBatchRunOptions | null): Promise<PdfBatchRunResult>
 }
@@ -482,6 +487,12 @@ export function createPdfApiClient(runner?: ApiCommandRunner): PdfApiClient {
       (request: ExportPdfToDocxRequest) => request,
       runner
     ),
+    checkPdfa: createCommandHandler('check_pdfa', (request: CheckPdfaRequest) => request, runner),
+    exportPdfa: createCommandHandler(
+      'export_pdfa',
+      (request: ExportPdfaRequest) => request,
+      runner
+    ),
     runBatchJob: createCommandHandler(
       'run_batch_job',
       (job: PdfBatchJob, protectedPaths?: string[]) =>
@@ -512,6 +523,8 @@ export const {
   exportPageAsImage,
   exportPagesAsImageBatch,
   exportPdfToDocx,
+  checkPdfa,
+  exportPdfa,
   exportText,
   exportTextAsFormat,
   exportTablesToCsv,

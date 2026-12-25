@@ -64,6 +64,40 @@ def bounds(positions):
     return min(xs), min(ys), max(xs), max(ys)
 
 
+def check_pdfa(directory):
+    source = directory / "pdfa-source.pdf"
+    copy = directory / "pdfa-archive.pdf"
+    if not copy.exists() and os.environ.get("NINEHUNDREDPDF_REQUIRE_PDFA") != "1":
+        return
+    require(page_text(source) == ["Archive landscape", "Archive portrait"],
+            "PDF/A source text or order changed")
+    require(page_text(copy) == ["", ""], "Archival copy has unexpected text or page count")
+    colors = [
+        (lambda r, g, b: r > 210 and g < 45 and b < 45,
+         lambda r, g, b: r < 45 and g > 210 and b < 45),
+        (lambda r, g, b: r < 45 and g < 45 and b > 210,
+         lambda r, g, b: r > 210 and g < 45 and b > 210),
+    ]
+    for page, size in enumerate([(240, 180), (180, 240)], start=1):
+        original = raster(source, page)
+        saved = raster(copy, page)
+        require(original[:2] == saved[:2] == size, "PDF/A page size or rotation changed")
+        require(not color_positions(saved, lambda r, g, b: r > 210 and g > 210 and b < 45),
+                "Cropped yellow landmark leaked into PDF/A output")
+        for color in colors[page - 1]:
+            before = color_positions(original, color)
+            after = color_positions(saved, color)
+            require(len(before) > 1000 and len(after) > 1000, "Missing PDF/A color landmark")
+            require(all(abs(a - b) <= 2 for a, b in zip(bounds(before), bounds(after))),
+                    "PDF/A color landmark moved or changed shape")
+        # Independent renderers can anti-alias glyphs and edges differently.
+        difference = sum(abs(a - b) for a, b in zip(original[2], saved[2]))
+        require(difference <= 5 * len(original[2]), "Visible PDF/A content changed")
+        require(len(color_positions(saved, lambda r, g, b: max(r, g, b) < 120)) > 40,
+                "Rasterized label missing from PDF/A copy")
+    print("Poppler verified image-only PDF/A page order, crop, rotation, colors and labels")
+
+
 def check_office_workflow(directory):
     extracted = list(range(115, 5, -1))
     duplicated = [115, *extracted, 6]
@@ -504,7 +538,7 @@ if __name__ == "__main__":
         else:
             for check in (
                 check_office_workflow, check_password_copies, check_direct_objects, check_object_batch, check_unicode_boxes,
-                check_searchable_ocr, check_annotation, check_form, check_redaction, check_docx,
+                check_searchable_ocr, check_annotation, check_form, check_redaction, check_docx, check_pdfa,
             ):
                 check(directory)
             check_batch(directory, Path(sys.argv[2]).resolve(strict=True))

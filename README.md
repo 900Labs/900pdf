@@ -34,6 +34,10 @@ Choose **Export → Word document (.docx)** and save to a new file. The export w
 
 Use an unencrypted PDF with at most 1,000 pages and a file size of up to 256 MiB. For scans, save a searchable PDF first and open that copy. Pages without selectable text stay blank. A document with no extractable text produces no Word file. Hidden text layers can be included. Review the exported file before sharing it and apply redactions to the PDF first.
 
+### Checking an archival PDF
+
+Choose **Export → Check PDF/A-2b** to check the saved file offline with [Java and veraPDF](./docs/PDFA.md). If a simple PDF fails, you can create a separate image-only copy. Each page becomes a 150 dpi image, losing searchable text, links and accessibility tags. The app saves the copy only after it passes validation.
+
 ### Editing a page
 
 Open **Insert → Inspect objects** to select a text run, picture or shape. When the editor recognizes the object, you can move it, resize it or delete it. **Insert → Replace text** replaces a complete supported text run with printable ASCII. For one edit, choose **Save copy**.
@@ -173,7 +177,7 @@ Before offering downloads, we still need production signatures and installed tes
 
 ### Planned for 1.1
 
-- Improve Office layout conversion and add PDF/A verification and export.
+- Improve Office layout conversion and preserve selectable text in archival copies.
 - Create digital signatures and validate certificates.
 - Add plugin support and extend language coverage.
 

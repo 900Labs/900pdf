@@ -3,6 +3,7 @@
   import PageEditor, { type PageEditorMode } from './toolbar/PageEditor.svelte'
   import SearchablePdf from './toolbar/SearchablePdf.svelte'
   import WordExport from './toolbar/WordExport.svelte'
+  import PdfaDialog from './toolbar/PdfaDialog.svelte'
   import PasswordCopy, { type PasswordMode } from './toolbar/PasswordCopy.svelte'
   import type { OpenDocument } from '$lib/domain/document/contracts.js'
   import { save as saveDialog } from '@tauri-apps/plugin-dialog'
@@ -168,7 +169,7 @@
   let isFlattening = $state<boolean>(false)
   let isOcrRunning = $state<boolean>(false)
   let copyDialog = $state.raw<{
-    mode: 'ocr' | 'docx' | PasswordMode | PageEditorMode
+    mode: 'ocr' | 'docx' | 'pdfa' | PasswordMode | PageEditorMode
     source: Pick<OpenDocument, 'docId' | 'fileName' | 'filePath' | 'pageCount' | 'currentPage'>
     opener: HTMLButtonElement | null
   } | null>(null)
@@ -1093,10 +1094,16 @@
 
   function openCopyDialog(
     event: MouseEvent,
-    mode: 'ocr' | 'docx' | PasswordMode | PageEditorMode
+    mode: 'ocr' | 'docx' | 'pdfa' | PasswordMode | PageEditorMode
   ): void {
     const active = documentStore.activeDocument
-    if (!active || isOcrRunning || copyDialog || (mode === 'docx' && isExporting)) return
+    if (
+      !active ||
+      isOcrRunning ||
+      copyDialog ||
+      ((mode === 'docx' || mode === 'pdfa') && isExporting)
+    )
+      return
     if (mode === 'add' || mode === 'objects' || mode === 'replace') {
       if (!canEditPage || documentStore.isOpening) return
       onPageEditorChange?.(true)
@@ -1670,6 +1677,14 @@
           </button>
           <button
             class="menu-action"
+            aria-haspopup="dialog"
+            onclick={event => openCopyDialog(event, 'pdfa')}
+            disabled={!hasDoc || isExporting}
+          >
+            {t('toolbar.pdfa.title')}
+          </button>
+          <button
+            class="menu-action"
             onclick={event => openCopyDialog(event, 'docx')}
             disabled={!hasDoc || isExporting}
           >
@@ -1837,6 +1852,13 @@
     opener={copyDialog.opener}
     parsePages={parseStrictPageList}
     onclose={() => (copyDialog = null)}
+  />
+{:else if copyDialog?.mode === 'pdfa'}
+  <PdfaDialog
+    source={copyDialog.source}
+    opener={copyDialog.opener}
+    onclose={() => (copyDialog = null)}
+    onBusyChange={busy => (isExporting = busy)}
   />
 {:else if copyDialog?.mode === 'docx'}
   <WordExport
