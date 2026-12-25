@@ -137,6 +137,43 @@ def check_direct_objects(directory):
     print("Poppler verified text replacement, image position and size, shape deletion and shared resources")
 
 
+def check_object_batch(directory):
+    source = directory / "objects-batch-source.pdf"
+    edited = directory / "objects-batch-edited.pdf"
+    require(page_text(source) == ["Original", "Untouched"], "Unexpected original page text")
+    require(page_text(edited) == ["Original", "Revised"], "Wrong text after multi-page edit")
+
+    def layers(path, page):
+        image = raster(path, page)
+        require(image[:2] == (260, 200), f"{path.name}: page {page} lost its crop")
+        return (
+            color_positions(image, lambda r, g, b: r > 200 and max(g, b) < 60),
+            color_positions(image, lambda r, g, b: g > 200 and max(r, b) < 60),
+            color_positions(image, lambda r, g, b: b > 200 and max(r, g) < 60),
+            color_positions(image, lambda r, g, b: max(r, g, b) < 70),
+        )
+
+    def check_position(pixels, expected):
+        require(pixels, "Missing object in multi-page edit")
+        actual = bounds((x, 199 - y) for x, y in pixels)
+        require(all(abs(a - b) <= 1 for a, b in zip(actual, expected)),
+                f"Unexpected object bounds in multi-page edit: {actual}")
+
+    red, green, blue, text = layers(source, 1)
+    check_position(red, (110, 50, 159, 74))
+    check_position(green, (20, 35, 79, 74))
+    check_position(blue, (20, 85, 79, 112))
+    moved, green, blue, unchanged = layers(edited, 1)
+    check_position(moved, (160, 100, 234, 137))
+    require(not green and not blue, "A removed shape is still visible on page one")
+    require(unchanged and text == unchanged, "The first page text changed")
+    before = layers(source, 2)
+    after = layers(edited, 2)
+    require(before[0] == red and before[:3] == after[:3], "Page two shared artwork changed")
+    require(after[3] and before[3] != after[3], "Page two replacement is not visible")
+    print("Poppler verified a multi-page copy with shared artwork, two deletions and new text")
+
+
 def check_unicode_boxes(directory):
     for variable, name, expected in (
         ("NINEHUNDREDPDF_TEST_FONT", "box-unicode.pdf", "Ångström Ωμέγα Привет"),
@@ -464,7 +501,7 @@ if __name__ == "__main__":
             check_large_searchable_ocr(directory)
         else:
             for check in (
-                check_office_workflow, check_password_copies, check_direct_objects, check_unicode_boxes,
+                check_office_workflow, check_password_copies, check_direct_objects, check_object_batch, check_unicode_boxes,
                 check_searchable_ocr, check_annotation, check_form, check_redaction,
             ):
                 check(directory)

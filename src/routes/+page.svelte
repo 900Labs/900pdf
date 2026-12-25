@@ -60,6 +60,7 @@
   let isDragOver = $state(false)
   let isSaving = $state(false)
   let saveDialogOpen = $state(false)
+  let pageEditorOpen = $state(false)
   let passwordPrompt = $state<PasswordPromptRequest | null>(null)
   let isPasswordSubmitting = $state(false)
   let closeInProgress = $state(false)
@@ -242,11 +243,12 @@
 
   const openQueue = createOpenQueue(
     openDocumentByPath,
-    () => canOpenDocuments && !shellStore.hasModal && !closeInProgress
+    () => canOpenDocuments && !shellStore.hasModal && !closeInProgress && !pageEditorOpen
   )
 
   $effect(() => {
-    if (canOpenDocuments && !hasModal && !closeInProgress) queueMicrotask(() => openQueue.resume())
+    if (canOpenDocuments && !hasModal && !closeInProgress && !pageEditorOpen)
+      queueMicrotask(() => openQueue.resume())
   })
 
   function enqueuePaths(paths: readonly string[]): void {
@@ -351,6 +353,12 @@
 
   async function closeWindowFromUi(): Promise<void> {
     if (windowCloseInProgress) return
+    if (pageEditorOpen) {
+      // Keep native quit from bypassing the editor's draft and save guards.
+      window.dispatchEvent(new Event('900pdf:close-page-editor'))
+      await cancelNativeClose()
+      return
+    }
     if (closeInProgress || hasSaveInProgress()) {
       await cancelNativeClose()
       return
@@ -657,6 +665,8 @@
       onOpenFile={handleOpenFile}
       onSaveFile={handleSave}
       onCloseFile={() => void closeDocumentFromUi()}
+      canEditPage={closeGuardStatus === 'ready'}
+      onPageEditorChange={open => (pageEditorOpen = open)}
       annotationHistory={{
         canUndo: canUndoAnnotation,
         canRedo: canRedoAnnotation,

@@ -198,6 +198,8 @@ Scope:
   original text operators can be rewritten safely.
 - Save direct edits only to new output files; do not overwrite existing PDFs.
 - Inspector for fonts, colors, and object bounds.
+- Queue supported changes across pages and undo or redo before one save.
+  Verify the original document revision and every selection before writing.
 
 Acceptance:
 

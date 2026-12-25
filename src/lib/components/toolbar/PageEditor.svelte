@@ -3,21 +3,29 @@
 </script>
 
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import { open, save } from '@tauri-apps/plugin-dialog'
   import {
     applyDirectContentEdits,
-    editDirectPageObject,
+    applyDirectObjectEdits,
     getPageDimensions,
     inspectDirectPageObjects,
-    replaceDirectText,
     type PdfDirectEditBounds,
     type PdfDirectPageObject,
+    type PdfDirectObjectEdit,
   } from '$lib/api/pdf/index.js'
   import type { OpenDocument } from '$lib/domain/document/contracts.js'
   import { t } from '$lib/i18n/index.js'
   import { documentStore } from '$lib/stores/app.js'
   import { toastStore } from '$lib/stores/ui/index.js'
+  import {
+    editKey,
+    emptyEditHistory,
+    MAX_QUEUED_EDITS,
+    moveHistory,
+    queueEdit,
+    removeEdit,
+  } from './edit-history.js'
 
   interface Props {
     mode: PageEditorMode
@@ -34,11 +42,29 @@
         ? t('toolbar.insert.replaceText')
         : t('toolbar.insert.inspectObjects')
   )
-  const pageIndex = $derived(source.currentPage - 1)
+  let pageIndex = $state(untrack(() => source.currentPage - 1))
+  let history = $state.raw(emptyEditHistory())
+  let objectDetails = $state.raw(
+    new Map<
+      string,
+      {
+        kind: PdfDirectPageObject['kind']
+        ordinal: number
+        label: string | null
+        bounds: PdfDirectEditBounds | null
+      }
+    >()
+  )
+  let baseline = $state('')
+  let confirmDiscard = $state(false)
+  let pendingAction: (() => void) | null = null
+  let confirmOpener: HTMLElement | null = null
+  let discardWholeSession = $state(false)
   let dialog: HTMLDialogElement
   let closed = false
   let phase = $state<'loading' | 'ready' | 'choosing' | 'saving'>('loading')
   let error = $state('')
+  let inspectionFailed = $state(false)
   let page = $state({ width: 0, height: 0 })
   let objects = $state.raw<PdfDirectPageObject[]>([])
   let index = $state(0)
@@ -69,7 +95,7 @@
       bounds.x + bounds.width <= page.width &&
       bounds.y + bounds.height <= page.height
   )
-  const canSave = $derived.by(() => {
+  const canSaveForm = $derived.by(() => {
     if (phase !== 'ready' || !page.width || tooLong) return false
     if (mode === 'add') return !!text.trim() && (ascii || !!fontPath) && fits && validFontSize
     if (!editable) return false
@@ -83,6 +109,80 @@
         bounds.height !== object.bounds?.height)
     )
   })
+
+  function formSnapshot(): string {
+    return JSON.stringify({ action, text, bounds })
+  }
+  const formDirty = $derived(mode !== 'add' && baseline !== '' && formSnapshot() !== baseline)
+  const candidate = $derived.by((): PdfDirectObjectEdit | null => {
+    if (mode === 'add' || !formDirty || !canSaveForm || !object?.objectId) return null
+    const target = { pageIndex, objectId: object.objectId }
+    if (action === 'delete') return { ...target, action: 'delete' }
+    if (action === 'replace' && object.label)
+      return { ...target, action: 'replace', searchText: object.label, replacementText: text }
+    if (action === 'transform') return { ...target, action: 'transform', bounds: { ...bounds } }
+    return null
+  })
+  const atLimit = $derived(
+    !!candidate && history.edits.size >= MAX_QUEUED_EDITS && !history.edits.has(editKey(candidate))
+  )
+  const canSave = $derived(
+    mode === 'add'
+      ? canSaveForm
+      : phase === 'ready' &&
+          !inspectionFailed &&
+          !atLimit &&
+          (!formDirty || !!candidate) &&
+          (history.edits.size > 0 || !!candidate)
+  )
+
+  function askDiscard(next: () => void, wholeSession = false): void {
+    pendingAction = next
+    discardWholeSession = wholeSession
+    confirmOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    confirmDiscard = true
+    void tick().then(() => document.getElementById('edit-keep')?.focus())
+  }
+
+  function keepEditing(): void {
+    confirmDiscard = false
+    pendingAction = null
+    void tick().then(() => confirmOpener?.focus())
+  }
+
+  function requestClose(): void {
+    if (mode === 'add' ? text.length > 0 : history.edits.size > 0 || formDirty)
+      askDiscard(close, true)
+    else close()
+  }
+
+  function guardForm(next: () => void): void {
+    if (formDirty) askDiscard(next)
+    else next()
+  }
+
+  function addChange(): void {
+    if (!candidate || atLimit) return
+    if (object) {
+      const details = new Map(objectDetails)
+      details.set(editKey(candidate), {
+        kind: object.kind,
+        ordinal: index + 1,
+        label: object.label,
+        bounds: object.bounds,
+      })
+      objectDetails = details
+    }
+    history = queueEdit(history, candidate)
+    baseline = formSnapshot()
+  }
+
+  function changeHistory(direction: 'undo' | 'redo'): void {
+    guardForm(() => {
+      history = moveHistory(history, direction)
+      selectObject(index)
+    })
+  }
 
   function close(): void {
     if (closed) return
@@ -111,12 +211,17 @@
 
   onMount(() => {
     dialog.showModal()
+    const nativeClose = () => {
+      if (phase === 'ready' && !confirmDiscard) requestClose()
+    }
+    window.addEventListener('900pdf:close-page-editor', nativeClose)
     const dispose = documentStore.subscribeActiveDocument(next => {
       if (phase !== 'saving') current(next)
     })
     if (current()) void loadPage()
     return () => {
       closed = true
+      window.removeEventListener('900pdf:close-page-editor', nativeClose)
       dispose()
     }
   })
@@ -125,12 +230,36 @@
     error = ''
     index = next
     const item = objects[index]
-    action = mode === 'replace' && item?.kind === 'text' ? 'replace' : 'transform'
-    text = item?.kind === 'text' ? (item.label ?? '') : ''
-    if (item?.bounds) bounds = { ...item.bounds }
+    const queued = item?.objectId
+      ? history.edits.get(editKey({ pageIndex, objectId: item.objectId }))
+      : undefined
+    action =
+      queued?.action ?? (mode === 'replace' && item?.kind === 'text' ? 'replace' : 'transform')
+    text =
+      queued?.action === 'replace'
+        ? queued.replacementText
+        : item?.kind === 'text'
+          ? (item.label ?? '')
+          : ''
+    if (item?.bounds)
+      bounds = queued?.action === 'transform' ? { ...queued.bounds } : { ...item.bounds }
+    baseline = formSnapshot()
   }
 
-  async function loadPage(): Promise<void> {
+  function changePage(next: number, objectId?: string): void {
+    if (!Number.isInteger(next) || next < 0 || next >= source.pageCount || phase !== 'ready') return
+    guardForm(() => {
+      pageIndex = next
+      phase = 'loading'
+      page = { width: 0, height: 0 }
+      objects = []
+      baseline = ''
+      void loadPage(objectId)
+    })
+  }
+
+  async function loadPage(objectId?: string): Promise<void> {
+    inspectionFailed = false
     try {
       if (mode === 'add') {
         const { width, height } = await getPageDimensions(source.docId, pageIndex)
@@ -145,6 +274,7 @@
       const result = await inspectDirectPageObjects({ docId: source.docId, pageIndex })
       if (!current()) return
       if (result.pageIndex !== pageIndex) {
+        inspectionFailed = true
         error = t('toolbar.insert.loadFailed')
         return
       }
@@ -154,8 +284,16 @@
       const first = objects.findIndex(
         item => !!item.objectId && !!item.bounds && (mode !== 'replace' || item.kind === 'text')
       )
-      selectObject(Math.max(0, first))
+      const requested = objectId ? objects.findIndex(item => item.objectId === objectId) : -1
+      if (objectId && requested < 0) {
+        inspectionFailed = true
+        objects = []
+        error = t('toolbar.insert.loadFailed')
+        return
+      }
+      selectObject(requested >= 0 ? requested : Math.max(0, first))
     } catch {
+      inspectionFailed = true
       error = t('toolbar.insert.loadFailed')
     } finally {
       phase = 'ready'
@@ -185,7 +323,10 @@
     }
   }
 
-  async function writeCopy(outputPath: string): Promise<boolean> {
+  async function writeCopy(
+    outputPath: string,
+    pendingEdits: PdfDirectObjectEdit[]
+  ): Promise<boolean> {
     const docId = source.docId
     if (mode === 'add') {
       const result = await applyDirectContentEdits({
@@ -204,23 +345,8 @@
       })
       return !!result.outputPath && result.addedContentObjectCount === 1
     }
-    if (!object?.objectId || !object.bounds || (action === 'replace' && !object.label)) return false
-    const target = { docId, pageIndex, outputPath }
-    const result =
-      action === 'replace' && object.label
-        ? await replaceDirectText({
-            ...target,
-            bounds: object.bounds,
-            searchText: object.label,
-            replacementText: text,
-          })
-        : await editDirectPageObject({
-            ...target,
-            objectId: object.objectId,
-            ...(action === 'delete'
-              ? { action: 'delete', bounds: null }
-              : { action: 'transform', bounds: { ...bounds } }),
-          })
+    if (!pendingEdits.length || pendingEdits.length > MAX_QUEUED_EDITS) return false
+    const result = await applyDirectObjectEdits({ docId, edits: pendingEdits, outputPath })
     if (result.supported && result.outputPath) return true
     error = result.reason || t('toolbar.insert.failed')
     return false
@@ -229,6 +355,8 @@
   async function saveCopy(): Promise<void> {
     if (!canSave || !current()) return
     error = ''
+    const pending = candidate ? queueEdit(history, candidate) : history
+    const pendingEdits = [...pending.edits.values()]
     phase = 'choosing'
     try {
       const outputPath = await save({
@@ -242,16 +370,17 @@
         return
       }
       phase = 'saving'
-      if (!(await writeCopy(outputPath))) {
+      if (!(await writeCopy(outputPath, pendingEdits))) {
         if (!error) error = t('toolbar.insert.failed')
         return
       }
+      if (!current()) return
       close()
       toastStore.toastSuccess(t('toolbar.insert.saved'))
     } catch {
-      error = t('toolbar.insert.failed')
+      if (!closed) error = t('toolbar.insert.failed')
     } finally {
-      phase = 'ready'
+      if (!closed) phase = 'ready'
     }
   }
 </script>
@@ -262,7 +391,8 @@
   aria-labelledby="edit-title"
   oncancel={event => {
     event.preventDefault()
-    if (phase !== 'saving') close()
+    if (confirmDiscard) keepEditing()
+    else if (phase !== 'saving') requestClose()
   }}
   onkeydown={event => event.stopPropagation()}
 >
@@ -270,15 +400,33 @@
     <h2 class="modal-title" id="edit-title">{title}</h2>
   </div>
   <div class="modal-body">
+    {#if mode !== 'add'}
+      <fieldset disabled={phase !== 'ready' || confirmDiscard} class="page-chooser">
+        <label for="edit-page">{t('toolbar.pageLabel')}</label>
+        <input
+          id="edit-page"
+          class="form-input"
+          type="number"
+          min="1"
+          max={source.pageCount}
+          value={pageIndex + 1}
+          onchange={event => {
+            const next = Number(event.currentTarget.value) - 1
+            event.currentTarget.value = String(pageIndex + 1)
+            changePage(next)
+          }}
+        />
+      </fieldset>
+    {/if}
     {#if page.width}
       <p class="hint">
         {t('toolbar.insert.position', {
-          page: source.currentPage,
+          page: pageIndex + 1,
           width: +page.width.toFixed(2),
           height: +page.height.toFixed(2),
         })}
       </p>
-      <fieldset disabled={phase !== 'ready'} oninput={() => (error = '')}>
+      <fieldset disabled={phase !== 'ready' || confirmDiscard} oninput={() => (error = '')}>
         {#if mode === 'add'}
           <label for="edit-text">{t('toolbar.signing.text')}</label>
           <input
@@ -329,7 +477,11 @@
               id="edit-object"
               class="form-select"
               value={String(index)}
-              onchange={e => selectObject(Number(e.currentTarget.value))}
+              onchange={e => {
+                const next = Number(e.currentTarget.value)
+                e.currentTarget.value = String(index)
+                guardForm(() => selectObject(next))
+              }}
             >
               {#each objects as item, i}
                 {@const kind =
@@ -445,7 +597,147 @@
             <p role="alert">{t('toolbar.insert.boundsError')}</p>
           {/if}
         {/if}
+        {#if mode !== 'add'}
+          {#if formDirty}
+            <p class:problem={!candidate} role="status">
+              {candidate ? t('toolbar.insert.unsavedChange') : t('toolbar.insert.invalidChange')}
+            </p>
+          {/if}
+          {#if atLimit}<p role="alert">
+              {t('toolbar.insert.batchLimit', { count: MAX_QUEUED_EDITS })}
+            </p>{/if}
+          <button
+            type="button"
+            class="toolbar-btn queue-action"
+            onclick={addChange}
+            disabled={!candidate || atLimit}
+          >
+            {candidate && history.edits.has(editKey(candidate))
+              ? t('toolbar.insert.updateChange')
+              : t('toolbar.insert.addChange')}
+          </button>
+        {/if}
       </fieldset>
+    {/if}
+    {#if mode !== 'add'}
+      <section
+        class="change-list"
+        aria-label={t('toolbar.insert.queuedChanges', { count: history.edits.size })}
+      >
+        <div class="change-heading">
+          <h3>{t('toolbar.insert.queuedChanges', { count: history.edits.size })}</h3>
+          <div class="history-controls">
+            <button
+              class="toolbar-btn"
+              onclick={() => changeHistory('undo')}
+              disabled={phase !== 'ready' || confirmDiscard || history.cursor === 0}
+              >{t('toolbar.insert.undoChange')}</button
+            >
+            <button
+              class="toolbar-btn"
+              onclick={() => changeHistory('redo')}
+              disabled={phase !== 'ready' ||
+                confirmDiscard ||
+                history.cursor === history.changes.length}>{t('toolbar.insert.redoChange')}</button
+            >
+          </div>
+        </div>
+        {#if history.edits.size}
+          <ul>
+            {#each [...history.edits.entries()] as [key, edit] (key)}
+              {@const detail = objectDetails.get(key)}
+              {@const kind =
+                detail?.kind === 'text'
+                  ? t('toolbar.signing.text')
+                  : detail?.kind === 'image'
+                    ? t('toolbar.insert.image')
+                    : detail?.kind === 'shape'
+                      ? t('toolbar.insert.shape')
+                      : t('toolbar.insert.object')}
+              <li>
+                <div class="change-info">
+                  <div class="change-title">
+                    {t('toolbar.pageLabel')}
+                    {edit.pageIndex + 1} · {kind}
+                    {detail?.ordinal ?? ''} · {edit.action === 'replace'
+                      ? t('toolbar.insert.replaceText')
+                      : edit.action === 'delete'
+                        ? t('toolbar.signing.delete')
+                        : t('toolbar.insert.transform')}
+                  </div>
+                  {#if edit.action === 'replace'}
+                    <div class="change-preview">
+                      <bdi title={edit.searchText}>{edit.searchText}</bdi> →
+                      <bdi title={edit.replacementText}>{edit.replacementText}</bdi>
+                    </div>
+                  {:else if edit.action === 'transform' && detail?.bounds}
+                    <div class="change-preview">
+                      <bdi
+                        >{detail.bounds.x}, {detail.bounds.y} · {detail.bounds.width} × {detail
+                          .bounds.height}</bdi
+                      >
+                      →
+                      <bdi
+                        >{edit.bounds.x}, {edit.bounds.y} · {edit.bounds.width} × {edit.bounds
+                          .height}</bdi
+                      >
+                    </div>
+                  {:else if detail?.label}
+                    <div class="change-preview"><bdi title={detail.label}>{detail.label}</bdi></div>
+                  {/if}
+                </div>
+                <div class="change-actions">
+                  <button
+                    class="toolbar-btn"
+                    disabled={phase !== 'ready' || confirmDiscard}
+                    onclick={() => changePage(edit.pageIndex, edit.objectId)}
+                    >{t('toolbar.insert.editQueued')}</button
+                  >
+                  <button
+                    class="toolbar-btn"
+                    disabled={phase !== 'ready' || confirmDiscard}
+                    onclick={() =>
+                      guardForm(() => {
+                        history = removeEdit(history, key)
+                        selectObject(index)
+                      })}>{t('toolbar.insert.removeQueued')}</button
+                  >
+                </div>
+              </li>
+            {/each}
+          </ul>
+        {:else}
+          <p class="hint empty-queue">{t('toolbar.insert.noChanges')}</p>
+        {/if}
+      </section>
+    {/if}
+    {#if confirmDiscard}
+      <div
+        class="confirm"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="edit-discard-title"
+      >
+        <p id="edit-discard-title">
+          {discardWholeSession
+            ? t('toolbar.insert.discardChangesConfirm')
+            : t('toolbar.insert.discardDraftConfirm')}
+        </p>
+        <div class="history-controls">
+          <button id="edit-keep" class="toolbar-btn" onclick={keepEditing}
+            >{t('toolbar.insert.keepEditing')}</button
+          >
+          <button
+            class="toolbar-btn"
+            onclick={() => {
+              const next = pendingAction
+              confirmDiscard = false
+              pendingAction = null
+              next?.()
+            }}>{t('toolbar.insert.discardChanges')}</button
+          >
+        </div>
+      </div>
     {/if}
     {#if error}<p role="alert">{error}</p>{/if}
     {#if phase === 'loading' || phase === 'saving'}
@@ -453,10 +745,12 @@
     {/if}
   </div>
   <div class="modal-footer">
-    <button class="toolbar-btn" onclick={close} disabled={phase === 'saving'}
-      >{t('dialog.cancel')}</button
+    <button
+      class="toolbar-btn"
+      onclick={requestClose}
+      disabled={phase === 'saving' || confirmDiscard}>{t('dialog.cancel')}</button
     >
-    <button class="toolbar-btn primary" onclick={saveCopy} disabled={!canSave}
+    <button class="toolbar-btn primary" onclick={saveCopy} disabled={!canSave || confirmDiscard}
       >{t('security.saveCopy')}</button
     >
   </div>
@@ -494,6 +788,95 @@
   .bounds input {
     width: 100%;
     margin-top: var(--space-1);
+  }
+  .page-chooser {
+    margin: 0 0 var(--space-3);
+  }
+  .queue-action {
+    justify-self: start;
+    border: var(--border-width) solid var(--border-focus);
+    color: var(--text-accent);
+    padding-inline: var(--space-4);
+  }
+  .queue-action:not(:disabled):hover {
+    background: var(--surface-active);
+  }
+  .change-list {
+    margin-top: var(--space-5);
+    border-top: var(--border-width) solid var(--border-default);
+    padding-top: var(--space-4);
+  }
+  .change-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+  .change-list h3 {
+    margin: 0;
+    font-size: var(--text-sm);
+  }
+  .change-list ul {
+    display: grid;
+    gap: var(--space-2);
+    max-height: 12rem;
+    overflow-y: auto;
+    padding: 0;
+    margin: var(--space-3) 0 0;
+    list-style: none;
+  }
+  .change-list li {
+    min-width: 0;
+    padding: var(--space-3);
+    border: var(--border-width) solid var(--border-subtle);
+    border-radius: var(--border-radius-md);
+  }
+  .change-info {
+    min-width: 0;
+  }
+  .change-title {
+    font-weight: var(--weight-semibold);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .change-preview {
+    display: flex;
+    gap: var(--space-2);
+    color: var(--text-secondary);
+    min-width: 0;
+  }
+  .change-preview bdi {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .change-actions,
+  .history-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    align-items: center;
+  }
+  .change-actions {
+    margin-top: var(--space-2);
+  }
+  .empty-queue {
+    margin-top: var(--space-3);
+  }
+  .modal-body {
+    min-height: 0;
+    overscroll-behavior: contain;
+  }
+  .modal-footer {
+    flex-wrap: wrap;
+  }
+  .confirm {
+    border: var(--border-width) solid var(--border-default);
+    padding: var(--space-3);
+    margin-top: var(--space-3);
   }
   .font-row {
     display: flex;

@@ -30,7 +30,9 @@ Watch the page counter while the copy is prepared. Choose **Cancel** to stop bef
 
 ### Editing a page
 
-Open **Insert → Inspect objects** to select a text run, picture or shape. When the editor recognizes the object, you can move it, resize it or delete it. **Insert → Replace text** replaces a complete supported text run with printable ASCII. Use a new file name for each edit and open the saved copy to continue.
+Open **Insert → Inspect objects** to select a text run, picture or shape. When the editor recognizes the object, you can move it, resize it or delete it. **Insert → Replace text** replaces a complete supported text run with printable ASCII. For one edit, choose **Save copy**.
+
+For several edits, choose **Add change** after each one. Switch pages inside the editor to continue. You can undo and redo changes before saving. Changing the same object again replaces its previous entry. Review the list and choose **Save copy** with a new file name. This also includes a valid change you are still editing. The editor saves up to 512 objects in one copy. If the original has changed or any edit cannot be applied, the app leaves the files untouched.
 
 For new text in other scripts, choose **Insert → Text box** and select a local static TrueType font that covers the characters. Use one line and one writing direction per box. The app embeds the full font, up to 16 MiB. Check the font license before sharing the PDF.
 
@@ -105,6 +107,7 @@ The app refuses redaction on encrypted or tagged PDFs, interactive forms, files 
 - Form drafts stay in their tab. When you close a tab, save a filled copy, discard the edits or cancel. If you change tabs or edit the form while choosing a path, start the save again. Password fields and multi-select lists are read-only. Printing stops if it would expose part of a cropped value or cover an unsupported control.
 - Simple text, choice and checkbox fields in flat forms can be duplicated independently. Nested fields and signature widgets can prevent duplication. Check non-ASCII values in the recipient’s reader and re-enter garbled values from older builds.
 - A visible signature is a graphic or text. 900PDF cannot create cryptographic PDF signatures or validate certificates. For lettering outside WinAnsi, use **Signatures → Source → Image** with a PNG or JPEG. Text-to-PDF conversion also requires WinAnsi characters.
+- If the app cannot protect unsaved changes on close, form and page object editing stay disabled. You can still read and search.
 - New text and images are overlays. Editing existing content is limited to simple objects on unrotated pages. You can flatten ink on rotated pages, but some combinations with other overlays are unsupported. Early alpha drawings stored only as rectangles retain that appearance.
 - Use Undo and Redo for annotations in the active tab. Switching documents clears the undo history. On Windows and Linux use Ctrl+Z and Ctrl+Shift+Z. On macOS use Command+Z and Command+Shift+Z.
 - Open password-protected PDFs with the document password. When you enter a password, the renderer holds the file in memory until you close it. **Save As** preserves encryption when copying without local annotations. Other operations that rewrite encrypted PDFs, including merging, optimizing and filling forms, remain blocked even if the file opens with an empty password.

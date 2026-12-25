@@ -1,7 +1,8 @@
 //! Conservative editing of independent PDF painting operations. Inspection
 //! and writing parse the same revision and expose IDs only for supported runs.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
+use std::sync::Mutex;
 
 use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
@@ -10,19 +11,27 @@ use super::{
     direct_bounds_in_page_space, include_path_point, local_bounds_from_page_space,
     lock_page_edit_destination, matrix_operands, open_document_with_page_count,
     page_box_for_direct_edit, page_rotation, pdf_name_string, pdf_number, point_operands,
-    publish_direct_copy, rect_operands, resolve_page_resources, validate_direct_bounds,
-    validate_direct_edit_output_path, validate_direct_edit_unrotated_page, validate_page_indices,
-    DirectEditBounds as Bounds, DirectPageObject, DirectPageObjectKind as Kind,
-    DirectTextEditResult, LopdfSource, DIRECT_EDIT_MAX_TEXT_BYTES,
+    publish_direct_copy, publish_staged_direct_copy, rect_operands, resolve_page_resources,
+    stage_direct_copy, validate_direct_bounds, validate_direct_edit_output_path,
+    validate_direct_edit_unrotated_page, validate_page_indices, DirectEditBounds as Bounds,
+    DirectObjectEdit, DirectPageObject, DirectPageObjectKind as Kind, DirectTextEditResult,
+    LopdfSource, DIRECT_EDIT_MAX_ITEMS, DIRECT_EDIT_MAX_TEXT_BYTES,
 };
+use crate::commands::policy::{enforce_path_allowed, enforce_resolved_path_allowed};
+use crate::pdf_engine::text::extract_text;
 use crate::utils::error::{AppError, AppResult};
 use crate::AppState;
 
+static EDIT_BATCH_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Copy)]
 pub(super) enum Edit<'a> {
     Transform(&'a str, &'a Bounds),
     Delete(&'a str),
     Replace(&'a str, &'a str, Option<&'a Bounds>),
 }
+
+type ResolvedEdits<'a> = BTreeMap<usize, Edit<'a>>;
 
 pub(super) struct Page {
     pub operations: Vec<Operation>,
@@ -42,11 +51,13 @@ fn unsupported() -> AppError {
     )
 }
 
+const AMBIGUOUS_TEXT: &str = "Choose one exact, unique text run in a supported standard font.";
+
 fn not_found() -> DirectTextEditResult {
     DirectTextEditResult {
         output_path: None,
         supported: false,
-        reason: "Choose one exact, unique text run in a supported standard font.".into(),
+        reason: AMBIGUOUS_TEXT.into(),
     }
 }
 
@@ -61,30 +72,16 @@ pub(super) fn write_copy(
     let (handle, count) = open_document_with_page_count(state, doc_id)?;
     validate_page_indices(&[page_index], count, "direct object edit")?;
     validate_direct_edit_output_path(&handle.path, &destination)?;
-    crate::commands::policy::enforce_resolved_path_allowed(
-        &state.app_data_dir,
-        &destination,
-        "direct edit output",
-    )?;
+    enforce_resolved_path_allowed(&state.app_data_dir, &destination, "direct edit output")?;
     let source = LopdfSource::Direct(&handle, state);
     let mut document = source.load_for_write()?;
     let pages = document.get_pages();
-    let id = *pages.get(&(page_index + 1)).ok_or_else(unsupported)?;
-    if pages.len() != count as usize || pages.values().filter(|&&other| other == id).count() != 1 {
-        return Err(unsupported());
-    }
-    validate_direct_edit_unrotated_page(&document, id, page_index + 1)?;
-    let page_box = page_box_for_direct_edit(&document, id, page_index + 1)?;
-    let page = read(&document, id, page_index, page_box, handle.content_id)?;
+    let (id, page_box, page) =
+        read_editable_page(&document, &pages, count, page_index, handle.content_id)?;
     if let Edit::Replace(search, _, _) = edit {
         // Also count text exposed through a form or a composite text run.
         // An identical visible run elsewhere would make the request ambiguous.
-        if !printable(search)
-            || crate::pdf_engine::text::extract_text(&handle, page_index)?
-                .matches(search)
-                .count()
-                != 1
-        {
+        if !printable(search) || !unique_text(&extract_text(&handle, page_index)?, search) {
             return Ok(not_found());
         }
     }
@@ -92,11 +89,113 @@ pub(super) fn write_copy(
         return Ok(not_found());
     }
     publish_direct_copy(&mut document, source, &destination)?;
-    Ok(DirectTextEditResult {
+    Ok(saved_copy(output_path))
+}
+
+pub(super) fn write_batch(
+    state: &tauri::State<'_, AppState>,
+    doc_id: &str,
+    edits: &[DirectObjectEdit],
+    output_path: String,
+) -> AppResult<DirectTextEditResult> {
+    let grouped = group_edits(edits)?;
+    // Keep expensive edits serialized without blocking unrelated document opens.
+    let _batch = EDIT_BATCH_LOCK
+        .lock()
+        .map_err(|_| AppError::PdfEngine("Could not start the direct object edit batch.".into()))?;
+    let (guard, destination) = lock_page_edit_destination(state, doc_id, &output_path)?;
+    let (handle, count) = open_document_with_page_count(state, doc_id)?;
+    validate_direct_edit_output_path(&handle.path, &destination)?;
+    enforce_path_allowed(&state.app_data_dir, &handle.path, "direct edit source")?;
+    enforce_resolved_path_allowed(&state.app_data_dir, &destination, "direct edit output")?;
+    drop(guard);
+
+    let source = LopdfSource::Direct(&handle, state);
+    let mut document = source.load_for_write()?;
+    let pages = document.get_pages();
+    for (page_index, requests) in grouped {
+        validate_page_indices(&[page_index], count, "direct object edit")?;
+        let (id, page_box, page) =
+            read_editable_page(&document, &pages, count, page_index, handle.content_id)?;
+        let visible_text = requests
+            .iter()
+            .any(|request| matches!(request, DirectObjectEdit::Replace { .. }))
+            .then(|| extract_text(&handle, page_index))
+            .transpose()?;
+        let Some(resolved) = page.resolve_batch(&requests, page_box, visible_text.as_deref())?
+        else {
+            return Ok(DirectTextEditResult {
+                reason: format!("{AMBIGUOUS_TEXT} Check page {}.", page_index + 1),
+                ..not_found()
+            });
+        };
+        page.apply_resolved(&mut document, id, page_box, &resolved)?;
+    }
+    document.prune_objects();
+    let staging = stage_direct_copy(&mut document, &destination)?;
+    drop(document);
+
+    let (_guard, resolved) = lock_page_edit_destination(state, doc_id, &output_path)?;
+    if resolved != destination {
+        return Err(AppError::FileSystem(
+            "The destination changed during editing. Choose a new PDF path and try again.".into(),
+        ));
+    }
+    validate_direct_edit_output_path(&handle.path, &destination)?;
+    publish_staged_direct_copy(staging, source, &destination)?;
+    Ok(saved_copy(output_path))
+}
+
+fn group_edits(edits: &[DirectObjectEdit]) -> AppResult<BTreeMap<u32, Vec<&DirectObjectEdit>>> {
+    if edits.is_empty() || edits.len() > DIRECT_EDIT_MAX_ITEMS {
+        return Err(AppError::InvalidInput(format!(
+            "Choose between 1 and {DIRECT_EDIT_MAX_ITEMS} objects to edit."
+        )));
+    }
+    let mut ids = HashSet::new();
+    let mut grouped = BTreeMap::<_, Vec<_>>::new();
+    for request in edits {
+        let (page_index, object_id) = request.target();
+        if !ids.insert(object_id) {
+            return Err(AppError::InvalidInput(
+                "Each object can have only one pending edit.".into(),
+            ));
+        }
+        grouped.entry(page_index).or_default().push(request);
+    }
+    Ok(grouped)
+}
+
+fn read_editable_page(
+    document: &Document,
+    pages: &BTreeMap<u32, ObjectId>,
+    count: u32,
+    page_index: u32,
+    revision: uuid::Uuid,
+) -> AppResult<(ObjectId, [f64; 4], Page)> {
+    let page_number = page_index + 1;
+    let id = *pages.get(&page_number).ok_or_else(unsupported)?;
+    if pages.len() != count as usize
+        || pages.values().filter(|&&other| other == id).take(2).count() != 1
+    {
+        return Err(unsupported());
+    }
+    validate_direct_edit_unrotated_page(document, id, page_number)?;
+    let page_box = page_box_for_direct_edit(document, id, page_number)?;
+    let page = read(document, id, page_index, page_box, revision)?;
+    Ok((id, page_box, page))
+}
+
+fn saved_copy(output_path: String) -> DirectTextEditResult {
+    DirectTextEditResult {
         output_path: Some(output_path),
         supported: true,
         reason: "Saved the edited PDF copy.".into(),
-    })
+    }
+}
+
+fn unique_text(visible: &str, search: &str) -> bool {
+    visible.matches(search).take(2).count() == 1
 }
 
 pub(super) fn read(
@@ -495,22 +594,38 @@ pub(super) fn text_width(text: &str, courier: bool) -> f64 {
 
 impl Page {
     fn apply(
-        mut self,
+        self,
         doc: &mut Document,
         id: ObjectId,
         page_box: [f64; 4],
         edit: Edit<'_>,
     ) -> AppResult<bool> {
-        let (end, hit) = match edit {
-            Edit::Transform(key, _) | Edit::Delete(key) => self
-                .hits
-                .iter()
-                .find(|(_, hit)| hit.object.object_id.as_deref() == Some(key))
-                .ok_or_else(|| {
-                    AppError::InvalidInput(
-                        "Select an editable object from the current page and revision.".into(),
-                    )
-                })?,
+        let Some(end) = self.resolve(page_box, edit)? else {
+            return Ok(false);
+        };
+        self.apply_resolved(doc, id, page_box, &BTreeMap::from([(end, edit)]))?;
+        doc.prune_objects();
+        Ok(true)
+    }
+
+    fn index_for_id(&self, key: &str) -> AppResult<usize> {
+        key.rsplit_once('-')
+            .and_then(|(_, index)| index.parse::<usize>().ok())
+            .filter(|index| {
+                self.hits
+                    .get(index)
+                    .is_some_and(|hit| hit.object.object_id.as_deref() == Some(key))
+            })
+            .ok_or_else(|| {
+                AppError::InvalidInput(
+                    "Select an editable object from the current page and revision.".into(),
+                )
+            })
+    }
+
+    fn resolve(&self, page_box: [f64; 4], edit: Edit<'_>) -> AppResult<Option<usize>> {
+        match edit {
+            Edit::Transform(key, _) | Edit::Delete(key) => self.index_for_id(key).map(Some),
             Edit::Replace(search, replacement, selection) => {
                 if !printable(search) || !printable(replacement) {
                     return Err(AppError::InvalidInput(
@@ -523,13 +638,13 @@ impl Page {
                             == Some(search.as_bytes())
                 });
                 let Some((index, _)) = matching.next() else {
-                    return Ok(false);
+                    return Ok(None);
                 };
-                let Some((end, hit)) = self.hits.get_key_value(&index) else {
-                    return Ok(false);
+                let Some(hit) = self.hits.get(&index) else {
+                    return Ok(None);
                 };
                 if matching.next().is_some() || hit.object.kind != Kind::Text {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 if let Some(selected) = selection {
                     let actual = hit.object.bounds.as_ref().ok_or_else(unsupported)?;
@@ -543,99 +658,90 @@ impl Page {
                         .iter()
                         .any(|difference| difference.abs() > 0.001)
                     {
-                        return Ok(false);
+                        return Ok(None);
                     }
                 }
-                (end, hit)
-            }
-        };
-        let (part, (_, range)) = self
-            .streams
-            .iter()
-            .enumerate()
-            .find(|(_, (_, range))| range.contains(end))
-            .ok_or_else(unsupported)?;
-        let mut operations = self.operations.drain(range.clone()).collect::<Vec<_>>();
-        let first = hit.first - range.start;
-        let last = *end - range.start;
-        let old = hit.object.bounds.as_ref().ok_or_else(unsupported)?;
-        match edit {
-            Edit::Delete(_) => {
-                // Keep the text state transitions for subsequent text objects.
-                let start = if hit.object.kind == Kind::Text {
-                    last
-                } else {
-                    first
-                };
-                operations.drain(start..=last);
-            }
-            Edit::Replace(search, replacement, _) => {
-                let width = old.width * text_width(replacement, hit.courier)
-                    / text_width(search, hit.courier);
-                if !fits(
-                    &Bounds {
-                        width,
-                        ..old.clone()
-                    },
-                    page_box,
-                ) {
-                    return Err(AppError::InvalidInput(
-                        "The replacement would extend beyond the page.".into(),
-                    ));
-                }
-                operations[last].operands[0] = Object::string_literal(replacement);
-            }
-            Edit::Transform(_, bounds) => {
-                if !fits(bounds, page_box) {
-                    return Err(AppError::InvalidInput(
-                        "The object must fit inside the visible page.".into(),
-                    ));
-                }
-                let old = direct_bounds_in_page_space(old, page_box);
-                let new = direct_bounds_in_page_space(bounds, page_box);
-                let (sx, sy) = (new.width / old.width, new.height / old.height);
-                let matrix = |name, width, height| {
-                    Operation::new(
-                        name,
-                        [width, 0., 0., height, new.x, new.y]
-                            .map(Object::from)
-                            .to_vec(),
-                    )
-                };
-                match hit.object.kind {
-                    Kind::Image => operations[first] = matrix("cm", new.width, new.height),
-                    Kind::Text => {
-                        let position = &mut operations[first + 2];
-                        let previous =
-                            matrix_operands(&position.operands).unwrap_or([1., 0., 0., 1., 0., 0.]);
-                        *position = matrix("Tm", previous[0] * sx, previous[3] * sy);
-                    }
-                    Kind::Shape if operations[first].operator == "re" => {
-                        operations[first].operands = [new.x, new.y, new.width, new.height]
-                            .map(Object::from)
-                            .to_vec();
-                    }
-                    Kind::Shape => {
-                        for operation in &mut operations[first..last] {
-                            for point in operation.operands.as_chunks_mut::<2>().0 {
-                                let (x, y) = point_operands(point).ok_or_else(unsupported)?;
-                                point[0] = Object::from(new.x + (x - old.x) * sx);
-                                point[1] = Object::from(new.y + (y - old.y) * sy);
-                            }
-                        }
-                    }
-                    Kind::Link => return Err(unsupported()),
-                }
+                Ok(Some(index))
             }
         }
+    }
 
-        // Copy only the edited stream and the page's Contents array. Another
-        // page may reference either one, including an image resource itself.
-        let mut bytes = Content { operations }.encode().map_err(|_| unsupported())?;
-        bytes.push(b'\n');
-        let mut stream = Stream::new(Dictionary::new(), bytes);
-        stream.compress().map_err(|_| unsupported())?;
-        self.streams[part].0 = doc.add_object(stream);
+    fn resolve_batch<'a>(
+        &self,
+        requests: &[&'a DirectObjectEdit],
+        page_box: [f64; 4],
+        visible_text: Option<&str>,
+    ) -> AppResult<Option<ResolvedEdits<'a>>> {
+        let mut edits = BTreeMap::new();
+        for request in requests {
+            let (_, key) = request.target();
+            let index = self.index_for_id(key)?;
+            let edit = match request {
+                DirectObjectEdit::Transform { bounds, .. } => Edit::Transform(key, bounds),
+                DirectObjectEdit::Delete { .. } => Edit::Delete(key),
+                DirectObjectEdit::Replace {
+                    search_text,
+                    replacement_text,
+                    ..
+                } => {
+                    let edit = Edit::Replace(search_text, replacement_text, None);
+                    // PDFium also sees form and composite text the parser does not expose
+                    // as editable objects. Both views must identify a unique source run.
+                    if self.resolve(page_box, edit)? != Some(index)
+                        || !visible_text.is_some_and(|text| unique_text(text, search_text))
+                    {
+                        return Ok(None);
+                    }
+                    edit
+                }
+            };
+            edits.insert(index, edit);
+        }
+        Ok(Some(edits))
+    }
+
+    fn apply_resolved(
+        mut self,
+        doc: &mut Document,
+        id: ObjectId,
+        page_box: [f64; 4],
+        edits: &ResolvedEdits<'_>,
+    ) -> AppResult<()> {
+        let mut operations = self.operations.into_iter();
+        for (stream, range) in &mut self.streams {
+            let stream_operations = operations.by_ref().take(range.len());
+            let changes = edits.range(range.clone());
+            if changes.clone().next().is_none() {
+                stream_operations.for_each(drop);
+                continue;
+            }
+            let mut stream_operations = stream_operations.collect::<Vec<_>>();
+            // Every index refers to the original page. A deletion can shift
+            // later operations, so handle this stream from the end back.
+            for (&end, &edit) in changes.rev() {
+                let hit = self.hits.get(&end).ok_or_else(unsupported)?;
+                apply_operation(
+                    &mut stream_operations,
+                    hit.first - range.start,
+                    end - range.start,
+                    hit,
+                    page_box,
+                    edit,
+                )?;
+            }
+            let mut bytes = Content {
+                operations: stream_operations,
+            }
+            .encode()
+            .map_err(|_| unsupported())?;
+            bytes.push(b'\n');
+            let mut replacement = Stream::new(Dictionary::new(), bytes);
+            replacement.compress().map_err(|_| unsupported())?;
+            *stream = doc.add_object(replacement);
+        }
+
+        // Copy the modified streams and the page's Contents array, as another
+        // page may reference either one or an image resource itself.
         let contents = self
             .streams
             .into_iter()
@@ -644,9 +750,89 @@ impl Page {
         doc.get_dictionary_mut(id)
             .map_err(|_| unsupported())?
             .set("Contents", contents);
-        doc.prune_objects();
-        Ok(true)
+        Ok(())
     }
+}
+
+fn apply_operation(
+    operations: &mut Vec<Operation>,
+    first: usize,
+    last: usize,
+    hit: &Hit,
+    page_box: [f64; 4],
+    edit: Edit<'_>,
+) -> AppResult<()> {
+    let old = hit.object.bounds.as_ref().ok_or_else(unsupported)?;
+    match edit {
+        Edit::Delete(_) => {
+            // Keep the text state transitions for subsequent text objects.
+            let start = if hit.object.kind == Kind::Text {
+                last
+            } else {
+                first
+            };
+            operations.drain(start..=last);
+        }
+        Edit::Replace(search, replacement, _) => {
+            let width =
+                old.width * text_width(replacement, hit.courier) / text_width(search, hit.courier);
+            if !fits(
+                &Bounds {
+                    width,
+                    ..old.clone()
+                },
+                page_box,
+            ) {
+                return Err(AppError::InvalidInput(
+                    "The replacement would extend beyond the page.".into(),
+                ));
+            }
+            operations[last].operands[0] = Object::string_literal(replacement);
+        }
+        Edit::Transform(_, bounds) => {
+            if !fits(bounds, page_box) {
+                return Err(AppError::InvalidInput(
+                    "The object must fit inside the visible page.".into(),
+                ));
+            }
+            let old = direct_bounds_in_page_space(old, page_box);
+            let new = direct_bounds_in_page_space(bounds, page_box);
+            let (sx, sy) = (new.width / old.width, new.height / old.height);
+            let matrix = |name, width, height| {
+                Operation::new(
+                    name,
+                    [width, 0., 0., height, new.x, new.y]
+                        .map(Object::from)
+                        .to_vec(),
+                )
+            };
+            match hit.object.kind {
+                Kind::Image => operations[first] = matrix("cm", new.width, new.height),
+                Kind::Text => {
+                    let position = &mut operations[first + 2];
+                    let previous =
+                        matrix_operands(&position.operands).unwrap_or([1., 0., 0., 1., 0., 0.]);
+                    *position = matrix("Tm", previous[0] * sx, previous[3] * sy);
+                }
+                Kind::Shape if operations[first].operator == "re" => {
+                    operations[first].operands = [new.x, new.y, new.width, new.height]
+                        .map(Object::from)
+                        .to_vec();
+                }
+                Kind::Shape => {
+                    for operation in &mut operations[first..last] {
+                        for point in operation.operands.as_chunks_mut::<2>().0 {
+                            let (x, y) = point_operands(point).ok_or_else(unsupported)?;
+                            point[0] = Object::from(new.x + (x - old.x) * sx);
+                            point[1] = Object::from(new.y + (y - old.y) * sy);
+                        }
+                    }
+                }
+                Kind::Link => return Err(unsupported()),
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -716,6 +902,79 @@ mod tests {
             let item: DirectEditAddition = serde_json::from_value(legacy).unwrap();
             assert_eq!(serde_json::to_value(item).unwrap(), encoded);
         }
+    }
+
+    #[test]
+    fn object_batch_ipc_uses_strict_camel_case_action_variants() {
+        let target = json!({"pageIndex":1,"objectId":"sample"});
+        let cases = [
+            json!({"action":"transform","bounds":{"x":1.0,"y":2.0,"width":20.0,"height":10.0}}),
+            json!({"action":"delete"}),
+            json!({"action":"replace","searchText":"First","replacementText":"Next"}),
+        ];
+        for mut request in cases {
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(target.as_object().unwrap().clone());
+            let edit: DirectObjectEdit = serde_json::from_value(request.clone()).unwrap();
+            assert_eq!(edit.target(), (1, "sample"));
+            assert_eq!(serde_json::to_value(edit).unwrap(), request);
+        }
+        assert!(serde_json::from_value::<DirectObjectEdit>(
+            json!({"action":"delete","pageIndex":1,"objectId":"sample","bounds":null})
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn batch_text_replacements_resolve_against_original_page_and_selected_ids() {
+        let original = b"BT /F1 14 Tf 10 20 Td (First) Tj ET BT /F1 14 Tf 10 50 Td (Second) Tj ET";
+        let (mut doc, id, other) = fixture(original);
+        let page = inspect(&doc, id);
+        let edit = |position, search: &str, replacement: &str| DirectObjectEdit::Replace {
+            page_index: 0,
+            object_id: page
+                .hits
+                .values()
+                .nth(position)
+                .unwrap()
+                .object
+                .object_id
+                .clone()
+                .unwrap(),
+            search_text: search.into(),
+            replacement_text: replacement.into(),
+        };
+        assert!(page
+            .resolve_batch(&[&edit(0, "Second", "Next")], BOX, Some("First Second"))
+            .unwrap()
+            .is_none());
+        assert!(page
+            .resolve_batch(
+                &[&edit(0, "First", "Next")],
+                BOX,
+                Some("First Second First")
+            )
+            .unwrap()
+            .is_none());
+
+        let first = edit(0, "First", "Second");
+        let second = edit(1, "Second", "First");
+        let resolved = page
+            .resolve_batch(&[&first, &second], BOX, Some("First Second"))
+            .unwrap()
+            .unwrap();
+        page.apply_resolved(&mut doc, id, BOX, &resolved).unwrap();
+        let doc = reopen(doc);
+        assert_eq!(doc.get_page_content(other).trim_ascii(), original);
+        let updated = inspect(&doc, id);
+        let labels = updated
+            .hits
+            .values()
+            .map(|hit| hit.object.label.as_deref().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["Second", "First"]);
     }
 
     #[test]

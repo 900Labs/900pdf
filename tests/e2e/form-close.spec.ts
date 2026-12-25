@@ -106,8 +106,8 @@ async function installPdfFixture(
               }
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 3,
-                  pdfContractVersion: 4,
+                  commandContractVersion: 4,
+                  pdfContractVersion: 5,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_page_dimensions':
@@ -343,7 +343,7 @@ for (const failure of ['listen', 'ready'] as const) {
     await installPdfFixture(page, failure)
     await page.goto('/')
     const warning = page.getByRole('alert')
-    await expect(warning).toContainText('Form editing is unavailable')
+    await expect(warning).toContainText('Form and page object editing are unavailable')
     await page.locator('.welcome-open-btn').click()
 
     await expect(page.locator('.screen-page-frame .page-image')).toBeVisible()
@@ -352,6 +352,11 @@ for (const failure of ['listen', 'ready'] as const) {
     await expect(page.getByRole('tab', { name: 'Forms' })).toHaveCount(0)
     await expect(page.getByRole('tab', { name: 'Thumbnails' })).toBeVisible()
     await expect(warning).toContainText('You can still read PDFs.')
+    await page.getByRole('button', { name: 'Insert', exact: true }).hover()
+    for (const name of ['Inspect objects', 'Replace text', 'Text box']) {
+      await expect(page.getByRole('button', { name, exact: true })).toBeDisabled()
+    }
+    await page.mouse.move(1, 1)
     await expect(page).toHaveTitle('First.pdf — 900PDF')
 
     await page.keyboard.press('Control+f')

@@ -380,6 +380,17 @@ export interface PdfDirectEditBounds {
   height: number
 }
 
+export const MAX_PDF_DIRECT_OBJECT_EDITS = 512
+
+export type PdfDirectObjectEdit = {
+  pageIndex: number
+  objectId: string
+} & (
+  | { action: 'transform'; bounds: PdfDirectEditBounds }
+  | { action: 'delete' }
+  | { action: 'replace'; searchText: string; replacementText: string }
+)
+
 export interface PdfDirectEditTextStyle {
   fontPath?: string | null
   fontSize: number
