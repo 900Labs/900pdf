@@ -29,6 +29,17 @@ class ReleaseGateTests(unittest.TestCase):
         return subprocess.run([sys.executable, "-B", "scripts/release/verify.py", *args],
                               capture_output=True, text=True)
 
+    def stage_ocr(self, *, linux=False):
+        root = self.directory / "ocr-bundle"
+        names = ["tessdata/eng.traineddata", "tessdata/pdf.ttf", "notices/LICENSE"]
+        if linux:
+            names.extend(["notices/gcc-runtime-COPYRIGHT", "notices/gcc-runtime-GPL-3"])
+        for name in names:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(f"synthetic {name}".encode("ascii"))
+        return root
+
     def write_downloads(self, downloads, labels, tag, commit, *, flat=False):
         for label in labels:
             platform = downloads if flat else downloads / f"verified-{label}"
@@ -143,8 +154,11 @@ class ReleaseGateTests(unittest.TestCase):
         (notices / "licenses").mkdir(parents=True)
         (notices / "LICENSE").write_bytes(b"synthetic license")
         (notices / "licenses/example").write_bytes(b"synthetic notice")
+        ocr = self.stage_ocr()
+        signed_ocr = pe_header + b"synthetic signed OCR"
+        (self.directory / "900pdf-ocr-x86_64-pc-windows-msvc.exe").write_bytes(signed_ocr)
 
-        def verify_fixture(destination, installed_bytes):
+        def verify_fixture(destination, installed_bytes, packaged_ocr=signed_ocr):
             def verify_and_extract_msi(*command):
                 self.assertEqual(command[:5], ("pwsh", "-NoProfile", "-File", "scripts/release/windows.ps1", "verify"))
                 app = command[-2] / "app" / "900PDF"
@@ -152,19 +166,52 @@ class ReleaseGateTests(unittest.TestCase):
                 (resources / library).parent.mkdir(parents=True)
                 (resources / library).write_bytes(installed_bytes)
                 (app / "ninehundredpdf.exe").write_bytes(pe_header)
+                (app / "900pdf-ocr.exe").write_bytes(packaged_ocr)
                 shutil.copytree(notices, resources / "notices/windows")
+                shutil.copytree(ocr, app / "ocr")
 
             with mock.patch.object(verify, "run", side_effect=verify_and_extract_msi):
                 verify.verify_packages(bundle, "windows-x64", "v" + version,
                                        self.directory / destination, "1" * 40)
 
-        with mock.patch.object(verify, "PDFIUM", upstream), mock.patch.object(
-            verify, "STAGED_PDFIUM", staged
-        ):
+        with mock.patch.object(verify, "PDFIUM", upstream), mock.patch.object(verify, "STAGED_PDFIUM", staged), \
+                mock.patch.object(verify, "STAGED_OCR", ocr), mock.patch.object(verify, "OCR_BINARIES", self.directory):
             verify_fixture("signed", signed_bytes)
             for name, installed_bytes in (("unsigned", unsigned_bytes), ("changed", signed_bytes + b"changed")):
                 with self.subTest(name=name), self.assertRaisesRegex(ValueError, "PDFium checksum mismatch"):
                     verify_fixture(name, installed_bytes)
+            with self.assertRaisesRegex(ValueError, "Packaged OCR executable checksum mismatch"):
+                verify_fixture("changed-ocr", signed_bytes, pe_header + b"different signed OCR")
+
+    def test_linux_ocr_requires_the_staged_executable_models_and_notices(self):
+        staged = self.stage_ocr(linux=True)
+        packaged = self.directory / "package" / "ocr"
+        shutil.copytree(staged, packaged)
+        sidecar = packaged.parent / "900pdf-ocr"
+        reference = self.directory / "900pdf-ocr-x86_64-unknown-linux-gnu"
+        elf = bytearray(64)
+        elf[:6], elf[18:20] = b"\x7fELF\x02\x01", b"\x3e\x00"
+        for path in (sidecar, reference):
+            path.write_bytes(elf)
+            path.chmod(0o755)
+        app = sidecar.with_name("ninehundredpdf")
+        with mock.patch.object(verify, "STAGED_OCR", staged), mock.patch.object(verify, "OCR_BINARIES", self.directory):
+            self.assertEqual(verify.verify_ocr(app, packaged, "linux-x64"), sidecar)
+            sidecar.write_bytes(bytes(elf) + b"changed")
+            with self.assertRaisesRegex(ValueError, "executable checksum mismatch"):
+                verify.verify_ocr(app, packaged, "linux-x64")
+            sidecar.write_bytes(elf)
+            model = packaged / "tessdata/eng.traineddata"
+            model.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "OCR checksum mismatch: tessdata/eng.traineddata"):
+                verify.verify_ocr(app, packaged, "linux-x64")
+            shutil.copyfile(staged / "tessdata/eng.traineddata", model)
+            (packaged / "notices/LICENSE").unlink()
+            with self.assertRaisesRegex(ValueError, "Unexpected OCR paths"):
+                verify.verify_ocr(app, packaged, "linux-x64")
+            (staged / "notices/gcc-runtime-GPL-3").unlink()
+            with self.assertRaisesRegex(ValueError, "OCR GCC runtime notices"):
+                verify.verify_ocr(app, packaged, "linux-x64")
 
     def test_draft_requires_all_unchanged_files_from_same_commit_and_tag(self):
         version = json.loads(Path("package.json").read_text(encoding="utf-8"))["version"]

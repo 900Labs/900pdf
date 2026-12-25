@@ -19,6 +19,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Release version check failed' }
 $targetRoot = 'src-tauri/target'
 $releaseDir = Join-Path $targetRoot "$env:TAURI_TARGET/release"
 $binary = Join-Path $releaseDir 'ninehundredpdf.exe'
+$sidecar = "src-tauri/binaries/900pdf-ocr-$env:TAURI_TARGET.exe"
 $staging = 'src-tauri/resources/pdfium-bundle'
 $bundle = Join-Path $releaseDir 'bundle'
 $wix = Join-Path $releaseDir 'wix'
@@ -29,6 +30,7 @@ foreach ($path in @($bundle, $wix, $tools, $configPath, $pfxPath)) {
     if (Test-Path -LiteralPath $path) { throw "Rehearsal requires a fresh build directory. Found $path" }
 }
 if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'Run the Windows x64 no-bundle release build first' }
+if (-not (Test-Path -LiteralPath $sidecar -PathType Leaf)) { throw 'Stage the Windows x64 OCR executable before rehearsal' }
 if ($env:PDFIUM_STAGING_DIR -cne $staging -or -not (Test-Path -LiteralPath $staging -PathType Container)) {
     throw "Set PDFIUM_STAGING_DIR to $staging for the no-bundle build and rehearsal"
 }
@@ -134,6 +136,7 @@ function Get-MsiProperties($MsiPath) {
 $id = [Guid]::NewGuid().ToString('N')
 $scratch = Join-Path $env:RUNNER_TEMP "900pdf-windows-rehearsal-$id"
 $binaryBackup = Join-Path $scratch 'unsigned.exe'
+$sidecarBackup = Join-Path $scratch 'unsigned-ocr.exe'
 $stagingBackup = Join-Path $scratch 'unsigned-pdfium'
 $envNames = @('WINDOWS_CERTIFICATE', 'WINDOWS_CERTIFICATE_PASSWORD', 'WINDOWS_CERTIFICATE_SHA256', 'WINDOWS_SIGNING_MODE')
 $oldEnv = @{}
@@ -142,6 +145,8 @@ $certPath = $null
 New-Item -ItemType Directory -Path $scratch | Out-Null
 try {
     Copy-Item -LiteralPath $binary -Destination $binaryBackup
+    # Tauri signs the externalBin input in place. Restore it after the rehearsal.
+    Copy-Item -LiteralPath $sidecar -Destination $sidecarBackup
     Move-Item -LiteralPath $staging -Destination $stagingBackup
     $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=900PDF CI rehearsal $id" `
         -CertStoreLocation 'Cert:\CurrentUser\My' -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 `
@@ -195,6 +200,7 @@ try {
     $dll = Join-Path $app.DirectoryName 'pdfium/windows-x86_64/pdfium.dll'
     Assert-RehearsalSignature $app.FullName $fingerprint
     Assert-RehearsalSignature $dll $fingerprint
+    Assert-RehearsalSignature (Join-Path $app.DirectoryName '900pdf-ocr.exe') $fingerprint
 
     $install = Join-Path $scratch 'installed files'
     try {
@@ -204,7 +210,7 @@ try {
 import sys
 from pathlib import Path
 sys.path.insert(0, 'scripts/release')
-from verify import check_size, files_below, require, require_binary_arch, sha256, verify_pdfium
+from verify import check_size, files_below, require, require_binary_arch, sha256, verify_ocr, verify_pdfium
 
 msi, app, installed = map(Path, sys.argv[1:4])
 version = sys.argv[4]
@@ -221,12 +227,15 @@ require(actual.keys() == expected.keys(), 'Unexpected installed PDFium paths')
 for path in expected:
     require(sha256(actual[path]) == sha256(expected[path]), f'Installed PDFium bytes differ: {path}')
 require(sha256(installed / app.name) == sha256(app), 'Installed executable bytes differ')
-print(f'Checked {msi.name} ({msi.stat().st_size:,} bytes), x64 executable and PDFium, notices and installed files')
+extracted_ocr = verify_ocr(app, app.parent / 'ocr', label)
+installed_ocr = verify_ocr(installed / app.name, installed / 'ocr', label)
+require(sha256(installed_ocr) == sha256(extracted_ocr), 'Installed OCR executable bytes differ')
+print(f'Checked {msi.name} ({msi.stat().st_size:,} bytes), x64 executable, PDFium and OCR, notices and installed files')
 print(f'MSI SHA-256: {sha256(msi)}')
 '@ | & python -B - $msi $app.FullName $install $version
         if ($LASTEXITCODE -ne 0) { throw 'MSI package or installed-file verification failed' }
         & python -B "$PSScriptRoot/smoke_packaged_export.py" (Join-Path $install $app.Name) windows-x64
-        if ($LASTEXITCODE -ne 0) { throw 'Installed 900PDF text export failed' }
+        if ($LASTEXITCODE -ne 0) { throw 'Installed 900PDF text export or offline OCR failed' }
     } finally {
         if ([RehearsalWinTrust]::MsiQueryProductStateW($product) -ne -1) {
             Invoke-Msi '/x' $msi (Join-Path $scratch 'uninstall.log')
@@ -234,6 +243,8 @@ print(f'MSI SHA-256: {sha256(msi)}')
     }
     if ([RehearsalWinTrust]::MsiQueryProductStateW($product) -ne -1 -or
         (Test-Path -LiteralPath (Join-Path $install 'ninehundredpdf.exe')) -or
+        (Test-Path -LiteralPath (Join-Path $install '900pdf-ocr.exe')) -or
+        (Test-Path -LiteralPath (Join-Path $install 'ocr')) -or
         (Test-Path -LiteralPath (Join-Path $install 'pdfium'))) {
         throw 'Application registration or files remain after uninstall'
     }
@@ -249,5 +260,6 @@ print(f'MSI SHA-256: {sha256(msi)}')
         Move-Item -LiteralPath $stagingBackup -Destination $staging
     }
     if (Test-Path -LiteralPath $binaryBackup) { Copy-Item -LiteralPath $binaryBackup -Destination $binary -Force }
+    if (Test-Path -LiteralPath $sidecarBackup) { Copy-Item -LiteralPath $sidecarBackup -Destination $sidecar -Force }
     Remove-Item -LiteralPath $scratch -Recurse -Force
 }

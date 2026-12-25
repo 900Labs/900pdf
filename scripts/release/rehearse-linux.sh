@@ -157,8 +157,10 @@ offline_smoke() {
 package=$(dpkg-deb --field "$deb" Package)
 [[ $package == 900pdf ]] || fail "Unexpected Debian package name: $package"
 installed_app=/usr/bin/ninehundredpdf
+installed_ocr=/usr/bin/900pdf-ocr
 installed_pdfium=/usr/lib/900PDF/pdfium
 if dpkg-query -W "$package" >/dev/null 2>&1 || [[ -e "$installed_app" || -L "$installed_app" ||
+    -e "$installed_ocr" || -L "$installed_ocr" ||
     -e /usr/lib/900PDF || -L /usr/lib/900PDF ]]; then
     fail 'The Debian rehearsal needs a clean installation target'
 fi
@@ -170,18 +172,21 @@ dpkg_verification=$(sudo -n dpkg --verify "$package")
 [[ -z $dpkg_verification ]] || fail "Installed Debian files failed dpkg verification: $dpkg_verification"
 dpkg-deb -x "$deb" "$scratch/extracted-deb"
 cmp "$installed_app" "$scratch/extracted-deb$installed_app"
-PYTHONPATH=scripts/release python3 -B - "$installed_pdfium" <<'PY'
+PYTHONPATH=scripts/release python3 -B - "$installed_app" "$installed_pdfium" <<'PY'
 from pathlib import Path
 import sys
 
-from verify import require_binary_arch, verify_pdfium
+from verify import require_binary_arch, verify_ocr, verify_pdfium
 
-require_binary_arch(verify_pdfium(Path(sys.argv[1]), "linux-x64"), "linux-x64")
+app, pdfium = map(Path, sys.argv[1:])
+require_binary_arch(verify_pdfium(pdfium, "linux-x64"), "linux-x64")
+verify_ocr(app, pdfium.parent / "ocr", "linux-x64")
 PY
 offline_smoke deb "$installed_app" "$installed_pdfium/linux-x86_64/libpdfium.so"
 sudo -n dpkg --purge "$package"
 package_to_remove=''
 if dpkg-query -W "$package" >/dev/null 2>&1 || [[ -e "$installed_app" || -L "$installed_app" ||
+    -e "$installed_ocr" || -L "$installed_ocr" || -e /usr/lib/900PDF/ocr || -L /usr/lib/900PDF/ocr ||
     -e "$installed_pdfium" || -L "$installed_pdfium" ]]; then
     fail 'The Debian package or its files remain after purge'
 fi

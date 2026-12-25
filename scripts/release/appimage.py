@@ -8,7 +8,8 @@ import subprocess
 import tempfile
 
 from verify import (
-    STAGED_PDFIUM, appimage_sections, check_size, output, require, require_binary_arch, run, sha256, verify_pdfium,
+    STAGED_OCR, STAGED_PDFIUM, appimage_sections, check_size, ocr_resource_files, output,
+    require, require_binary_arch, run, sha256, staged_ocr_sidecar, verify_ocr, verify_pdfium,
 )
 
 
@@ -33,12 +34,19 @@ def prepare_appdir(source, root):
     require_binary_arch(source / binary, "linux-x64")
     require(os.access(source / binary, os.X_OK), "Missing executable permission")
     verify_pdfium(STAGED_PDFIUM, "linux-x64")
+    sidecar = staged_ocr_sidecar("linux-x64")
+    require(sidecar.is_file() and not sidecar.is_symlink() and os.access(sidecar, os.X_OK),
+            "Missing regular staged OCR executable")
+    require_binary_arch(sidecar, "linux-x64")
+    ocr_resource_files(STAGED_OCR, "linux-x64")
     entry = (source / desktop).read_text(encoding="utf-8")
     require("MimeType=application/pdf;" in entry and " %F" in entry, "Missing PDF file handling")
     for path in (binary, desktop):
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source / path, root / path)
+    shutil.copy2(sidecar, (root / binary).with_name("900pdf-ocr"))
     shutil.copytree(STAGED_PDFIUM, root / "usr/lib/900PDF/pdfium")
+    shutil.copytree(STAGED_OCR, root / "usr/lib/900PDF/ocr")
     icon, = [line.removeprefix("Icon=") for line in entry.splitlines() if line.startswith("Icon=")]
     require(icon in ("900PDF", "ninehundredpdf"), "Unexpected desktop icon")
     shutil.copyfile("src-tauri/icons/icon.png", root / f"{icon}.png")
@@ -57,6 +65,7 @@ def check_payload(installer, scratch, root):
             "Wrong AppImage launcher")
     require(sha256(executable) == sha256(root / "AppRun"), "AppImage executable changed")
     verify_pdfium(extracted / "usr/lib/900PDF/pdfium", "linux-x64")
+    verify_ocr(executable, extracted / "usr/lib/900PDF/ocr", "linux-x64")
 
 
 def package(bundle):

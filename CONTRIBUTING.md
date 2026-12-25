@@ -159,6 +159,11 @@ npm run tauri:build
 
 ---
 
+For production builds, install Python 3.12 and CMake with a native C++
+compiler. The launcher builds [offline OCR](docs/OCR.md) from verified
+sources and stages the English model. Development and debug builds skip
+this packaging step. See the OCR guide for offline build inputs.
+
 ## Code Style
 
 Consistent code style makes the project easier to read and review for everyone, including people reading it in their second or third language. Please follow these guidelines.

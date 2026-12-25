@@ -14,7 +14,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { hashNoticeTree, resolveStageDirectory, stagePdfium } from './stage-pdfium.mjs'
-import { addStagingConfig, tauriBuildEnvironment } from './tauri-staged-args.mjs'
+import { addStagingConfig, ocrStageArgs, tauriBuildEnvironment } from './tauri-staged-args.mjs'
 
 test('keeps Mac release tools and binaries loadable without changing other hosts', () => {
   const parent = { PDFIUM_STAGING_DIR: 'test-stage' }
@@ -25,6 +25,22 @@ test('keeps Mac release tools and binaries loadable without changing other hosts
   assert.deepEqual(tauriBuildEnvironment(parent, 'linux'), parent)
   assert.deepEqual(tauriBuildEnvironment(parent, 'win32'), parent)
   assert.equal(parent.CARGO_PROFILE_RELEASE_STRIP, undefined)
+})
+
+test('builds OCR once, checks it before bundling, and ignores flags forwarded to Cargo', () => {
+  const base = ['-B', 'scripts/ocr/prepare.py']
+  const target = 'x86_64-pc-windows-msvc'
+  assert.deepEqual(ocrStageArgs(['build', '--no-bundle', '--', '--debug']), base)
+  assert.deepEqual(ocrStageArgs(['build', '--target', target]), [...base, '--target', target])
+  assert.deepEqual(ocrStageArgs(['bundle', '--target=' + target]), [
+    ...base,
+    '--verify',
+    '--target',
+    target,
+  ])
+  assert.equal(ocrStageArgs(['bundle', '--debug']), null)
+  assert.equal(ocrStageArgs(['dev']), null)
+  assert.throws(() => ocrStageArgs(['build', '-t']), /Missing target/)
 })
 
 const macTargets = [

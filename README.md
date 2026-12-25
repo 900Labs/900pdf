@@ -24,7 +24,7 @@ A school may need to print one page of a workbook. A small business may need to 
 | Protect | Set or change PDF passwords and choose whether readers may print, copy or modify a document. Save a separate protected or unprotected copy. |
 | Print | Choose page ranges and scaling, then print through your system dialog. Cancel while pages are being prepared. |
 
-For scanned documents, install **Tesseract** with PDF support and your language data locally. Use **OCR → Save searchable PDF** to select one or more installed languages and, optionally, a page range. The new copy keeps every page and adds invisible text to recognized scans. Pages that already contain selectable text are skipped. You can also export plain text.
+Production builds include **Tesseract** and English for offline recognition. You can [add other languages](./docs/OCR.md) locally. Development builds use a system installation of Tesseract with PDF support. Use **OCR → Save searchable PDF** to select one or more installed languages and, optionally, a page range. The new copy keeps every page and adds invisible text to recognized scans. Pages that already contain selectable text are skipped. You can also export plain text.
 
 Watch the page counter while the copy is prepared. Choose **Cancel** to stop before the new file is put in place. If cancellation succeeds, an existing destination stays intact. The original PDF still needs to fit in memory. Review the result before relying on it. Recognition can misread words, and no copy is written if OCR finds no new text. Use an unencrypted PDF and apply any pending redactions first.
 
@@ -164,7 +164,6 @@ Before offering downloads, we still need production signatures and installed tes
 
 ### Planned for 1.1
 
-- Bundle the OCR engine and language data for offline use without separate installation.
 - Improve Office conversion and add PDF/A verification and export.
 - Create digital signatures and validate certificates.
 - Add plugin support and extend language coverage.

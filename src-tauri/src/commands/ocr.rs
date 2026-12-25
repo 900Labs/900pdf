@@ -1,16 +1,11 @@
-//! Optional local OCR commands backed by the Tesseract CLI.
-//!
-//! OCR is intentionally an optional integration.  The lightweight app bundle
-//! does not ship an OCR engine; these commands discover `tesseract` on `PATH`,
-//! validate all CLI-facing options, and fail with explicit unsupported states
-//! when the engine or tessdata is unavailable.
+//! Offline OCR backed by packaged Tesseract or a source build's system engine.
 
+mod engine;
 mod layer;
 mod raster;
 mod searchable;
 mod searchable_job;
 
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -21,12 +16,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::commands::file::{get_open_document, PendingOutput};
 use crate::commands::path_validation::validate_output_parent;
-use crate::commands::policy::{enforce_ocr_allowed, enforce_resolved_path_allowed};
+use crate::commands::policy::{
+    enforce_ocr_allowed, enforce_path_allowed, enforce_resolved_path_allowed,
+};
 use crate::pdf_engine::text;
 use crate::utils::base64::decode_standard;
 use crate::utils::error::{AppError, AppResult};
 use crate::AppState;
 
+use engine::{subprocess_path, RecognitionEngine, TesseractEngine};
 pub use searchable_job::SearchablePdfJob;
 
 const DEFAULT_MIN_TEXT_CHARS: u32 = 12;
@@ -134,9 +132,9 @@ struct OcrOptions {
     dpi: f32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct TesseractInspection {
-    executable: Option<PathBuf>,
+    engine: Option<TesseractEngine>,
     availability: OcrAvailability,
 }
 
@@ -153,7 +151,7 @@ pub fn inspect_ocr_availability(state: tauri::State<'_, AppState>) -> AppResult<
         });
     }
 
-    Ok(inspect_tesseract(None).availability)
+    Ok(inspect_tesseract(&state.app_data_dir, None).availability)
 }
 
 #[tauri::command]
@@ -206,13 +204,16 @@ pub fn ocr_page_text(
 ) -> AppResult<OcrPageTextResult> {
     enforce_ocr_allowed(&state.app_data_dir)?;
     let options = validate_ocr_options(language.as_deref(), page_segmentation_mode, dpi)?;
-    let inspection = require_tesseract()?;
-    let executable = inspection
-        .executable
-        .as_ref()
-        .expect("validated executable");
     let handle = get_open_document(&state, &doc_id)?;
+    enforce_path_allowed(&state.app_data_dir, &handle.path, "OCR source")?;
     validate_page_index(&handle, page_index)?;
+    let tesseract = require_tesseract(&state.app_data_dir)?;
+    let recognition = tesseract.prepare(
+        &state.app_data_dir,
+        &options.language,
+        options.page_segmentation_mode,
+        None,
+    )?;
     let engine = &state.engine;
 
     ocr_page_with_tesseract(
@@ -221,7 +222,7 @@ pub fn ocr_page_text(
         &handle,
         page_index,
         &options,
-        executable,
+        &recognition,
     )
 }
 
@@ -272,6 +273,7 @@ pub(crate) fn export_ocr_text_for_handle(
         &[PathBuf::from(&handle.path)],
     )?;
     enforce_ocr_allowed(app_data_dir)?;
+    enforce_path_allowed(app_data_dir, &handle.path, "OCR source")?;
     enforce_resolved_path_allowed(
         app_data_dir,
         export_options.destination,
@@ -284,11 +286,13 @@ pub(crate) fn export_ocr_text_for_handle(
         export_options.dpi,
     )?;
     let pending = PendingOutput::capture(export_options.destination)?;
-    let inspection = require_tesseract()?;
-    let executable = inspection
-        .executable
-        .as_ref()
-        .expect("validated executable");
+    let tesseract = require_tesseract(app_data_dir)?;
+    let recognition = tesseract.prepare(
+        app_data_dir,
+        &options.language,
+        options.page_segmentation_mode,
+        None,
+    )?;
     let resolved_pages = resolve_page_indices(handle, export_options.page_indices)?;
 
     let mut output = String::new();
@@ -300,7 +304,7 @@ pub(crate) fn export_ocr_text_for_handle(
             handle,
             *page_index,
             &options,
-            executable,
+            &recognition,
         )?;
         if !output.is_empty() {
             output.push_str("\n\n");
@@ -463,38 +467,53 @@ pub(crate) mod ipc {
     }
 }
 
-fn inspect_tesseract(job: Option<&SearchablePdfJob<'_>>) -> TesseractInspection {
-    let Some(executable) = find_tesseract_on_path() else {
-        return TesseractInspection {
-            executable: None,
-            availability: OcrAvailability {
-                engine: "tesseract".to_string(),
-                supported: false,
-                path: None,
-                version: None,
-                languages: Vec::new(),
-                reason: Some(
-                    "Tesseract OCR engine was not found on PATH. Install Tesseract and tessdata to enable offline OCR.".to_string(),
-                ),
-            },
-        };
+fn inspect_tesseract(
+    app_data_dir: &Path,
+    job: Option<&SearchablePdfJob<'_>>,
+) -> TesseractInspection {
+    let engine = match TesseractEngine::discover() {
+        Ok(Some(engine)) => engine,
+        Ok(None) => return unavailable_tesseract(
+            "Tesseract OCR was not found. Source builds require an installed Tesseract engine and language data.".into(),
+        ),
+        Err(error) => return unavailable_tesseract(error.to_string()),
     };
-
-    let version = inspect_tesseract_version(&executable, job);
-    let languages = inspect_tesseract_languages(&executable, job);
+    let version = inspect_tesseract_version(&engine, job);
+    let mut languages = inspect_tesseract_languages(&engine, job);
     let (supported, reason) = tesseract_support_state(&version, &languages);
+    if let Ok(languages) = &mut languages {
+        engine.add_optional_languages(app_data_dir, languages);
+    }
 
     TesseractInspection {
-        executable: Some(executable.clone()),
         availability: OcrAvailability {
             engine: "tesseract".to_string(),
             supported,
-            path: Some(executable.to_string_lossy().into_owned()),
+            path: Some(engine.executable.to_string_lossy().into_owned()),
             version,
             languages: languages.unwrap_or_default(),
             reason,
         },
+        engine: Some(engine),
     }
+}
+
+fn unavailable_tesseract(reason: String) -> TesseractInspection {
+    TesseractInspection {
+        engine: None,
+        availability: OcrAvailability {
+            engine: "tesseract".into(),
+            supported: false,
+            path: None,
+            version: None,
+            languages: Vec::new(),
+            reason: Some(reason),
+        },
+    }
+}
+
+pub(super) fn cli_batch_app_data_dir() -> AppResult<PathBuf> {
+    engine::cli_batch_app_data_dir()
 }
 
 fn tesseract_support_state(
@@ -519,17 +538,20 @@ fn tesseract_support_state(
         (None, _) => (
             false,
             Some(
-                "Tesseract was found on PATH, but `tesseract --version` did not complete successfully."
+                "The Tesseract version check did not complete successfully."
                     .to_string(),
             ),
         ),
     }
 }
 
-fn require_tesseract() -> AppResult<TesseractInspection> {
-    let inspection = inspect_tesseract(None);
-    if inspection.availability.supported {
-        return Ok(inspection);
+fn require_tesseract(app_data_dir: &Path) -> AppResult<TesseractEngine> {
+    let inspection = inspect_tesseract(app_data_dir, None);
+    if let Some(engine) = inspection
+        .engine
+        .filter(|_| inspection.availability.supported)
+    {
+        return Ok(engine);
     }
 
     Err(AppError::PdfEngine(format!(
@@ -543,10 +565,10 @@ fn require_tesseract() -> AppResult<TesseractInspection> {
 }
 
 fn inspect_tesseract_version(
-    executable: &Path,
+    engine: &TesseractEngine,
     job: Option<&SearchablePdfJob<'_>>,
 ) -> Option<String> {
-    let mut command = Command::new(executable);
+    let mut command = engine.command();
     command.arg("--version");
     let output = run_command_with_timeout(&mut command, inspection_timeout(), job).ok()?;
     if !output.status.success() {
@@ -561,10 +583,10 @@ fn inspect_tesseract_version(
 }
 
 fn inspect_tesseract_languages(
-    executable: &Path,
+    engine: &TesseractEngine,
     job: Option<&SearchablePdfJob<'_>>,
 ) -> Result<Vec<String>, String> {
-    let mut command = Command::new(executable);
+    let mut command = engine.command();
     command.arg("--list-langs");
     let output = run_command_with_timeout(&mut command, inspection_timeout(), job)
         .map_err(|error| error.to_string())?;
@@ -588,54 +610,6 @@ fn inspect_tesseract_languages(
         .collect();
 
     Ok(languages)
-}
-
-fn find_tesseract_on_path() -> Option<PathBuf> {
-    let path_env = env::var_os("PATH")?;
-    let candidate_names = tesseract_candidate_names();
-    for directory in env::split_paths(&path_env) {
-        for name in &candidate_names {
-            let candidate = directory.join(name);
-            if is_executable_file(&candidate) {
-                return Some(candidate);
-            }
-        }
-    }
-
-    None
-}
-
-#[cfg(windows)]
-fn tesseract_candidate_names() -> Vec<String> {
-    let mut names = vec!["tesseract.exe".to_string(), "tesseract".to_string()];
-    if let Some(pathext) = env::var_os("PATHEXT") {
-        for extension in env::split_paths(&pathext) {
-            if let Some(extension) = extension.to_str() {
-                names.push(format!("tesseract{}", extension.to_ascii_lowercase()));
-            }
-        }
-    }
-    names
-}
-
-#[cfg(not(windows))]
-fn tesseract_candidate_names() -> Vec<String> {
-    vec!["tesseract".to_string()]
-}
-
-#[cfg(unix)]
-fn is_executable_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-
-    path.is_file()
-        && fs::metadata(path)
-            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn is_executable_file(path: &Path) -> bool {
-    path.is_file()
 }
 
 // Keep each page and all Tesseract side files together. The directory
@@ -670,13 +644,13 @@ fn ocr_page_with_tesseract(
     handle: &crate::pdf_engine::DocumentHandle,
     page_index: u32,
     options: &OcrOptions,
-    executable: &Path,
+    recognition: &RecognitionEngine<'_>,
 ) -> AppResult<OcrPageTextResult> {
     let scratch = OcrScratch::new(app_data_dir)?;
     let image_path = scratch.0.join("page.png");
     render_page_to_temp_png(engine, &image_path, handle, page_index, options.dpi)?;
-    let text_result = run_tesseract_text(executable, &image_path, options);
-    let tsv_result = run_tesseract_tsv(executable, &image_path, options);
+    let text_result = run_tesseract_text(recognition, &image_path, options);
+    let tsv_result = run_tesseract_tsv(recognition, &image_path, options);
 
     let text = text_result?;
     let mut warnings = Vec::new();
@@ -721,26 +695,33 @@ fn render_page_to_temp_png(
 }
 
 fn run_tesseract_text(
-    executable: &Path,
+    recognition: &RecognitionEngine<'_>,
     image_path: &Path,
     options: &OcrOptions,
 ) -> AppResult<String> {
-    run_tesseract_to_file(executable, image_path, options, None, "text", "txt")
+    run_tesseract_to_file(recognition, image_path, options, &[], "text", "txt")
 }
 
 fn run_tesseract_tsv(
-    executable: &Path,
+    recognition: &RecognitionEngine<'_>,
     image_path: &Path,
     options: &OcrOptions,
 ) -> AppResult<String> {
-    run_tesseract_to_file(executable, image_path, options, Some("tsv"), "tsv", "tsv")
+    run_tesseract_to_file(
+        recognition,
+        image_path,
+        options,
+        &["-c", "tessedit_create_tsv=1"],
+        "tsv",
+        "tsv",
+    )
 }
 
 fn run_tesseract_to_file(
-    executable: &Path,
+    recognition: &RecognitionEngine<'_>,
     image_path: &Path,
     options: &OcrOptions,
-    config: Option<&str>,
+    config: &[&str],
     suffix: &str,
     extension: &str,
 ) -> AppResult<String> {
@@ -748,14 +729,7 @@ fn run_tesseract_to_file(
     let output_path = output_base.with_extension(extension);
     let _ = fs::remove_file(&output_path);
 
-    let output = run_tesseract(
-        executable,
-        image_path,
-        &output_base,
-        options,
-        config.as_slice(),
-        None,
-    );
+    let output = run_tesseract(recognition, image_path, &output_base, options, config, None);
     if output.is_err() {
         let _ = fs::remove_file(&output_path);
     }
@@ -781,15 +755,17 @@ fn tesseract_output_base(image_path: &Path, suffix: &str) -> PathBuf {
 }
 
 fn run_tesseract(
-    executable: &Path,
+    recognition: &RecognitionEngine<'_>,
     image_path: &Path,
     output_base: &Path,
     options: &OcrOptions,
     config: &[&str],
     job: Option<&SearchablePdfJob<'_>>,
 ) -> AppResult<()> {
-    let mut command = Command::new(executable);
-    command.arg(image_path).arg(output_base);
+    let mut command = recognition.command();
+    command
+        .arg(subprocess_path(image_path).as_ref())
+        .arg(subprocess_path(output_base).as_ref());
     command.arg("-l").arg(&options.language);
     if let Some(psm) = options.page_segmentation_mode {
         command.arg("--psm").arg(psm.to_string());
@@ -893,11 +869,7 @@ fn validate_ocr_language(language: Option<&str>) -> AppResult<String> {
     }
 
     for segment in language.split('+') {
-        if segment.is_empty()
-            || !segment.chars().all(|character| {
-                character.is_ascii_alphanumeric() || character == '_' || character == '-'
-            })
-        {
+        if !is_ocr_language_code(segment) {
             return Err(AppError::InvalidInput(
                 "OCR language must contain Tesseract language codes such as eng or eng+swe."
                     .to_string(),
@@ -906,6 +878,14 @@ fn validate_ocr_language(language: Option<&str>) -> AppResult<String> {
     }
 
     Ok(language.to_string())
+}
+
+fn is_ocr_language_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= MAX_LANGUAGE_LEN
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
 fn validate_page_segmentation_mode(psm: Option<u8>) -> AppResult<Option<u8>> {
@@ -1275,7 +1255,10 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
     #[cfg(unix)]
     #[test]
     fn run_tesseract_file_output_reads_and_removes_fake_outputs() {
-        use super::{run_tesseract_to_file, tesseract_output_base, OcrOptions};
+        use super::{
+            run_tesseract_text, run_tesseract_tsv, tesseract_output_base, OcrOptions,
+            TesseractEngine,
+        };
         use std::fs;
         use std::os::unix::fs::PermissionsExt;
 
@@ -1292,7 +1275,7 @@ last=""
 for arg in "$@"; do
   last="$arg"
 done
-if [ "$last" = "tsv" ]; then
+if [ "$last" = "tessedit_create_tsv=1" ]; then
   printf 'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n5\t1\t1\t1\t1\t1\t2\t3\t4\t5\t91\tFake\n' > "$2.tsv"
 else
   printf 'Fake OCR text\n' > "$2.txt"
@@ -1312,17 +1295,12 @@ fi
             dpi: 200.0,
         };
 
-        let text = run_tesseract_to_file(&executable, &image_path, &options, None, "text", "txt")
+        let engine = TesseractEngine::system(executable);
+        let recognition = engine.prepare(&temp_dir, "eng", Some(6), None).unwrap();
+        let text = run_tesseract_text(&recognition, &image_path, &options)
             .expect("fake text OCR should succeed");
-        let tsv = run_tesseract_to_file(
-            &executable,
-            &image_path,
-            &options,
-            Some("tsv"),
-            "tsv",
-            "tsv",
-        )
-        .expect("fake TSV OCR should succeed");
+        let tsv = run_tesseract_tsv(&recognition, &image_path, &options)
+            .expect("fake TSV OCR should succeed");
 
         assert_eq!(text, "Fake OCR text\n");
         assert!(tsv.contains("Fake"));

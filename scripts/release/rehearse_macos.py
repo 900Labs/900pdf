@@ -15,6 +15,7 @@ from verify import (
     run,
     sha256,
     verify_macos_minimum,
+    verify_ocr,
     verify_pdfium,
 )
 
@@ -37,7 +38,10 @@ def inspect_image(installer, label, version, mount):
         require_binary_arch(executable, label)
         library = verify_pdfium(contents / "Resources" / "pdfium", label)
         require_binary_arch(library, label)
-        verify_macos_minimum(info, executable, library)
+        sidecar = verify_ocr(executable, contents / "Resources" / "ocr", label)
+        verify_macos_minimum(info, executable, library, sidecar)
+        run("codesign", "--verify", "--strict", sidecar)
+        run("codesign", "--verify", "--deep", "--strict", contents.parent)
         smoke_export(executable, label)
     finally:
         run("hdiutil", "detach", mount)

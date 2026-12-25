@@ -10,6 +10,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Include Tesseract, English and the searchable PDF font in production
+  packages. Add optional local recognition models without a network request.
+  Installer rehearsals check a scanned page with system OCR paths isolated.
+  Packaged builds accept LSTM models and exclude orientation detection
+  modes 0, 1 and 12. Source development keeps the system engine.
 - Watch page progress and cancel a searchable PDF export before publication.
   The recognition step now renders directly to grayscale. A Linux regression
   checks 128 distinct scans under a 4 GiB memory limit with swap disabled.

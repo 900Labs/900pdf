@@ -41,6 +41,12 @@ src-tauri/libpdfium.dylib
 src-tauri/pdfium.dll
 src-tauri/pdfium.dll.lib
 
+# ── Generated OCR runtime and offline resources
+src-tauri/binaries/900pdf-ocr-*
+src-tauri/binaries/ocr-stage.json
+src-tauri/ocr-stage-*/
+src-tauri/resources/ocr-bundle/
+
 # ── Environment variables ─────────────────────────────────────────────────────
 .env
 .env.local

@@ -11,7 +11,7 @@ install -d -m 0755 "$probe" "$context"
 install -m 0644 "$deb" "$probe/900PDF.deb"
 install -m 0755 "$appimage" "$probe/900PDF.AppImage"
 install -m 0644 "$fixture" "$probe/rehearsal.pdf"
-install -m 0644 "$script_dir"/{linux-compat-container.sh,linux-compat-smoke.sh,check_linux_render.py} "$probe/"
+install -m 0644 "$script_dir"/{linux-compat-container.sh,linux-compat-smoke.sh,check_linux_render.py,smoke_packaged_ocr.py} "$probe/"
 
 images=()
 cleanup() {

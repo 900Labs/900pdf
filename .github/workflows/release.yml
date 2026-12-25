@@ -63,6 +63,7 @@ jobs:
     env:
       TAURI_TARGET: ${{ matrix.target }}
       RELEASE_TARGET: ${{ matrix.label }}
+      OCR_LINUX_BASELINE: ${{ matrix.label == 'linux-x64' && '1' || '0' }}
       RELEASE_COMMIT: ${{ needs.preflight.outputs.commit }}
       PDFIUM_STAGING_DIR: src-tauri/resources/pdfium-bundle
     steps:
@@ -294,7 +295,7 @@ jobs:
               echo '- Linux x64: Debian package and AppImage with detached GPG signatures. The AppImage also has an embedded signature. Both require system WebKitGTK 4.1 and GTK 3.'
             fi
             if compgen -G 'draft-assets/*.msi' >/dev/null; then
-              echo '- Windows x64: Authenticode-signed MSI, application and PDFium library.'
+              echo '- Windows x64: Authenticode-signed MSI, application, OCR helper and PDFium library.'
             fi
             if compgen -G 'draft-assets/*.dmg' >/dev/null; then
               echo '- macOS Intel and Apple Silicon: Developer ID-signed and notarized disk images and applications.'

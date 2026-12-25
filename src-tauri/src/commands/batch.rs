@@ -21,6 +21,7 @@ use crate::commands::output_safety::{
     check_open_outputs, check_outputs, resolve_output, same_file,
 };
 use crate::commands::path_validation::validate_pdf_source_path;
+use crate::commands::policy::{enforce_ocr_allowed, enforce_resolved_path_allowed};
 use crate::commands::protect::{self, ApplyRedactionsResult, RedactionMark};
 use crate::pdf_engine::{DocumentHandle, PdfEngine};
 use crate::utils::error::{AppError, AppResult};
@@ -597,7 +598,10 @@ fn execute_batch_operation(
             dpi,
             output_path,
         } => {
-            let handle = open_batch_document(engine, input_path)?;
+            enforce_ocr_allowed(app_data_dir)?;
+            let input = validate_pdf_source_path(input_path)?;
+            enforce_resolved_path_allowed(app_data_dir, &input, "OCR source")?;
+            let handle = engine.open_document(input.to_string_lossy().as_ref(), None)?;
             let result = ocr::export_ocr_text_for_handle(
                 engine,
                 app_data_dir,
@@ -832,8 +836,16 @@ fn run_batch_cli_plan(
             error
         ))
     })?;
+    let app_data_dir = if plan
+        .jobs
+        .iter()
+        .any(|job| matches!(job.operation, BatchOperation::OcrText { .. }))
+    {
+        ocr::cli_batch_app_data_dir()?
+    } else {
+        std::env::temp_dir().join("900pdf-cli")
+    };
     let engine = PdfEngine::new()?;
-    let app_data_dir = std::env::temp_dir().join("900pdf-cli");
     let result = execute_batch_plan_for_state(
         &engine,
         &app_data_dir,

@@ -136,5 +136,7 @@ if ($exe.Count -ne 1) {
     throw "Expected exactly one installed ninehundredpdf.exe"
 }
 Assert-Authenticode $exe[0].FullName
+# Tauri signs externalBin entries before copying them into the MSI.
+Assert-Authenticode (Join-Path $exe[0].DirectoryName '900pdf-ocr.exe')
 # Tauri signs the unsigned PDFium DLL in the verified staging tree while building the MSI.
 Assert-Authenticode (Join-Path $exe[0].DirectoryName 'pdfium/windows-x86_64/pdfium.dll')

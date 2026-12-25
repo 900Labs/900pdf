@@ -8,6 +8,7 @@ on:
       - ".github/workflows/installer-checks.yml"
       - ".github/workflows/release.yml"
       - "scripts/release/**"
+      - "scripts/ocr/**"
       - "scripts/qa/lowram*"
       - "scripts/qa/rehearse-lowram.sh"
       - "scripts/quality/check-release-workflow.mjs"
@@ -64,6 +65,7 @@ jobs:
       PDFIUM_TARGET: ${{ matrix.pdfium_target }}
       PDFIUM_STAGING_DIR: src-tauri/resources/pdfium-bundle
       RELEASE_TARGET: ${{ matrix.label }}
+      OCR_LINUX_BASELINE: ${{ matrix.label == 'linux-x64' && '1' || '0' }}
       RELEASE_TAG: ${{ needs.plan.outputs.tag }}
       RELEASE_COMMIT: ${{ github.sha }}
     steps:
@@ -129,6 +131,10 @@ jobs:
 
       - name: Check the macOS disk image without Developer ID credentials
         if: runner.os == 'macOS'
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
         run: |
-          npm run tauri bundle -- --target "$TAURI_TARGET" --bundles dmg
+          # Ad hoc code has no shared Developer ID team for PDFium library validation.
+          npm run tauri bundle -- --target "$TAURI_TARGET" --bundles dmg \
+            --config '{"bundle":{"macOS":{"hardenedRuntime":false}}}'
           python -B scripts/release/rehearse_macos.py

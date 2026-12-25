@@ -15,6 +15,9 @@ import tomllib
 
 PDFIUM = Path("src-tauri/resources/pdfium")
 STAGED_PDFIUM = Path(os.environ.get("PDFIUM_STAGING_DIR", "src-tauri/resources/pdfium-bundle"))
+STAGED_OCR = Path("src-tauri/resources/ocr-bundle")
+OCR_BINARIES = Path("src-tauri/binaries")
+GCC_RUNTIME_NOTICES = {"notices/gcc-runtime-COPYRIGHT", "notices/gcc-runtime-GPL-3"}
 MAX_INSTALLER = 60 * 1024 * 1024
 TARGETS = {
     "linux-x64": ("linux-x86_64", "linux", "libpdfium.so", ("deb", "AppImage")),
@@ -118,6 +121,43 @@ def verify_pdfium(root, label, *, signed=False):
     for name in sorted(expected):
         require(sha256(actual[name]) == sha256(expected[name]), f"PDFium checksum mismatch: {name}")
     return actual[library_name]
+
+
+def staged_ocr_sidecar(label):
+    _, triple = BUILD_TARGETS[label]
+    extension = ".exe" if label == "windows-x64" else ""
+    return OCR_BINARIES / f"900pdf-ocr-{triple}{extension}"
+
+
+def ocr_resource_files(root, label):
+    files = files_below(root)
+    models = {name for name in files if name.startswith("tessdata/")}
+    notices = {name for name in files if name.startswith("notices/")}
+    require(models == {"tessdata/eng.traineddata", "tessdata/pdf.ttf"} and notices
+            and files.keys() == models | notices, "Missing or unexpected OCR model, font or notices")
+    expected_gcc_notices = GCC_RUNTIME_NOTICES if label == "linux-x64" else set()
+    require(notices & GCC_RUNTIME_NOTICES == expected_gcc_notices, "Missing or unexpected OCR GCC runtime notices")
+    return files
+
+
+def verify_ocr(executable, resources, label):
+    expected = ocr_resource_files(STAGED_OCR, label)
+    actual = files_below(resources)
+    require(actual.keys() == expected.keys(), f"Unexpected OCR paths: {sorted(actual.keys() ^ expected.keys())}")
+    for name in sorted(expected):
+        require(sha256(actual[name]) == sha256(expected[name]), f"OCR checksum mismatch: {name}")
+    sidecar = executable.with_name("900pdf-ocr.exe" if label == "windows-x64" else "900pdf-ocr")
+    require(sidecar.is_file() and not sidecar.is_symlink(), "Missing regular packaged OCR executable")
+    require_binary_arch(sidecar, label)
+    if label != "windows-x64":
+        require(os.access(sidecar, os.X_OK), "Missing packaged OCR executable permission")
+    # Tauri signs the staged Windows external binary before copying it into the MSI.
+    # The macOS bundler signs the nested copy after placing it inside the app.
+    if label in {"linux-x64", "windows-x64"}:
+        staged_sidecar = staged_ocr_sidecar(label)
+        require(staged_sidecar.is_file() and not staged_sidecar.is_symlink(), "Missing regular staged OCR executable")
+        require(sha256(sidecar) == sha256(staged_sidecar), "Packaged OCR executable checksum mismatch")
+    return sidecar
 
 
 def require_binary_arch(path, label):
@@ -245,12 +285,13 @@ def verify_linux(installer, scratch, version):
     require_binary_arch(app_path, "linux-x64")
     library = verify_pdfium(extracted / "usr/lib/900PDF/pdfium", "linux-x64")
     require_binary_arch(library, "linux-x64")
+    verify_ocr(app_path, extracted / "usr/lib/900PDF/ocr", "linux-x64")
     signature = installer.with_suffix(installer.suffix + ".asc")
     gpg_sign(installer, signature, fingerprint)
     verify_gpg(installer, signature, fingerprint)
 
 
-def verify_macos_minimum(info, executable, library):
+def verify_macos_minimum(info, executable, library, *additional_binaries):
     """Check the deployment target in the final package."""
     config = json.loads(Path("src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
     minimum = config["bundle"]["macOS"]["minimumSystemVersion"]
@@ -260,7 +301,8 @@ def verify_macos_minimum(info, executable, library):
         parts = [int(component) for component in value.split(".")]
         return parts + [0] * (3 - len(parts))
 
-    for binary in (executable, library):
+    binaries = (executable, library, *additional_binaries)
+    for binary in binaries:
         commands = output("xcrun", "vtool", "-show-build", binary)
         # LC_BUILD_VERSION also prints each build tool's version. Only minos is the OS.
         field = "version" if "cmd LC_VERSION_MIN_MACOSX" in commands else "minos"
@@ -269,7 +311,7 @@ def verify_macos_minimum(info, executable, library):
                 f"Missing or incompatible macOS deployment target on {binary.name}")
 
     # A compatible minimum alone cannot detect an invalid Mach-O link-edit layout.
-    run("xcrun", "dyld_info", "-validate_only", executable, library)
+    run("xcrun", "dyld_info", "-validate_only", *binaries)
 
 
 def verify_macos(installer, scratch, label, version):
@@ -301,8 +343,10 @@ def verify_macos(installer, scratch, label, version):
         require_binary_arch(executable, label)
         library = verify_pdfium(app / "Contents/Resources/pdfium", label, signed=True)
         require_binary_arch(library, label)
-        verify_macos_minimum(info, executable, library)
+        sidecar = verify_ocr(executable, app / "Contents/Resources/ocr", label)
+        verify_macos_minimum(info, executable, library, sidecar)
         macos_signature(library, scratch)
+        macos_signature(sidecar, scratch)
     finally:
         run("hdiutil", "detach", mount)
 
@@ -342,6 +386,7 @@ def verify_packages(bundle, label, tag, destination, commit):
                 require_binary_arch(app, label)
                 library = verify_pdfium(app.parent / "pdfium", label, signed=True)
                 require_binary_arch(library, label)
+                verify_ocr(app, app.parent / "ocr", label)
             else:
                 verify_macos(installer, scratch, label, version)
         check_size(installer)
