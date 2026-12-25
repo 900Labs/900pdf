@@ -112,7 +112,7 @@ fn pack_rgb(mut pixels: Vec<u8>, width: usize, height: usize) -> AppResult<Vec<u
         }
         pixels.truncate(row_bytes * height);
     }
-    for pixel in pixels.chunks_exact_mut(3) {
+    for pixel in pixels.as_chunks_mut::<3>().0 {
         pixel.swap(0, 2);
     }
     Ok(pixels)
