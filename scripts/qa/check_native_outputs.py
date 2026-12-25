@@ -225,6 +225,17 @@ def check_searchable_ocr(directory):
     print("Poppler checked searchable text, OCR word placement, page geometry and identical visible pixels")
 
 
+def check_scan_marker(page, number):
+    # This fixture prints a single heading at a 72 pt baseline. Check the
+    # words at that position, independent of Poppler's paragraph grouping.
+    words = page.findall(".//{*}word")
+    row = sorted((float(word.attrib["xMin"]), word.text or "") for word in words
+                 if 45 <= float(word.attrib["yMin"]) <= 78)
+    heading = " ".join(" ".join(text for _, text in row).split())
+    expected = f"SCAN MARKER {1000 + number}"
+    require(heading == expected, f"Expected {expected!r} in the heading on page {number}, got {heading!r}")
+
+
 def check_large_searchable_ocr(directory):
     source = directory / "ocr-long.pdf"
     copy = directory / "ocr-long-copy.pdf"
@@ -236,12 +247,11 @@ def check_large_searchable_ocr(directory):
             "Expected full letter-size 200 dpi grayscale scans")
     require(len({tuple(row[10:12]) for row in rows}) == 128, "Scan pages share image objects")
 
-    pages = page_text(copy)
+    xml = ET.fromstring(poppler("pdftotext", "-bbox", copy, "-"))
+    pages = xml.findall(".//{*}page")
     require(len(pages) == 128, f"Expected 128 reopened OCR pages, got {len(pages)}")
-    for number, text in enumerate(pages, start=1):
-        marker = f"SCAN MARKER {1000 + number}"
-        require(marker in (" ".join(line.split()) for line in text.splitlines()),
-                f"Expected {marker!r} in the OCR layer of page {number}")
+    for number, page in enumerate(pages, start=1):
+        check_scan_marker(page, number)
     for number in (1, 64, 128):
         require(raster(source, number) == raster(copy, number), f"OCR changed visible pixels on page {number}")
     print("Poppler verified 128 separate scan images, 128 unique searchable markers and three unchanged page rasters")
