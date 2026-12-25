@@ -72,7 +72,9 @@ pub(super) struct DocxPackage<W: Write + Seek> {
 impl<W: Write + Seek> DocxPackage<W> {
     pub(super) fn new(output: W) -> AppResult<Self> {
         let mut zip = ZipWriter::new(BufWriter::new(output));
+        // Normalize the ZIP creator and attributes across desktop platforms.
         let options = SimpleFileOptions::default()
+            .system(zip::System::Unix)
             .compression_method(CompressionMethod::Stored)
             .last_modified_time(DateTime::default())
             .unix_permissions(0o644);
@@ -221,6 +223,7 @@ mod tests {
         );
         for index in 0..zip.len() {
             let mut entry = zip.by_index(index).unwrap();
+            assert_eq!(entry.system(), zip::System::Unix);
             assert_eq!(entry.compression(), CompressionMethod::Stored);
             assert_eq!(entry.last_modified(), Some(DateTime::default()));
             assert_eq!(entry.unix_mode().unwrap() & 0o777, 0o644);
