@@ -225,6 +225,28 @@ def check_searchable_ocr(directory):
     print("Poppler checked searchable text, OCR word placement, page geometry and identical visible pixels")
 
 
+def check_large_searchable_ocr(directory):
+    source = directory / "ocr-long.pdf"
+    copy = directory / "ocr-long-copy.pdf"
+    require(page_text(source) == [""] * 128, "Expected 128 image-only pages in the source")
+    images = poppler("pdfimages", "-list", source).decode("utf-8").splitlines()[2:]
+    rows = [row.split() for row in images]
+    require([int(row[0]) for row in rows] == list(range(1, 129)), "Expected one image on each scan page")
+    require(all(row[3:9] == ["1700", "2200", "gray", "1", "8", "jpeg"] for row in rows),
+            "Expected full letter-size 200 dpi grayscale scans")
+    require(len({tuple(row[10:12]) for row in rows}) == 128, "Scan pages share image objects")
+
+    pages = page_text(copy)
+    require(len(pages) == 128, f"Expected 128 reopened OCR pages, got {len(pages)}")
+    for number, text in enumerate(pages, start=1):
+        marker = f"SCAN MARKER {1000 + number}"
+        require(marker in (" ".join(line.split()) for line in text.splitlines()),
+                f"Expected {marker!r} in the OCR layer of page {number}")
+    for number in (1, 64, 128):
+        require(raster(source, number) == raster(copy, number), f"OCR changed visible pixels on page {number}")
+    print("Poppler verified 128 separate scan images, 128 unique searchable markers and three unchanged page rasters")
+
+
 def check_annotation(directory):
     source = raster(directory / "display-geometry-extended-crop.pdf", 2)
     path = directory / "display-geometry-annotation.pdf"
@@ -428,11 +450,14 @@ def check_batch(directory, executable):
 if __name__ == "__main__":
     try:
         directory = Path(sys.argv[1])
-        for check in (
-            check_office_workflow, check_password_copies, check_direct_objects, check_unicode_boxes,
-            check_searchable_ocr, check_annotation, check_form, check_redaction,
-        ):
-            check(directory)
-        check_batch(directory, Path(sys.argv[2]).resolve(strict=True))
+        if sys.argv[2] == "--large-ocr-only":
+            check_large_searchable_ocr(directory)
+        else:
+            for check in (
+                check_office_workflow, check_password_copies, check_direct_objects, check_unicode_boxes,
+                check_searchable_ocr, check_annotation, check_form, check_redaction,
+            ):
+                check(directory)
+            check_batch(directory, Path(sys.argv[2]).resolve(strict=True))
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         sys.exit(f"Native PDF outputs: {error}")

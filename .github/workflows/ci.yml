@@ -167,6 +167,11 @@ jobs:
       - name: Run native PDF command tests
         run: npm run test:e2e:native
 
+      - name: Check 128 distinct scans within 4 GiB including OCR
+        if: runner.os == 'Linux'
+        timeout-minutes: 18
+        run: bash scripts/qa/measure-ocr.sh
+
       # ── Build ────────────────────────────────────────────────────────────────
       - name: Build frontend (SvelteKit)
         run: npm run build

@@ -109,10 +109,38 @@ pub struct RecentFile {
 
 // Opening reads the file before registering its handle. Keep guarded file writers
 // out of that interval so a tab cannot register the previous bytes after replacement.
+static DOCUMENT_FILE_OPERATION_LOCK: Mutex<()> = Mutex::new(());
+
 pub(super) fn lock_document_file_operation() -> AppResult<std::sync::MutexGuard<'static, ()>> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock()
+    DOCUMENT_FILE_OPERATION_LOCK
+        .lock()
         .map_err(|_| AppError::FileSystem("Document file operation mutex was poisoned".into()))
+}
+
+pub(super) fn lock_document_file_operation_cancelable(
+    check: impl Fn() -> AppResult<()>,
+) -> AppResult<std::sync::MutexGuard<'static, ()>> {
+    lock_file_operation_cancelable(&DOCUMENT_FILE_OPERATION_LOCK, check)
+}
+
+pub(super) fn lock_file_operation_cancelable(
+    lock: &'static Mutex<()>,
+    check: impl Fn() -> AppResult<()>,
+) -> AppResult<std::sync::MutexGuard<'static, ()>> {
+    loop {
+        check()?;
+        match lock.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                return Err(AppError::FileSystem(
+                    "Document file operation mutex was poisoned".into(),
+                ));
+            }
+        }
+    }
 }
 
 /// Opens a PDF file and registers it in the application state.
@@ -502,7 +530,9 @@ pub fn save_file(
             ensure_source_unchanged(path, handle.content_id)?;
         }
     }
-    install_staged_file(&staging.path, &output, destination, backup.as_mut())?;
+    install_staged_file(&staging.path, &output, destination, backup.as_mut(), || {
+        Ok(())
+    })?;
     if let Some(transaction) = transaction {
         if let Err(error) = transaction.commit() {
             let backup = backup
@@ -555,6 +585,35 @@ impl<'a> PendingOutput<'a> {
     pub(crate) fn write<T>(self, write: impl FnOnce(&Path) -> AppResult<T>) -> AppResult<T> {
         stage_pdf_replacement_with_backup(self.path, self.destination, None, write)
     }
+
+    /// Prepare a complete same-volume copy before taking the final file-operation lock.
+    pub(crate) fn stage(
+        self,
+        write: impl FnOnce(&Path) -> AppResult<()>,
+    ) -> AppResult<StagedOutput<'a>> {
+        let (staging, ()) = synchronized_pdf_stage(self.path, write)?;
+        Ok(StagedOutput {
+            pending: self,
+            staging,
+        })
+    }
+}
+
+pub(crate) struct StagedOutput<'a> {
+    pending: PendingOutput<'a>,
+    staging: SaveStagingFile,
+}
+
+impl StagedOutput<'_> {
+    pub(crate) fn install(self, before_install: impl FnOnce() -> AppResult<()>) -> AppResult<()> {
+        install_staged_file(
+            &self.staging.path,
+            self.pending.path,
+            self.pending.destination,
+            None,
+            before_install,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -571,23 +630,22 @@ fn stage_pdf_replacement_with_backup<T>(
     backup: Option<&mut SaveBackup>,
     write_pdf: impl FnOnce(&Path) -> AppResult<T>,
 ) -> AppResult<T> {
+    let (staging, result) = synchronized_pdf_stage(output, write_pdf)?;
+    install_staged_file(&staging.path, output, destination, backup, || Ok(()))?;
+    Ok(result)
+}
+
+fn synchronized_pdf_stage<T>(
+    output: &Path,
+    write_pdf: impl FnOnce(&Path) -> AppResult<T>,
+) -> AppResult<(SaveStagingFile, T)> {
     let staging = SaveStagingFile::new(output)?;
     let result = write_pdf(&staging.path)?;
     OpenOptions::new()
         .write(true)
         .open(&staging.path)?
         .sync_all()?;
-    let mut automatic_backup =
-        (cfg!(target_os = "windows") && backup.is_none() && destination.is_some())
-            .then(|| SaveBackup::new(output))
-            .transpose()?;
-    install_staged_file(
-        &staging.path,
-        output,
-        destination,
-        backup.or(automatic_backup.as_mut()),
-    )?;
-    Ok(result)
+    Ok((staging, result))
 }
 
 pub(crate) fn replace_reordered_document(
@@ -881,15 +939,18 @@ fn install_staged_file(
     output: &Path,
     destination: Option<ExistingDestination>,
     backup: Option<&mut SaveBackup>,
+    before_install: impl FnOnce() -> AppResult<()>,
 ) -> AppResult<()> {
     let Some(mut destination) = destination else {
         resolved_destination_metadata(output)?;
+        before_install()?;
         publish_no_clobber(staging, output)?;
         return Ok(());
     };
     destination.verify(output)?;
-    // Preserve permissions only after flushing, including on Windows where
-    // FlushFileBuffers requires a handle opened for writing.
+    // The staged PDF is already flushed. On Windows, defer setting
+    // read-only attributes until cancellation can no longer abort the install.
+    #[cfg(not(target_os = "windows"))]
     preserve_destination_metadata(output, staging, destination.metadata.permissions())?;
     // Length and modification time can both survive a same-size edit. Hash
     // the pinned file again, then check the path still points to this file.
@@ -902,6 +963,19 @@ fn install_staged_file(
         )));
     }
     destination.verify(output)?;
+    before_install()?;
+    #[cfg(target_os = "windows")]
+    let mut automatic_backup = backup
+        .is_none()
+        .then(|| SaveBackup::new(output))
+        .transpose()?;
+    #[cfg(target_os = "windows")]
+    let backup = backup.or(automatic_backup.as_mut());
+    #[cfg(target_os = "windows")]
+    {
+        preserve_destination_metadata(output, staging, destination.metadata.permissions())?;
+        destination.verify(output)?;
+    }
     drop(destination);
     let Err(error) = replace_saved_file(staging, output, backup.as_deref()) else {
         return Ok(());
@@ -1539,6 +1613,39 @@ mod tests {
     }
 
     #[test]
+    fn stage_removes_the_pdf_when_the_final_install_check_rejects_it() {
+        let directory =
+            std::env::temp_dir().join(format!("900pdf-install-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&directory).unwrap();
+        let output = directory.join("document.pdf");
+
+        for existing in [false, true] {
+            if existing {
+                fs::write(&output, b"existing").unwrap();
+            }
+            let result = super::PendingOutput::capture(&output)
+                .unwrap()
+                .stage(|stage| fs::write(stage, b"complete staged PDF").map_err(Into::into))
+                .unwrap()
+                .install(|| Err(AppError::FileSystem("Canceled before install".into())));
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("Canceled before install"));
+            if existing {
+                assert_eq!(fs::read(&output).unwrap(), b"existing");
+            } else {
+                assert!(!output.exists());
+            }
+            assert_eq!(
+                fs::read_dir(&directory).unwrap().count(),
+                usize::from(existing)
+            );
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn stage_preserves_existing_destinations_changed_while_writing() {
         let directory =
             std::env::temp_dir().join(format!("900pdf-changed-output-{}", uuid::Uuid::new_v4()));
@@ -1608,7 +1715,14 @@ mod tests {
         fs::write(&staged.path, b"installed").unwrap();
         let installed_id = document_id_from_file(&staged.path).unwrap();
         let destination = ExistingDestination::capture(&output).unwrap();
-        install_staged_file(&staged.path, &output, destination, Some(&mut backup)).unwrap();
+        install_staged_file(
+            &staged.path,
+            &output,
+            destination,
+            Some(&mut backup),
+            || Ok(()),
+        )
+        .unwrap();
         let external = SaveStagingFile::new(&output).unwrap();
         fs::write(&external.path, b"external edit").unwrap();
         fs::rename(&external.path, &output).unwrap();
@@ -1646,7 +1760,14 @@ mod tests {
         let staged_id = document_id_from_file(&staged.path).unwrap();
 
         let destination = ExistingDestination::capture(&output).unwrap();
-        install_staged_file(&staged.path, &output, destination, Some(&mut backup)).unwrap();
+        install_staged_file(
+            &staged.path,
+            &output,
+            destination,
+            Some(&mut backup),
+            || Ok(()),
+        )
+        .unwrap();
         assert_eq!(fs::read(&output).unwrap(), b"replacement");
         assert_eq!(fs::read(&backup.path).unwrap(), b"original");
         #[cfg(target_os = "windows")]

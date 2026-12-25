@@ -15,11 +15,14 @@ async function openSample(
   await page.addInitScript(
     ({ id, preview, savePath, results, encrypted }) => {
       const calls: { command: string; args: Record<string, unknown> }[] = []
+      const callbacks: ((event: unknown) => void)[] = []
+      let progress: ((event: unknown) => void) | undefined
+      let finishOcr: ((value: unknown) => void) | undefined
       Object.assign(window, {
         workflowCalls: calls,
         __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
         __TAURI_INTERNALS__: {
-          transformCallback: () => 1,
+          transformCallback: (callback: (event: unknown) => void) => callbacks.push(callback),
           unregisterCallback() {},
           metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
           async invoke(command: string, args: Record<string, unknown> = {}) {
@@ -48,12 +51,31 @@ async function openSample(
             } else {
               calls.push({ command, args })
             }
+            if (command === 'plugin:event|listen' && args.event === 'ocr-searchable-pdf-progress') {
+              progress = callbacks[Number(args.handler) - 1]
+            }
+            if (command === 'export_ocr_searchable_pdf' && results[command] === 'pending') {
+              progress?.({ payload: { jobId: args.jobId, completedPages: 4, totalPages: 12 } })
+              progress?.({ payload: { jobId: 'stale', completedPages: 11, totalPages: 12 } })
+              return new Promise(resolve => {
+                finishOcr = resolve
+              })
+            }
+            if (command === 'cancel_ocr_searchable_pdf') {
+              finishOcr?.({
+                supported: true,
+                canceled: true,
+                outputPath: null,
+                reason: 'Canceled.',
+              })
+              return true
+            }
             if (Object.hasOwn(results, command)) return results[command]
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 2,
-                  pdfContractVersion: 3,
+                  commandContractVersion: 3,
+                  pdfContractVersion: 4,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
@@ -236,6 +258,23 @@ test('canceling the searchable PDF save dialog leaves OCR idle', async ({ page }
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toHaveCount(0)
   expect(await calls(page, 'export_ocr_searchable_pdf')).toEqual([])
+})
+
+test('cancels the active scan and ignores progress from a different job', async ({ page }) => {
+  await openSample(page, 'searchable.pdf', {
+    inspect_ocr_availability: engine,
+    export_ocr_searchable_pdf: 'pending',
+  })
+  const dialog = await openOcrDialog(page)
+  await dialog.getByRole('button', { name: 'Save copy' }).click()
+  await expect(dialog.getByText('4 / 12', { exact: true })).toBeVisible()
+  const jobId = (await calls(page, 'export_ocr_searchable_pdf'))?.[0]?.jobId
+  expect(jobId).toBeTruthy()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(await calls(page, 'cancel_ocr_searchable_pdf')).toEqual([{ jobId }])
+  await expect(page.getByText('Searchable PDF saved.')).toHaveCount(0)
+  expect(await page.pageErrors()).toEqual([])
 })
 
 test('a document that already has text does not get a false save confirmation', async ({

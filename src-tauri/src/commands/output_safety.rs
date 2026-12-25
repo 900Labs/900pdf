@@ -91,7 +91,15 @@ pub(crate) fn guard_outputs(
     outputs: &[PathBuf],
     inputs: &[PathBuf],
 ) -> AppResult<OutputGuard> {
-    let guard = lock_document_file_operation()?;
+    guard_outputs_with_lock(state, outputs, inputs, lock_document_file_operation()?)
+}
+
+pub(super) fn guard_outputs_with_lock(
+    state: Option<&AppState>,
+    outputs: &[PathBuf],
+    inputs: &[PathBuf],
+    guard: MutexGuard<'static, ()>,
+) -> AppResult<OutputGuard> {
     let outputs = outputs
         .iter()
         .map(|path| resolve_output(path))

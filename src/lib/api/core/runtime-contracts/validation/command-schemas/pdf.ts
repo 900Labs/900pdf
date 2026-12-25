@@ -403,14 +403,23 @@ export const PDF_COMMAND_SCHEMAS = {
   ),
   export_ocr_searchable_pdf: schemaFor<'export_ocr_searchable_pdf'>(
     (value): value is ApiCommandArgs<'export_ocr_searchable_pdf'> =>
-      hasStrictShape(value, {
-        docId: isString,
-        pageIndices: isNullableArrayOfNumbers,
-        language: isNullableString,
-        pageSegmentationMode: isNullableNumber,
-        outputPath: isNullableString,
-      }),
+      hasStrictShape(
+        value,
+        {
+          docId: isString,
+          pageIndices: isNullableArrayOfNumbers,
+          language: isNullableString,
+          pageSegmentationMode: isNullableNumber,
+          outputPath: isNullableString,
+        },
+        { jobId: isString }
+      ),
     isOcrSearchablePdfResult
+  ),
+  cancel_ocr_searchable_pdf: schemaFor<'cancel_ocr_searchable_pdf'>(
+    (value): value is ApiCommandArgs<'cancel_ocr_searchable_pdf'> =>
+      hasStrictShape(value, { jobId: isString }),
+    isBoolean
   ),
   apply_redactions: schemaFor<'apply_redactions'>(
     (value): value is ApiCommandArgs<'apply_redactions'> =>

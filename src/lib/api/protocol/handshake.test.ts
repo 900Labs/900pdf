@@ -79,10 +79,11 @@ describe('api protocol handshake', () => {
   })
 
   it.each([
+    { commandContractVersion: 2, pdfContractVersion: 3 },
     { commandContractVersion: 1, pdfContractVersion: 2 },
     { commandContractVersion: 1, pdfContractVersion: 3 },
     { commandContractVersion: 2, pdfContractVersion: 2 },
-  ])('rejects native contracts predating object editing: %o', async versions => {
+  ])('rejects older native contracts: %o', async versions => {
     invokeMock.mockResolvedValue({ ...versions, runtimeProtocolVersion: 1 })
 
     const { assertApiCompatibilityContract } = await loadHandshakeModule()

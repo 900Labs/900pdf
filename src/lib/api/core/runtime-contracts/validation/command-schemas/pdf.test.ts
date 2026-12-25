@@ -707,6 +707,19 @@ describe('PDF command schemas', () => {
         outputPath: null,
       })
     ).toBe(true)
+    expect(PDF_COMMAND_SCHEMAS.cancel_ocr_searchable_pdf.args({ jobId: 'job-1' })).toBe(true)
+    expect(PDF_COMMAND_SCHEMAS.cancel_ocr_searchable_pdf.args({ jobId: 1 })).toBe(false)
+    expect(PDF_COMMAND_SCHEMAS.cancel_ocr_searchable_pdf.result(true)).toBe(true)
+    expect(
+      PDF_COMMAND_SCHEMAS.export_ocr_searchable_pdf.args({
+        docId: 'doc-1',
+        pageIndices: null,
+        language: null,
+        pageSegmentationMode: null,
+        outputPath: null,
+        jobId: 'job-1',
+      })
+    ).toBe(true)
     expect(
       PDF_COMMAND_SCHEMAS.export_ocr_searchable_pdf.result({
         outputPath: null,

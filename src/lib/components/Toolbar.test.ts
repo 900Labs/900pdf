@@ -6,6 +6,7 @@ import Toolbar from './Toolbar.svelte'
 import type { Annotation, AnnotationInput } from '$lib/api/annotations/index.js'
 import { flattenPdf, getPageDimensions } from '$lib/api/pdf/index.js'
 import { save } from '@tauri-apps/plugin-dialog'
+import { listen } from '@tauri-apps/api/event'
 import {
   decodeSignatureAnnotationContent,
   encodeSignatureAnnotationContent,
@@ -57,6 +58,7 @@ const { pdfApiMocks, openDialogMock, saveDialogMock, shellStoreMock, toastStoreM
       convertTextFileToPdf: vi.fn(),
       deletePages: vi.fn(),
       exportOcrSearchablePdf: vi.fn(),
+      cancelOcrSearchablePdf: vi.fn(),
       exportOcrText: vi.fn(),
       exportPageAsImage: vi.fn(),
       exportPagesAsImageBatch: vi.fn(),
@@ -102,6 +104,17 @@ vi.mock('./toolbar/actions.js', async importOriginal => ({
 vi.mock('@tauri-apps/plugin-dialog', () => ({
   open: openDialogMock,
   save: saveDialogMock,
+}))
+
+const ocrEvents = vi.hoisted(() => ({
+  handler: null as null | ((event: { payload: unknown }) => void),
+  unlisten: vi.fn(),
+}))
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn(async (_name, handler) => {
+    ocrEvents.handler = handler
+    return ocrEvents.unlisten
+  }),
 }))
 
 vi.mock('$lib/api/pdf/index.js', () => pdfApiMocks)
@@ -657,6 +670,7 @@ describe('Toolbar searchable PDF', () => {
       languages: ['eng', 'osd', 'fra', 'fra', 'script/Latin'],
     })
     saveDialogMock.mockResolvedValue('copy.pdf')
+    pdfApiMocks.cancelOcrSearchablePdf.mockResolvedValue(true)
     pdfApiMocks.exportOcrSearchablePdf.mockResolvedValue({
       supported: true,
       outputPath: 'copy.pdf',
@@ -693,6 +707,7 @@ describe('Toolbar searchable PDF', () => {
       pageIndices: [1, 2],
       pageSegmentationMode: null,
       outputPath: 'copy.pdf',
+      jobId: expect.any(String),
     })
     expect(toastStoreMock.toastSuccess).toHaveBeenCalledWith('toolbar.ocr.savedSearchable')
     expect(document.querySelector('dialog')).toBeNull()
@@ -805,6 +820,112 @@ describe('Toolbar searchable PDF', () => {
     await unmount(component)
   })
 
+  it('filters progress by job and cancels without reporting a late success', async () => {
+    let finish!: (value: unknown) => void
+    pdfApiMocks.exportOcrSearchablePdf.mockReturnValueOnce(
+      new Promise(resolve => (finish = resolve))
+    )
+    const component = await openDialog()
+    findButton('toolbar.ocr.saveCopy').click()
+    await flushPromises()
+    const jobId = pdfApiMocks.exportOcrSearchablePdf.mock.calls[0][0].jobId
+    ocrEvents.handler?.({ payload: { jobId: 'other', completedPages: 2, totalPages: 3 } })
+    await tick()
+    expect(document.querySelector('progress[value]')).toBeNull()
+    ocrEvents.handler?.({ payload: { jobId, completedPages: 1, totalPages: 3 } })
+    await tick()
+    expect(document.querySelector('progress')?.getAttribute('value')).toBe('1')
+    findButton('dialog.cancel').click()
+    await flushPromises()
+    expect(pdfApiMocks.cancelOcrSearchablePdf).toHaveBeenCalledWith(jobId)
+    expect(findButton('dialog.cancel').disabled).toBe(true)
+    finish({ supported: true, outputPath: null, reason: 'Canceled', canceled: true })
+    await flushPromises()
+    expect(document.querySelector('dialog')).toBeNull()
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    expect(ocrEvents.unlisten).toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('cancels a job on source change and ignores its late result', async () => {
+    let notify!: (id: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return () => {}
+    })
+    let finish!: (value: unknown) => void
+    pdfApiMocks.exportOcrSearchablePdf.mockReturnValueOnce(
+      new Promise(resolve => (finish = resolve))
+    )
+    const component = await openDialog()
+    findButton('toolbar.ocr.saveCopy').click()
+    await flushPromises()
+    const jobId = pdfApiMocks.exportOcrSearchablePdf.mock.calls[0][0].jobId
+    notify('doc-2')
+    await flushPromises()
+    expect(pdfApiMocks.cancelOcrSearchablePdf).toHaveBeenCalledWith(jobId)
+    finish({ supported: true, outputPath: 'copy.pdf', reason: '' })
+    await flushPromises()
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('generates a UUID using getRandomValues when randomUUID is unavailable', async () => {
+    const getRandomValues = crypto.getRandomValues.bind(crypto)
+    vi.stubGlobal('crypto', { getRandomValues })
+    try {
+      const component = await openDialog()
+      findButton('toolbar.ocr.saveCopy').click()
+      await flushPromises()
+      expect(pdfApiMocks.exportOcrSearchablePdf.mock.calls[0][0].jobId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+      )
+      await unmount(component)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('does not start an export when canceled while registering progress', async () => {
+    let registered!: (unlisten: () => void) => void
+    const cleanup = vi.fn()
+    vi.mocked(listen).mockImplementationOnce(() => new Promise(resolve => (registered = resolve)))
+    const component = await openDialog()
+    findButton('toolbar.ocr.saveCopy').click()
+    await flushPromises()
+    findButton('dialog.cancel').click()
+    registered(cleanup)
+    await flushPromises()
+    expect(pdfApiMocks.exportOcrSearchablePdf).not.toHaveBeenCalled()
+    expect(pdfApiMocks.cancelOcrSearchablePdf).not.toHaveBeenCalled()
+    expect(cleanup).toHaveBeenCalledOnce()
+    await unmount(component)
+  })
+
+  it('allows another cancellation attempt when the native request is not accepted', async () => {
+    let finish!: (value: unknown) => void
+    pdfApiMocks.exportOcrSearchablePdf.mockReturnValueOnce(
+      new Promise(resolve => (finish = resolve))
+    )
+    pdfApiMocks.cancelOcrSearchablePdf.mockResolvedValueOnce(false)
+    const component = await openDialog()
+    findButton('toolbar.ocr.saveCopy').click()
+    await flushPromises()
+    findButton('dialog.cancel').click()
+    await flushPromises()
+    expect(findButton('dialog.cancel').disabled).toBe(false)
+    expect(document.querySelector('dialog [role=alert]')?.textContent).toBe(
+      'toolbar.ocr.cancelFailed'
+    )
+    findButton('dialog.cancel').click()
+    await flushPromises()
+    expect(pdfApiMocks.cancelOcrSearchablePdf).toHaveBeenCalledTimes(2)
+    finish({ supported: true, outputPath: null, reason: 'Canceled', canceled: true })
+    await flushPromises()
+    await unmount(component)
+  })
+
   it('prevents duplicate jobs, shows progress and allows retry after an error', async () => {
     let fail!: (cause: Error) => void
     pdfApiMocks.exportOcrSearchablePdf.mockReturnValueOnce(
@@ -819,7 +940,7 @@ describe('Toolbar searchable PDF', () => {
     await flushPromises()
     expect(pdfApiMocks.exportOcrSearchablePdf).toHaveBeenCalledOnce()
     expect(saveCopy.disabled).toBe(true)
-    expect(findButton('dialog.cancel').disabled).toBe(true)
+    expect(findButton('dialog.cancel').disabled).toBe(false)
     expect(document.querySelector('dialog [role=status]')?.textContent).toContain(
       'toolbar.ocr.savingSearchable'
     )

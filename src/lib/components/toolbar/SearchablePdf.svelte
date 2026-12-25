@@ -1,7 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { save } from '@tauri-apps/plugin-dialog'
-  import { exportOcrSearchablePdf, inspectOcrAvailability } from '$lib/api/pdf/index.js'
+  import { listen } from '@tauri-apps/api/event'
+  import {
+    cancelOcrSearchablePdf,
+    exportOcrSearchablePdf,
+    inspectOcrAvailability,
+  } from '$lib/api/pdf/index.js'
   import type { OpenDocument } from '$lib/domain/document/contracts.js'
   import { t } from '$lib/i18n/index.js'
   import { documentStore } from '$lib/stores/app.js'
@@ -19,11 +24,48 @@
   const { source, opener, parsePages, onclose }: Props = $props()
   let dialog: HTMLDialogElement
   let closed = false
-  let phase = $state<'checking' | 'ready' | 'choosing' | 'saving'>('checking')
+  let phase = $state<'checking' | 'ready' | 'choosing' | 'saving' | 'canceling'>('checking')
   let installed = $state<string[]>([])
   let selected = $state<string[]>([])
   let pages = $state('')
   let error = $state('')
+  let progress = $state<{ completedPages: number; totalPages: number } | null>(null)
+  let activeJob: string | null = null
+  let jobStarted = false
+  let stopListening: (() => void) | null = null
+
+  function newJobId(): string {
+    if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+    const bytes = crypto.getRandomValues(new Uint8Array(16))
+    bytes[6] = (bytes[6] & 0x0f) | 0x40
+    bytes[8] = (bytes[8] & 0x3f) | 0x80
+    const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+  }
+
+  function cancelActive(): void {
+    if (!activeJob) return
+    if (!jobStarted) {
+      activeJob = null
+      close()
+      return
+    }
+    const jobId = activeJob
+    phase = 'canceling'
+    void cancelOcrSearchablePdf(jobId)
+      .then(accepted => {
+        if (!accepted && !closed && activeJob === jobId) {
+          phase = 'saving'
+          error = t('toolbar.ocr.cancelFailed')
+        }
+      })
+      .catch(() => {
+        if (!closed && activeJob === jobId) {
+          phase = 'saving'
+          error = t('toolbar.ocr.cancelFailed')
+        }
+      })
+  }
   const language = $derived(selected.join('+'))
   const range = $derived(pages.trim() ? parsePages(pages, source.pageCount) : null)
   const invalidPages = $derived(!!pages.trim() && !range)
@@ -39,6 +81,7 @@
     if (closed) return
     const trigger = opener
     closed = true
+    if (activeJob && phase !== 'canceling') cancelActive()
     dialog.close()
     onclose()
     trigger?.focus({ preventScroll: true })
@@ -62,14 +105,17 @@
     dialog.showModal()
     const dispose = documentStore.subscribeActiveDocument(next => {
       // Even if the user switches back before the save picker resolves, cancel this request.
-      if (!closed && phase !== 'saving' && next !== source.docId) {
+      if (!closed && next !== source.docId) {
         close()
         toastStore.toastError(t('toolbar.ocr.sourceChanged'))
       }
     })
     if (current()) void inspect()
     return () => {
+      if (activeJob && phase !== 'canceling') cancelActive()
       closed = true
+      stopListening?.()
+      stopListening = null
       dispose()
     }
   })
@@ -117,13 +163,48 @@
         return
       }
       phase = 'saving'
+      progress = null
+      const jobId = newJobId()
+      activeJob = jobId
+      const unlisten = await listen<{ jobId: string; completedPages: number; totalPages: number }>(
+        'ocr-searchable-pdf-progress',
+        event => {
+          const value = event.payload
+          if (
+            !value ||
+            typeof value !== 'object' ||
+            closed ||
+            activeJob !== value.jobId ||
+            !Number.isInteger(value.completedPages) ||
+            !Number.isInteger(value.totalPages) ||
+            value.totalPages <= 0 ||
+            value.completedPages < 0 ||
+            value.completedPages > value.totalPages
+          )
+            return
+          progress = { completedPages: value.completedPages, totalPages: value.totalPages }
+        }
+      )
+      if (!current()) {
+        unlisten()
+        return
+      }
+      stopListening = unlisten
+      jobStarted = true
       const result = await exportOcrSearchablePdf({
         docId: source.docId,
+        jobId,
         pageIndices: range,
         language,
         pageSegmentationMode: null,
         outputPath,
       })
+      if (closed) return
+      activeJob = null
+      if (result.canceled) {
+        close()
+        return
+      }
       if (!result.supported || !result.outputPath) {
         error = result.reason || t('toolbar.ocr.errorSearchable')
         return
@@ -131,9 +212,13 @@
       close()
       toastStore.toastSuccess(t('toolbar.ocr.savedSearchable'))
     } catch (cause) {
-      error = toErrorMessage(cause) || t('toolbar.ocr.errorSearchable')
+      if (!closed) error = toErrorMessage(cause) || t('toolbar.ocr.errorSearchable')
     } finally {
-      phase = 'ready'
+      activeJob = null
+      jobStarted = false
+      stopListening?.()
+      stopListening = null
+      if (!closed) phase = 'ready'
     }
   }
 </script>
@@ -145,7 +230,8 @@
   aria-describedby="ocr-summary"
   oncancel={event => {
     event.preventDefault()
-    if (phase !== 'saving') close()
+    if (phase === 'saving') cancelActive()
+    else if (phase !== 'canceling') close()
   }}
   onkeydown={event => event.stopPropagation()}
 >
@@ -200,17 +286,32 @@
     {#if error}
       <p role="alert">{error}</p>
     {/if}
-    {#if phase === 'checking' || phase === 'saving'}
+    {#if phase === 'checking' || phase === 'saving' || phase === 'canceling'}
       <div role="status">
         {phase === 'checking'
           ? t('toolbar.ocr.checkingLanguages')
-          : t('toolbar.ocr.savingSearchable')}
-        <progress aria-hidden="true"></progress>
+          : phase === 'canceling'
+            ? t('toolbar.ocr.canceling')
+            : t('toolbar.ocr.savingSearchable')}
+        {#if progress && phase !== 'checking'}
+          <span>{progress.completedPages} / {progress.totalPages}</span>
+          <progress
+            aria-label={t('toolbar.ocr.savingSearchable')}
+            value={progress.completedPages}
+            max={progress.totalPages}
+          ></progress>
+        {:else}
+          <progress aria-hidden="true"></progress>
+        {/if}
       </div>
     {/if}
   </div>
   <div class="modal-footer">
-    <button class="toolbar-btn" onclick={close} disabled={phase === 'saving'}>
+    <button
+      class="toolbar-btn"
+      onclick={() => (phase === 'saving' ? cancelActive() : close())}
+      disabled={phase === 'canceling'}
+    >
       {t('dialog.cancel')}
     </button>
     <button class="toolbar-btn primary" onclick={saveCopy} disabled={!canSave}>

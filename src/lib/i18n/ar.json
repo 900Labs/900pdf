@@ -230,6 +230,8 @@
       "noLanguages": "ثبّت حزمة لغة لبرنامج Tesseract للتعرّف على النص.",
       "pagesHelp": "اتركه فارغًا لكل الصفحات (1–{count}).",
       "checkingLanguages": "جارٍ التحقق من لغات Tesseract…",
+      "canceling": "جارٍ الإلغاء…",
+      "cancelFailed": "تعذر الإلغاء. يرجى المحاولة مرة أخرى.",
       "savingSearchable": "جارٍ التعرّف على النص وحفظ النسخة…",
       "saveCopy": "حفظ نسخة",
       "chooseCopy": "اختر ملفًا آخر للحفاظ على ملف PDF الأصلي.",

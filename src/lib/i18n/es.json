@@ -213,6 +213,8 @@
       "noLanguages": "Instala un paquete de idioma de Tesseract para reconocer texto.",
       "pagesHelp": "Déjalo en blanco para incluir todas las páginas (1–{count}).",
       "checkingLanguages": "Comprobando idiomas de Tesseract…",
+      "canceling": "Cancelando…",
+      "cancelFailed": "No se pudo cancelar. Inténtalo de nuevo.",
       "savingSearchable": "Reconociendo texto y guardando la copia…",
       "saveCopy": "Guardar copia",
       "chooseCopy": "Selecciona otro archivo para conservar el PDF original.",

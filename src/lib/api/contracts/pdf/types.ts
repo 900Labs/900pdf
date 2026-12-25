@@ -347,6 +347,7 @@ export interface OcrTextExportResult {
 }
 
 export interface OcrSearchablePdfResult {
+  canceled?: boolean
   outputPath: string | null
   supported: boolean
   reason: string
