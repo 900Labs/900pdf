@@ -1,0 +1,43 @@
+# Checking and saving PDF/A-2b
+
+Use **Export → Check PDF/A-2b** to check the saved PDF in the active tab. Save your changes, apply any redactions and reopen that file first. The check reads the saved pages. Local notes, form drafts and other unsaved work are outside its scope.
+
+900PDF uses the [veraPDF 2b validation profile](https://docs.verapdf.org/cli/validation/). It runs locally. Neither checking nor saving sends your document to a service. The validator and Java are optional and installed separately.
+
+## Set up the validator once
+
+1. Install a supported Java runtime or JDK, version 17 or newer. Set `JAVA_HOME` to the trusted Java installation, especially on Windows. The app can also use the system Java launcher on macOS and Linux. Restart the app after changing its environment.
+2. Open a terminal at the root of the 900PDF source tree. With Python 3.12 or newer, run the command below. On Windows, use `py -3` in place of `python3`.
+3. Reopen **Export → Check PDF/A-2b**. A verdict or a list of failed checks confirms the validator ran.
+
+```sh
+python3 scripts/qa/prepare_verapdf.py --install
+```
+
+The helper downloads the [standalone veraPDF CLI 1.30.4](https://repo.maven.apache.org/maven2/org/verapdf/apps/cli/1.30.4/) from Maven Central. It places only the verified JAR in the app data directory under `validators`. To install offline, keep the JAR outside the source tree. Replace the example filename in the command below with its location on your device.
+
+```sh
+python3 scripts/qa/prepare_verapdf.py --install --from-file "../cli-1.30.4.jar"
+```
+
+The expected SHA-256 is `f00c4d2a18dd3af7e9450bc9ac6688726fc4acf1a9d97d52e3e992021e84f93e`. The helper leaves an existing file in place. If verification fails, check the source and move any mismatched file aside before trying again. Administrators may set `NINEHUNDREDPDF_VERAPDF_JAR` to an absolute path to the same verified file. The app checks its contents before use.
+
+## Read the result
+
+- **Compliant** means the saved document passed this profile. Keep the original. Other archival or accessibility requirements may still apply.
+- **Not compliant** shows up to 12 rule identifiers. The final number after the hyphen is the test within a clause. For example, `6.1.3-1` checks the document identifier, `6.2.11.4.1-1` checks embedded fonts and `6.6.2.1-1` checks the metadata stream. For a searchable or tagged archive, fix the source in its authoring app and export again.
+- **Validator unavailable** means the app needs a working Java installation and the pinned JAR. A missing validator never counts as a pass.
+- **Unsupported or failed** means the app could not complete the operation. Check the limits below, the saved revision and file permissions. A timeout or unreadable report cannot approve a copy.
+
+## Save a new image-only copy
+
+If the original fails validation, review the warning, select the acknowledgement and choose **Create image-only copy**. Pick a new PDF filename. 900PDF validates the proposed file before saving it. Keep the original and inspect the new copy page by page.
+
+**Each page becomes a 150 dpi image.** Searchable text, reading order, accessibility tags, links, document outlines and interactive features are lost. Fine details may change. This workflow does not redact sensitive information or preserve digital signatures.
+
+- Use simple unencrypted PDFs up to 128 MiB and 256 pages. Apply redactions first. Files with forms, annotations, attachments or signatures cannot be converted.
+- Each rendered page is limited to 16 million pixels and 16,384 pixels on either edge. The copy may be larger than its source and is limited to 128 MiB.
+- A document that changes during processing must be reopened. An existing destination is never replaced.
+- Use private storage for the input and destination. Temporary copies may remain after an interruption. See [local data and temporary files](../SECURITY.md#local-data-and-temporary-files).
+
+The writer embeds the [Compact ICC Profiles sRGB color profile](https://github.com/saucecontrol/Compact-ICC-Profiles/blob/bdd84663061bc4ae95ca70decff54f581e27f702/profiles/sRGB-v2-magic.icc) under [CC0](https://github.com/saucecontrol/Compact-ICC-Profiles/blob/bdd84663061bc4ae95ca70decff54f581e27f702/license). The [source bytes](../src-tauri/src/commands/pdfa/srgb.rs) include the upstream revision and checksum.

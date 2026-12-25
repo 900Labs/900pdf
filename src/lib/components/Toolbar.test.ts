@@ -64,6 +64,8 @@ const { pdfApiMocks, openDialogMock, saveDialogMock, shellStoreMock, toastStoreM
       exportPageAsImage: vi.fn(),
       exportPagesAsImageBatch: vi.fn(),
       exportPdfToDocx: vi.fn(),
+      checkPdfa: vi.fn(),
+      exportPdfa: vi.fn(),
       exportTablesToCsv: vi.fn(),
       exportText: vi.fn(),
       exportTextAsFormat: vi.fn(),
@@ -949,6 +951,286 @@ describe('Toolbar searchable PDF', () => {
     await flushPromises()
     expect(document.querySelector('dialog [role=alert]')?.textContent).toBe('OCR failed')
     expect(saveCopy.disabled).toBe(false)
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+})
+
+describe('Toolbar PDF/A-2b', () => {
+  const noCopy = { outputPath: null, pageCount: 3, findings: [] }
+
+  beforeEach(() => {
+    Object.assign(documentStoreMock.activeDocument, { filePath: 'source.pdf' })
+    pdfApiMocks.checkPdfa.mockResolvedValue({
+      ...noCopy,
+      status: 'nonCompliant',
+      findings: ['6.1.3-1'],
+    })
+    pdfApiMocks.exportPdfa.mockResolvedValue({
+      ...noCopy,
+      status: 'compliant',
+      outputPath: 'copy.pdf',
+    })
+    saveDialogMock.mockResolvedValue('copy.pdf')
+  })
+
+  async function editor() {
+    const component = mountToolbar()
+    findButton('toolbar.pdfa.title').click()
+    await flushPromises()
+    expect(document.querySelector('dialog[open]')).not.toBeNull()
+    return component
+  }
+
+  it('checks the saved source and requires explicit acknowledgment before exporting', async () => {
+    const component = await editor()
+    expect(pdfApiMocks.checkPdfa).toHaveBeenCalledWith({ docId: 'doc-1' })
+    expect(document.querySelector('dialog')?.textContent).toContain('6.1.3-1')
+    const create = findButton('toolbar.pdfa.create')
+    expect(create.disabled).toBe(true)
+    document.querySelector<HTMLInputElement>('dialog input[type=checkbox]')!.click()
+    await tick()
+    create.click()
+    await flushPromises()
+    expect(pdfApiMocks.exportPdfa).toHaveBeenCalledWith({ docId: 'doc-1', outputPath: 'copy.pdf' })
+    expect(document.querySelector('dialog')?.textContent).toContain('toolbar.pdfa.saved')
+    expect(document.querySelector('dialog')?.textContent).not.toContain('toolbar.pdfa.nonCompliant')
+    expect(document.querySelector('dialog')?.textContent).not.toContain('6.1.3-1')
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it.each(['compliant', 'unavailable', 'failed', 'unsupported'])(
+    'does not offer conversion when the source status is %s',
+    async status => {
+      pdfApiMocks.checkPdfa.mockResolvedValueOnce({ ...noCopy, status })
+      const component = await editor()
+      expect(document.querySelector('dialog')?.textContent).toContain('toolbar.pdfa.' + status)
+      expect(
+        [...document.querySelectorAll('dialog button')].some(
+          button => button.textContent?.trim() === 'toolbar.pdfa.create'
+        )
+      ).toBe(false)
+      expect(saveDialogMock).not.toHaveBeenCalled()
+      await unmount(component)
+    }
+  )
+
+  it.each(['nonCompliant', 'unavailable', 'failed', 'unsupported'])(
+    'reports %s conversion as no copy saved',
+    async status => {
+      pdfApiMocks.exportPdfa.mockResolvedValueOnce({
+        ...noCopy,
+        status,
+        findings: status === 'nonCompliant' ? ['6.2.3-1'] : [],
+      })
+      const component = await editor()
+      document.querySelector<HTMLInputElement>('dialog input[type=checkbox]')!.click()
+      await tick()
+      findButton('toolbar.pdfa.create').click()
+      await flushPromises()
+      expect(document.querySelector('[role=alert]')?.textContent).toContain('toolbar.pdfa.noCopy')
+      expect(document.querySelector('dialog')?.textContent).not.toContain('toolbar.pdfa.saved')
+      await unmount(component)
+    }
+  )
+
+  it('allows picker cancellation and refuses the source or a non-PDF destination', async () => {
+    const component = await editor()
+    document.querySelector<HTMLInputElement>('dialog input[type=checkbox]')!.click()
+    await tick()
+    const create = findButton('toolbar.pdfa.create')
+    saveDialogMock
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce('source.pdf')
+      .mockResolvedValueOnce('copy.txt')
+    create.click()
+    await flushPromises()
+    expect(create.disabled).toBe(false)
+    create.click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.pdfa.newFile')
+    create.click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.pdfa.newFile')
+    expect(pdfApiMocks.exportPdfa).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('rejects malformed or mismatched success and hides raw errors', async () => {
+    const component = await editor()
+    document.querySelector<HTMLInputElement>('dialog input[type=checkbox]')!.click()
+    await tick()
+    pdfApiMocks.exportPdfa
+      .mockResolvedValueOnce({ ...noCopy, status: 'compliant', outputPath: 'other.pdf' })
+      .mockRejectedValueOnce(new Error('private detail'))
+    findButton('toolbar.pdfa.create').click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toContain(
+      'toolbar.pdfa.copyUnknown'
+    )
+    expect(document.querySelector('dialog')?.textContent).not.toContain('toolbar.pdfa.saved')
+    findButton('toolbar.pdfa.create').click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toContain(
+      'toolbar.pdfa.copyUnknown'
+    )
+    expect(document.body.textContent).not.toContain('private detail')
+    await unmount(component)
+  })
+
+  it('ignores a late source check after a tab change and prevents concurrent checks', async () => {
+    let notify!: (id: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return () => {}
+    })
+    let finish!: (value: unknown) => void
+    pdfApiMocks.checkPdfa.mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+    const component = mountToolbar()
+    findButton('toolbar.pdfa.title').click()
+    await flushPromises()
+    expect(pdfApiMocks.checkPdfa).toHaveBeenCalledOnce()
+    expect(findButton('toolbar.pdfa.checkAgain').disabled).toBe(true)
+    notify('doc-2')
+    notify('doc-1')
+    await flushPromises()
+    expect(document.querySelector('dialog')).toBeNull()
+    expect(findButton('toolbar.pdfa.title').disabled).toBe(true)
+    finish({ ...noCopy, status: 'compliant' })
+    await flushPromises()
+    expect(toastStoreMock.toastError).toHaveBeenCalledWith('toolbar.pdfa.sourceChanged')
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    expect(findButton('toolbar.pdfa.title').disabled).toBe(false)
+    await unmount(component)
+  })
+
+  it('shows up to 12 clause-test identifiers and rejects malformed findings', async () => {
+    const findings = Array.from({ length: 12 }, (_, i) => `6.1.3-${i + 1}`)
+    pdfApiMocks.checkPdfa.mockResolvedValueOnce({ ...noCopy, status: 'nonCompliant', findings })
+    const component = await editor()
+    expect(document.querySelectorAll('dialog li')).toHaveLength(12)
+    pdfApiMocks.checkPdfa.mockResolvedValueOnce({
+      ...noCopy,
+      status: 'nonCompliant',
+      findings: ['unsafe detail'],
+    })
+    findButton('toolbar.pdfa.checkAgain').click()
+    await flushPromises()
+    expect(document.querySelector('dialog')?.textContent).toContain('toolbar.pdfa.failed')
+    expect(document.querySelector('dialog')?.textContent).not.toContain('unsafe detail')
+    await unmount(component)
+  })
+
+  it('labels known rule categories without changing the exact IDs', async () => {
+    pdfApiMocks.checkPdfa.mockResolvedValueOnce({
+      ...noCopy,
+      status: 'nonCompliant',
+      findings: ['6.1.3-1', '6.2.11-2', '6.6.1-3', '6.9.1-4'],
+    })
+    const component = await editor()
+    const items = [...document.querySelectorAll('dialog li')].map(item => item.textContent ?? '')
+    expect(items[0]).toContain('6.1.3-1')
+    expect(items[0]).toContain('toolbar.pdfa.ruleStructure')
+    expect(items[1]).toContain('toolbar.pdfa.ruleGraphics')
+    expect(items[2]).toContain('toolbar.pdfa.ruleMetadata')
+    expect(items[3]).toContain('6.9.1-4')
+    expect(items[3]).not.toContain('toolbar.pdfa.rule')
+    await unmount(component)
+  })
+
+  it.each(['6.1.3-0', '6.1.3-01', `${'1'.repeat(30)}.1-1`])(
+    'rejects invalid rule ID %s',
+    async finding => {
+      pdfApiMocks.checkPdfa.mockResolvedValueOnce({
+        ...noCopy,
+        status: 'nonCompliant',
+        findings: [finding],
+      })
+      const component = await editor()
+      expect(document.querySelector('dialog')?.textContent).toContain('toolbar.pdfa.failed')
+      expect(document.querySelector('dialog')?.textContent).not.toContain(finding)
+      expect(document.querySelector('dialog input[type=checkbox]')).toBeNull()
+      await unmount(component)
+    }
+  )
+
+  it.each([0, 257])('rejects a conformance result outside the page limit: %s', async pageCount => {
+    documentStoreMock.pageCount = pageCount
+    pdfApiMocks.checkPdfa.mockResolvedValueOnce({ ...noCopy, status: 'nonCompliant', pageCount })
+    const component = await editor()
+    expect(document.querySelector('dialog')?.textContent).toContain('toolbar.pdfa.failed')
+    expect(document.querySelector('dialog input[type=checkbox]')).toBeNull()
+    await unmount(component)
+  })
+
+  it('blocks duplicate copies and ignores a late export after a tab change', async () => {
+    let notify!: (id: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return () => {}
+    })
+    let finish!: (value: unknown) => void
+    pdfApiMocks.exportPdfa.mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+    const component = await editor()
+    document.querySelector<HTMLInputElement>('dialog input[type=checkbox]')!.click()
+    await tick()
+    const create = findButton('toolbar.pdfa.create')
+    create.click()
+    create.click()
+    await flushPromises()
+    expect(saveDialogMock).toHaveBeenCalledOnce()
+    expect(pdfApiMocks.exportPdfa).toHaveBeenCalledOnce()
+    notify('doc-2')
+    notify('doc-1')
+    await flushPromises()
+    expect(document.querySelector('dialog')).toBeNull()
+    expect(findButton('toolbar.pdfa.title').disabled).toBe(true)
+    finish({ ...noCopy, status: 'compliant', outputPath: 'copy.pdf' })
+    await flushPromises()
+    expect(document.querySelector('dialog')).toBeNull()
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    expect(findButton('toolbar.pdfa.title').disabled).toBe(false)
+    await unmount(component)
+  })
+
+  it('can dismiss a pending check without accepting its late result', async () => {
+    let finish!: (value: unknown) => void
+    pdfApiMocks.checkPdfa.mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+    const component = mountToolbar()
+    findButton('toolbar.pdfa.title').click()
+    await flushPromises()
+    findButton('dialog.cancel').click()
+    await tick()
+    expect(document.querySelector('dialog')).toBeNull()
+    expect(findButton('toolbar.pdfa.title').disabled).toBe(true)
+    finish({ ...noCopy, status: 'compliant' })
+    await flushPromises()
+    expect(findButton('toolbar.pdfa.title').disabled).toBe(false)
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('does not export if the source tab changes during the picker', async () => {
+    let notify!: (id: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return () => {}
+    })
+    saveDialogMock.mockImplementationOnce(async () => {
+      notify('doc-2')
+      notify('doc-1')
+      return 'copy.pdf'
+    })
+    const component = await editor()
+    document.querySelector<HTMLInputElement>('dialog input[type=checkbox]')!.click()
+    await tick()
+    findButton('toolbar.pdfa.create').click()
+    await flushPromises()
+    expect(pdfApiMocks.exportPdfa).not.toHaveBeenCalled()
     expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
     await unmount(component)
   })

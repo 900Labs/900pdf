@@ -316,6 +316,8 @@ pub fn run() {
             commands::export::convert_text_file_to_pdf,
             commands::export::optimize_pdf_lossless,
             commands::export::export_pdf_to_docx,
+            commands::pdfa::ipc::check_pdfa,
+            commands::pdfa::ipc::export_pdfa,
             // Batch queue and CLI-equivalent workflows
             commands::batch::ipc::run_batch_job,
             commands::batch::run_batch_plan,

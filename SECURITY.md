@@ -63,6 +63,8 @@ The Protect menu writes separate files. The original, local notes and bookmarks 
 
 Opening a protected copy requires a password. The owner password allows changes to protection. Printing, copying and modification flags rely on reader cooperation. They cannot prevent a reader from reproducing visible information.
 
+The [optional PDF/A check](docs/PDFA.md) passes a temporary snapshot to a local Java process. Keep Java current and set `JAVA_HOME` only to a trusted installation. The app checks the pinned veraPDF JAR before running it. The interface shows a verdict and rule identifiers. It does not display raw validator output. Image-only conversion loses selectable text and document structure. Keep the original and use the redaction workflow to remove sensitive content.
+
 ### Native access and parsing
 
 The main local WebView can call the registered Rust commands and the native dialog plugin. The capability definition grants no remote origin native access. Filesystem operations performed inside Rust commands rely on those commands' own path and output checks. See `src-tauri/capabilities/main-local.json` and `src-tauri/src/lib.rs`.

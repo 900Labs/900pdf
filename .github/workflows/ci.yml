@@ -168,7 +168,17 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib --bins
 
+      - name: Prepare the pinned PDF/A validator for tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          java -version
+          python scripts/qa/prepare_verapdf.py --output-dir "$RUNNER_TEMP/validator"
+
       - name: Run native PDF command tests
+        env:
+          NINEHUNDREDPDF_REQUIRE_PDFA: "1"
+          NINEHUNDREDPDF_VERAPDF_JAR: ${{ runner.temp }}/validator/cli-1.30.4.jar
         run: npm run test:e2e:native
 
       - name: Check 128 distinct scans within 4 GiB including OCR

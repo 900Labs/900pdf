@@ -41,6 +41,8 @@ mod office_workflow;
 mod output_safety;
 #[path = "native_pdf_smoke/password_copies.rs"]
 mod password_copies;
+#[path = "native_pdf_smoke/pdfa.rs"]
+mod pdfa;
 #[path = "native_pdf_smoke/pdfium_worker.rs"]
 mod pdfium_worker;
 #[path = "native_pdf_smoke/redaction.rs"]
@@ -865,6 +867,11 @@ fn native_pdf_command_smoke_opens_renders_searches_and_exports_real_pdf() {
     office_workflow::run(app.state::<AppState>(), &temp_dir);
     run_ocr_smoke(app.state::<AppState>(), &edit_appendix, &temp_dir);
     run_conversion_smoke(app.state::<AppState>(), &temp_dir);
+    pdfa::run(
+        app.state::<AppState>(),
+        &temp_dir,
+        &temp_dir.join("form.pdf"),
+    );
     unicode_output::run(app.state::<AppState>(), &temp_dir);
     run_compare_smoke(app.state::<AppState>(), &temp_dir);
     run_accessibility_navigation_smoke(app.state::<AppState>(), &temp_dir);

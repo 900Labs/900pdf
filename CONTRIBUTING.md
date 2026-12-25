@@ -545,6 +545,16 @@ and blank middle page. Set `NINEHUNDREDPDF_REQUIRE_DOCX_READER=1` with the
 native command above to require this locally. The check looks for
 `libreoffice` or `soffice` on the executable search path.
 
+The desktop CI matrix also requires Java and the [pinned veraPDF validator](docs/PDFA.md). To repeat the PDF/A checks on Linux or macOS with a separate test directory, run the following from the project root. Use a disposable directory outside the checkout for the JAR. The helper also accepts `--from-file` for offline use.
+
+```sh
+validator_dir="$(mktemp -d)"
+python3 scripts/qa/prepare_verapdf.py --output-dir "$validator_dir"
+NINEHUNDREDPDF_VERAPDF_JAR="$validator_dir/cli-1.30.4.jar" NINEHUNDREDPDF_REQUIRE_PDFA=1 NINEHUNDREDPDF_CHECK_OUTPUTS=1 npm run test:e2e:native
+```
+
+The native fixture checks both a noncompliant source and a validated copy. Poppler compares cropped page sizes, rotation, colors and labels. Test the UI with synthetic documents and keep validator reports private.
+
 Both Playwright suites use a simulated desktop bridge. The print tests write PDFs through Chromium, then use Poppler to render all 112 sheets and a five-page selection and read text from rotated forms. They never submit a printer job. Install `pdfinfo`, `pdftoppm` and `pdftotext` locally for these checks. Ubuntu CI requires the tools.
 
 See the [constrained viewer test](docs/RELEASE.md#constrained-viewer-test) for offline desktop performance testing.

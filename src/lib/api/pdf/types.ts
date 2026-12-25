@@ -72,6 +72,7 @@ export type {
   PdfTagTreeNode,
   PdfTableCsvExportResult,
   PdfDocxExportResult,
+  PdfaResult,
   PageRange,
   PageRender,
   PageTextLayer,

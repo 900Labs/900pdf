@@ -868,3 +868,62 @@ describe('PDF command schemas', () => {
     ).toBe(false)
   })
 })
+
+it('validates PDF/A results at each command boundary', () => {
+  const checked = { status: 'compliant', findings: [], outputPath: null, pageCount: 2 }
+  const issue = { status: 'nonCompliant', findings: ['6.1.3-1'], outputPath: null, pageCount: 2 }
+  const exported = { ...checked, outputPath: 'archive.PDF' }
+  expect(PDF_COMMAND_SCHEMAS.check_pdfa.args({ docId: 'd1' })).toBe(true)
+  expect(PDF_COMMAND_SCHEMAS.export_pdfa.args({ docId: 'd1', outputPath: 'archive.pdf' })).toBe(
+    true
+  )
+  expect(PDF_COMMAND_SCHEMAS.check_pdfa.result(checked)).toBe(true)
+  expect(PDF_COMMAND_SCHEMAS.check_pdfa.result(issue)).toBe(true)
+  expect(PDF_COMMAND_SCHEMAS.export_pdfa.result(exported)).toBe(true)
+  expect(PDF_COMMAND_SCHEMAS.check_pdfa.result(exported)).toBe(false)
+  expect(PDF_COMMAND_SCHEMAS.export_pdfa.result(checked)).toBe(false)
+  expect(PDF_COMMAND_SCHEMAS.export_pdfa.result({ ...issue, outputPath: 'archive.pdf' })).toBe(
+    false
+  )
+  expect(PDF_COMMAND_SCHEMAS.check_pdfa.result({ ...checked, findings: ['6.1.3-1'] })).toBe(false)
+  expect(PDF_COMMAND_SCHEMAS.check_pdfa.result({ ...issue, findings: ['path or message'] })).toBe(
+    false
+  )
+  expect(
+    PDF_COMMAND_SCHEMAS.check_pdfa.result({ ...issue, findings: Array(13).fill('6.1.3-1') })
+  ).toBe(false)
+  expect(
+    PDF_COMMAND_SCHEMAS.check_pdfa.result({
+      ...issue,
+      status: 'compliant',
+      findings: [],
+      pageCount: -1,
+    })
+  ).toBe(false)
+  expect(PDF_COMMAND_SCHEMAS.check_pdfa.result({ ...checked, pageCount: 1.5 })).toBe(false)
+  for (const status of ['compliant', 'nonCompliant']) {
+    const result = { ...checked, status }
+    expect(PDF_COMMAND_SCHEMAS.check_pdfa.result({ ...result, pageCount: 0 })).toBe(false)
+    expect(PDF_COMMAND_SCHEMAS.check_pdfa.result({ ...result, pageCount: 257 })).toBe(false)
+    expect(PDF_COMMAND_SCHEMAS.check_pdfa.result({ ...result, pageCount: 1 })).toBe(true)
+    expect(PDF_COMMAND_SCHEMAS.check_pdfa.result({ ...result, pageCount: 256 })).toBe(true)
+  }
+  expect(PDF_COMMAND_SCHEMAS.check_pdfa.result({ ...issue, findings: ['6.1.3-0'] })).toBe(false)
+  expect(PDF_COMMAND_SCHEMAS.check_pdfa.result({ ...issue, findings: ['6.1.3-01'] })).toBe(false)
+  expect(
+    PDF_COMMAND_SCHEMAS.check_pdfa.result({ ...issue, findings: [`${'1.'.repeat(14)}11-1`] })
+  ).toBe(true)
+  expect(
+    PDF_COMMAND_SCHEMAS.check_pdfa.result({ ...issue, findings: [`${'1.'.repeat(15)}11-1`] })
+  ).toBe(false)
+  expect(PDF_COMMAND_SCHEMAS.check_pdfa.result({ ...checked, status: 'other' })).toBe(false)
+  expect(
+    PDF_COMMAND_SCHEMAS.export_pdfa.result({ ...exported, outputPath: 'archive.pdf.txt' })
+  ).toBe(false)
+  for (const status of ['unavailable', 'failed', 'unsupported']) {
+    expect(PDF_COMMAND_SCHEMAS.check_pdfa.result({ ...checked, status })).toBe(true)
+    expect(PDF_COMMAND_SCHEMAS.export_pdfa.result({ ...checked, status })).toBe(true)
+    expect(PDF_COMMAND_SCHEMAS.export_pdfa.result({ ...exported, status })).toBe(false)
+    expect(PDF_COMMAND_SCHEMAS.check_pdfa.result({ ...checked, status, pageCount: 0 })).toBe(true)
+  }
+})

@@ -3,6 +3,7 @@ import {
   MAX_PDF_DIRECT_OBJECT_EDITS,
   type PdfDirectEditBounds,
   type PdfDirectObjectEdit,
+  type PdfaResult,
 } from '../../../../contracts/pdf/types.js'
 import {
   PDF_IMAGE_EXPORT_FORMATS,
@@ -80,6 +81,44 @@ import {
   isPdfTableCsvExportResult,
   isPdfDocxExportResult,
 } from '../shared/domain-validators.js'
+
+function isPdfaResult(value: unknown): value is PdfaResult {
+  if (
+    !hasStrictShape(value, {
+      status: isOneOf('compliant', 'nonCompliant', 'unavailable', 'failed', 'unsupported'),
+      findings: (candidate): candidate is string[] =>
+        isArrayOf(
+          candidate,
+          (entry): entry is string =>
+            isString(entry) && entry.length <= 32 && /^\d+(?:\.\d+)+-[1-9]\d*$/.test(entry)
+        ) && candidate.length <= 12,
+      outputPath: isNullableString,
+      pageCount: (candidate): candidate is number =>
+        isNumber(candidate) && Number.isSafeInteger(candidate) && candidate >= 0,
+    })
+  )
+    return false
+  const result = value as unknown as PdfaResult
+  return (
+    (result.status === 'nonCompliant' || result.findings.length === 0) &&
+    (result.status === 'compliant' || result.outputPath === null) &&
+    (result.status !== 'compliant' && result.status !== 'nonCompliant'
+      ? true
+      : result.pageCount >= 1 && result.pageCount <= 256)
+  )
+}
+
+function isPdfaCheckResult(value: unknown): value is PdfaResult {
+  return isPdfaResult(value) && value.outputPath === null
+}
+
+function isPdfaExportResult(value: unknown): value is PdfaResult {
+  return (
+    isPdfaResult(value) &&
+    (value.status !== 'compliant' ||
+      (typeof value.outputPath === 'string' && /\.pdf$/i.test(value.outputPath)))
+  )
+}
 
 function isPdfDirectObjectEdit(value: unknown): value is PdfDirectObjectEdit {
   const target = {
@@ -608,6 +647,15 @@ export const PDF_COMMAND_SCHEMAS = {
     (value): value is ApiCommandArgs<'export_pdf_to_docx'> =>
       hasStrictShape(value, { docId: isString, outputPath: isString }),
     isPdfDocxExportResult
+  ),
+  check_pdfa: schemaFor<'check_pdfa'>(
+    (value): value is ApiCommandArgs<'check_pdfa'> => hasStrictShape(value, { docId: isString }),
+    isPdfaCheckResult
+  ),
+  export_pdfa: schemaFor<'export_pdfa'>(
+    (value): value is ApiCommandArgs<'export_pdfa'> =>
+      hasStrictShape(value, { docId: isString, outputPath: isString }),
+    isPdfaExportResult
   ),
   run_batch_job: schemaFor<'run_batch_job'>(
     (value): value is ApiCommandArgs<'run_batch_job'> =>

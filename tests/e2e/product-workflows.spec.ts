@@ -20,6 +20,7 @@ async function openSample(
       let progress: ((event: unknown) => void) | undefined
       let finishOcr: ((value: unknown) => void) | undefined
       let finishSave: ((path: string | null) => void) | undefined
+      let finishPdfaCheck: ((result: unknown) => void) | undefined
       const savePaths = Array.isArray(results.workflowSavePaths)
         ? [...results.workflowSavePaths]
         : null
@@ -29,6 +30,9 @@ async function openSample(
       const docxOutcomes = Array.isArray(results.workflowDocxOutcomes)
         ? [...results.workflowDocxOutcomes]
         : null
+      const pdfaOutcomes = Array.isArray(results.workflowPdfaOutcomes)
+        ? [...results.workflowPdfaOutcomes]
+        : null
       Object.assign(window, {
         isTauri: true,
         workflowCalls: calls,
@@ -36,6 +40,11 @@ async function openSample(
           if (!finishSave) throw new Error('No save dialog is pending')
           finishSave(path)
           finishSave = undefined
+        },
+        workflowFinishPdfaCheck(result: unknown) {
+          if (!finishPdfaCheck) throw new Error('No PDF/A check is pending')
+          finishPdfaCheck(result)
+          finishPdfaCheck = undefined
         },
         workflowNativeEvent(event: string, payload?: unknown) {
           const handler = listeners.get(event)
@@ -107,6 +116,16 @@ async function openSample(
               if (outcome === 'reject') throw new Error('Synthetic export failure')
               return outcome
             }
+            if (command === 'check_pdfa' && results.workflowPendingPdfaCheck) {
+              return new Promise(resolve => {
+                finishPdfaCheck = resolve
+              })
+            }
+            if (command === 'export_pdfa' && pdfaOutcomes) {
+              const outcome = pdfaOutcomes.shift()
+              if (outcome === 'reject') throw new Error('Synthetic export failure')
+              return outcome
+            }
             if (command === 'plugin:dialog|save' && results.workflowPendingSave) {
               return new Promise(resolve => {
                 finishSave = resolve
@@ -117,8 +136,8 @@ async function openSample(
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 5,
-                  pdfContractVersion: 6,
+                  commandContractVersion: 6,
+                  pdfContractVersion: 7,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
@@ -834,4 +853,167 @@ test('does not export a stale document after switching tabs while the Word picke
     'true'
   )
   expect(await calls(page, 'export_pdf_to_docx')).toHaveLength(0)
+})
+
+async function openPdfa(page: Page) {
+  await page.getByRole('button', { name: 'Export', exact: true }).hover()
+  await page.getByRole('button', { name: 'Check PDF/A-2b', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Check PDF/A-2b' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText('Unsaved changes are not included.')
+  return dialog
+}
+
+const pdfaCompliant = { status: 'compliant', findings: [], outputPath: null, pageCount: 2 }
+const pdfaNonCompliant = {
+  status: 'nonCompliant',
+  findings: ['6.1.3-1', '6.2.4-2'],
+  outputPath: null,
+  pageCount: 2,
+}
+
+test('reports a compliant saved PDF without offering an image-only export', async ({ page }) => {
+  await openSample(page, null, { workflowPageCount: 2, check_pdfa: pdfaCompliant })
+  const dialog = await openPdfa(page)
+  await expect(dialog.getByRole('status')).toContainText('PDF/A-2b compliant.')
+  await expect.poll(() => calls(page, 'check_pdfa')).toEqual([{ docId: id }])
+  await expect(dialog.getByRole('button', { name: 'Create image-only copy' })).toHaveCount(0)
+  expect(await calls(page, 'export_pdfa')).toHaveLength(0)
+})
+
+test('reports validator unavailability without claiming compliance or writing a copy', async ({
+  page,
+}) => {
+  await openSample(page, null, {
+    check_pdfa: { status: 'unavailable', findings: [], outputPath: null, pageCount: 0 },
+  })
+  const dialog = await openPdfa(page)
+  await expect(dialog.getByRole('status')).toContainText('Validator unavailable.')
+  await expect(dialog.getByRole('button', { name: 'Create image-only copy' })).toHaveCount(0)
+  expect(await calls(page, 'export_pdfa')).toHaveLength(0)
+})
+
+test('requires explicit image-only consent and saves only a validated PDF/A copy', async ({
+  page,
+}) => {
+  const outputPath = 'archive.pdf'
+  await openSample(page, outputPath, {
+    workflowPageCount: 2,
+    check_pdfa: pdfaNonCompliant,
+    export_pdfa: { ...pdfaCompliant, outputPath },
+  })
+  const dialog = await openPdfa(page)
+  await expect(dialog.getByRole('status')).toContainText('Not compliant')
+  await expect(dialog.getByText('6.1.3-1', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('6.2.4-2', { exact: true })).toBeVisible()
+  await expect(dialog).toContainText(
+    'Searchable text, links, forms and accessibility will be lost.'
+  )
+  const create = dialog.getByRole('button', { name: 'Create image-only copy' })
+  await expect(create).toBeDisabled()
+  expect(await calls(page, 'export_pdfa')).toHaveLength(0)
+  await dialog.getByLabel('I understand this copy will contain only images.').check()
+  await create.click()
+  await expect.poll(() => calls(page, 'export_pdfa')).toEqual([{ docId: id, outputPath }])
+  await expect(dialog.getByRole('status').last()).toContainText(
+    'PDF/A-2b copy saved after independent validation.'
+  )
+})
+
+test('canceled and failed PDF/A exports never report a saved copy and can be retried', async ({
+  page,
+}) => {
+  await openSample(page, null, {
+    workflowPageCount: 2,
+    check_pdfa: pdfaNonCompliant,
+    workflowSavePaths: [null, 'attempt.pdf', 'next.pdf'],
+    workflowPdfaOutcomes: [
+      { status: 'nonCompliant', findings: ['6.1.3-1'], outputPath: null, pageCount: 2 },
+      { status: 'failed', findings: [], outputPath: null, pageCount: 0 },
+    ],
+  })
+  const dialog = await openPdfa(page)
+  await dialog.getByLabel('I understand this copy will contain only images.').check()
+  const create = dialog.getByRole('button', { name: 'Create image-only copy' })
+  await create.click()
+  expect(await calls(page, 'export_pdfa')).toHaveLength(0)
+  await create.click()
+  await expect(dialog.getByRole('alert')).toContainText('No copy was saved.')
+  await expect(dialog.getByRole('alert')).toContainText('6.1.3-1')
+  await create.click()
+  await expect(dialog.getByRole('alert')).toContainText('No copy was saved.')
+  await expect(dialog.getByText('PDF/A-2b copy saved after independent validation.')).toHaveCount(0)
+  await expect
+    .poll(() => calls(page, 'export_pdfa'))
+    .toEqual([
+      { docId: id, outputPath: 'attempt.pdf' },
+      { docId: id, outputPath: 'next.pdf' },
+    ])
+})
+
+test('rejects malformed PDF/A results instead of showing compliance', async ({ page }) => {
+  await openSample(page, null, {
+    workflowPageCount: 2,
+    check_pdfa: { ...pdfaCompliant, findings: ['6.1.3-1'] },
+  })
+  const dialog = await openPdfa(page)
+  await expect(dialog.getByRole('status')).toContainText(
+    'PDF/A-2b validation or conversion failed.'
+  )
+  await expect(dialog.getByText('PDF/A-2b compliant.')).toHaveCount(0)
+  expect(await calls(page, 'export_pdfa')).toHaveLength(0)
+})
+
+test('ignores a stale PDF/A check when the source document changes', async ({ page }) => {
+  await openSample(page, null, { workflowPageCount: 2, workflowPendingPdfaCheck: true })
+  const dialog = await openPdfa(page)
+  await expect.poll(() => calls(page, 'check_pdfa')).toEqual([{ docId: id }])
+  await page.evaluate(() => {
+    ;(
+      window as Window & { workflowNativeEvent: (event: string, payload: string[]) => void }
+    ).workflowNativeEvent('desktop-open-paths', ['Second.pdf'])
+  })
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByText('The document changed. Open the PDF/A-2b check again.')).toBeVisible()
+  await page.evaluate(result => {
+    ;(
+      window as Window & { workflowFinishPdfaCheck: (result: unknown) => void }
+    ).workflowFinishPdfaCheck(result)
+  }, pdfaCompliant)
+  await expect(page.getByRole('tab', { name: 'Second.pdf' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  expect(await calls(page, 'export_pdfa')).toHaveLength(0)
+})
+
+test('does not export PDF/A after the source changes while the save picker is open', async ({
+  page,
+}) => {
+  await openSample(page, null, {
+    workflowPageCount: 2,
+    check_pdfa: pdfaNonCompliant,
+    workflowPendingSave: true,
+  })
+  const dialog = await openPdfa(page)
+  await dialog.getByLabel('I understand this copy will contain only images.').check()
+  await dialog.getByRole('button', { name: 'Create image-only copy' }).click()
+  await expect.poll(() => calls(page, 'plugin:dialog|save')).toHaveLength(1)
+  await page.evaluate(() => {
+    ;(
+      window as Window & { workflowNativeEvent: (event: string, payload: string[]) => void }
+    ).workflowNativeEvent('desktop-open-paths', ['Second.pdf'])
+  })
+  await expect(dialog).toHaveCount(0)
+  await page.evaluate(() => {
+    ;(window as Window & { workflowFinishSave: (path: string) => void }).workflowFinishSave(
+      'stale.pdf'
+    )
+  })
+  await expect(page.getByRole('tab', { name: 'Second.pdf' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  expect(await calls(page, 'export_pdfa')).toHaveLength(0)
+  await expect(page.getByText('PDF/A-2b copy saved after independent validation.')).toHaveCount(0)
 })

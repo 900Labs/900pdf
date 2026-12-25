@@ -1,2 +1,7 @@
 900PDF
 Copyright 2024 900 Labs
+
+PDF/A copies embed the sRGB-v2-magic.icc profile from Compact ICC Profiles.
+https://github.com/saucecontrol/Compact-ICC-Profiles
+Released under CC0 1.0.
+https://creativecommons.org/publicdomain/zero/1.0/

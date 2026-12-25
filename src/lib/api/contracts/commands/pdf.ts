@@ -48,6 +48,7 @@ import type {
   PdfTagTreeInspection,
   PdfTableCsvExportResult,
   PdfDocxExportResult,
+  PdfaResult,
   PageRange,
   PageRender,
   PageTextLayer,
@@ -399,6 +400,14 @@ export interface PdfApiCommandMap {
     args: { docId: string; outputPath: string }
     result: PdfDocxExportResult
   }
+  check_pdfa: {
+    args: { docId: string }
+    result: PdfaResult
+  }
+  export_pdfa: {
+    args: { docId: string; outputPath: string }
+    result: PdfaResult
+  }
   run_batch_job: {
     args: { job: PdfBatchJob; protectedPaths?: string[] }
     result: PdfBatchJobResult
@@ -468,6 +477,8 @@ export const PDF_COMMANDS = [
   'convert_text_file_to_pdf',
   'optimize_pdf_lossless',
   'export_pdf_to_docx',
+  'check_pdfa',
+  'export_pdfa',
   'run_batch_job',
   'run_batch_plan',
 ] as const satisfies readonly (keyof PdfApiCommandMap)[]

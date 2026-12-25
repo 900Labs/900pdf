@@ -590,6 +590,13 @@ export interface PdfOptimizationResult {
   warnings: string[]
 }
 
+export interface PdfaResult {
+  status: 'compliant' | 'nonCompliant' | 'unavailable' | 'failed' | 'unsupported'
+  findings: string[]
+  outputPath: string | null
+  pageCount: number
+}
+
 export interface PdfDocxExportResult {
   outputPath: string | null
   supported: boolean
