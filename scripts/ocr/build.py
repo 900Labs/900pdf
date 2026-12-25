@@ -94,13 +94,19 @@ def build_libraries(
         "CMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY": "OFF",
         "BUILD_SHARED_LIBS": "OFF",
     }
+    environment = None
     if system == "Windows":
-        prefix_map = f'/pathmap:"{work}"=ocr-source'
+        # libpng writes CMake compiler flags into a script, so keep native
+        # backslashes and the mapping's equals sign in an MSVC response file.
+        response = work / "msvc-pathmap.rsp"
+        response.write_text(
+            f'/experimental:deterministic\n/pathmap:"{work}"=ocr-source\n', encoding="utf-16"
+        )
+        environment = os.environ.copy()
+        environment["CL"] = f'{environment.get("CL", "")} @"{response}"'.strip()
         common.update(
             CMAKE_POLICY_DEFAULT_CMP0091="NEW",
             CMAKE_MSVC_RUNTIME_LIBRARY="MultiThreaded",
-            CMAKE_C_FLAGS=prefix_map,
-            CMAKE_CXX_FLAGS=prefix_map,
         )
     else:
         prefix_map = f'-ffile-prefix-map="{work}"=ocr-source'
@@ -142,7 +148,9 @@ def build_libraries(
             "Leptonica_DIR": (prefix / "lib/cmake/leptonica").as_posix(),
             "CMAKE_DISABLE_FIND_PACKAGE_PkgConfig": "ON",
             # This upstream define omits the TIFF-encoded font for debug images.
-            "CMAKE_CXX_FLAGS": prefix_map + " -DTESSERACT_DISABLE_DEBUG_FONTS",
+            "CMAKE_CXX_FLAGS": (
+                common.get("CMAKE_CXX_FLAGS", "") + " -DTESSERACT_DISABLE_DEBUG_FONTS"
+            ).strip(),
             "BUILD_TRAINING_TOOLS": "OFF",
             "DISABLED_LEGACY_ENGINE": "ON",
             "DISABLE_ARCHIVE": "ON",
@@ -164,16 +172,19 @@ def build_libraries(
         build = work / (source.name + "-build")
         definitions = [f"-D{key}={value}" for key, value in (common | options).items()]
         subprocess.run(
-            ["cmake", "-S", str(source), "-B", str(build), *generator, *definitions], check=True
+            ["cmake", "-S", str(source), "-B", str(build), *generator, *definitions],
+            check=True,
+            env=environment,
         )
         subprocess.run(
             ["cmake", "--build", str(build), "--config", "Release", "--parallel", str(jobs)],
             check=True,
+            env=environment,
         )
         install = ["cmake", "--install", str(build), "--config", "Release"]
         if system != "Windows" and source == sources[-1]:
             install.append("--strip")
-        subprocess.run(install, check=True)
+        subprocess.run(install, check=True, env=environment)
     return prefix / "bin" / ("tesseract.exe" if system == "Windows" else "tesseract")
 
 

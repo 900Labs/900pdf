@@ -4,11 +4,41 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import build as engine_build
 import prepare
 
 
 HOST = "x86_64-unknown-linux-gnu"
 build_helper = prepare.build
+
+
+class WindowsBuildArgumentsTest(unittest.TestCase):
+    def test_native_mapping_stays_out_of_generated_cmake_scripts(self):
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch.dict(engine_build.os.environ, CL="/W4"),
+            patch.object(engine_build.subprocess, "run") as run,
+        ):
+            work = Path(temporary) / r"build with spaces\workspace"
+            work.mkdir(parents=True)
+            sources = [work / name for name in engine_build.SOURCES]
+            output = engine_build.build_libraries(work, sources, "Windows", "amd64", 2, False)
+            response = work / "msvc-pathmap.rsp"
+            self.assertEqual(output, work / "install/bin/tesseract.exe")
+            self.assertEqual(
+                response.read_text(encoding="utf-16").splitlines(),
+                ["/experimental:deterministic", f'/pathmap:"{work}"=ocr-source'],
+            )
+            self.assertEqual(run.call_count, 3 * len(sources))
+            for call in run.call_args_list:
+                args = call.args[0]
+                self.assertEqual(call.kwargs["env"]["CL"], f'/W4 @"{response}"')
+                self.assertFalse(any("/pathmap:" in arg for arg in args))
+                if "-S" in args:
+                    self.assertIn("-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded", args)
+            self.assertEqual(engine_build.os.environ["CL"], "/W4")
+            tesseract_configure = run.call_args_list[-3].args[0]
+            self.assertIn("-DCMAKE_CXX_FLAGS=-DTESSERACT_DISABLE_DEBUG_FONTS", tesseract_configure)
 
 
 class StagingTest(unittest.TestCase):
