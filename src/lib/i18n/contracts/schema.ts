@@ -523,6 +523,8 @@ export const TRANSLATION_KEYS = [
   'toolbar.ocr.analyzeScannedPages',
   'toolbar.ocr.checkAvailability',
   'toolbar.ocr.checkingLanguages',
+  'toolbar.ocr.canceling',
+  'toolbar.ocr.cancelFailed',
   'toolbar.ocr.chooseCopy',
   'toolbar.ocr.currentPage',
   'toolbar.ocr.detailEngine',

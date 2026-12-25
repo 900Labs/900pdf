@@ -10,6 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Watch page progress and cancel a searchable PDF export before publication.
+  The recognition step now renders directly to grayscale. A Linux regression
+  checks 128 distinct scans under a 4 GiB memory limit with swap disabled.
 - Select a local TrueType font when adding a Unicode text box. The Rust
   dependency budget increases from 16 to 18 for `rustybuzz` and `unicode-script`.
 - Move, resize or delete supported page objects and replace simple text
@@ -42,7 +45,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Compatibility
 
 - Rebuild the desktop backend and frontend together. The command, PDF and
-  localization contracts now use revisions 2, 3 and 3. The runtime protocol
+  localization contracts now use revisions 3, 4 and 4. The runtime protocol
   remains at 1. Earlier desktop manifests are rejected. The new font path
   and object identifier fields are optional.
 

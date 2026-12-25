@@ -213,6 +213,8 @@
       "noLanguages": "Installez un module linguistique Tesseract pour reconnaître le texte.",
       "pagesHelp": "Laissez vide pour inclure toutes les pages (1–{count}).",
       "checkingLanguages": "Vérification des langues de Tesseract…",
+      "canceling": "Annulation…",
+      "cancelFailed": "Impossible d’annuler. Veuillez réessayer.",
       "savingSearchable": "Reconnaissance du texte et enregistrement de la copie…",
       "saveCopy": "Enregistrer la copie",
       "chooseCopy": "Choisissez un autre fichier pour conserver le PDF original.",

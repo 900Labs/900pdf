@@ -813,11 +813,15 @@ export function isOcrTextExportResult(value: unknown): value is OcrTextExportRes
 }
 
 export function isOcrSearchablePdfResult(value: unknown): value is OcrSearchablePdfResult {
-  return hasShape(value, {
-    outputPath: candidate => candidate === null || isString(candidate),
-    supported: isBoolean,
-    reason: isString,
-  })
+  return hasShape(
+    value,
+    {
+      outputPath: candidate => candidate === null || isString(candidate),
+      supported: isBoolean,
+      reason: isString,
+    },
+    { canceled: isBoolean }
+  )
 }
 
 export function isPdfImageBatchExportResult(value: unknown): value is PdfImageBatchExportResult {

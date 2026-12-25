@@ -213,6 +213,8 @@
       "noLanguages": "Sakinisha kifurushi cha lugha cha Tesseract ili kutambua maandishi.",
       "pagesHelp": "Acha wazi kwa kurasa zote (1–{count}).",
       "checkingLanguages": "Inakagua lugha za Tesseract…",
+      "canceling": "Inaghairi…",
+      "cancelFailed": "Haikuweza kughairi. Tafadhali jaribu tena.",
       "savingSearchable": "Inatambua maandishi na kuhifadhi nakala…",
       "saveCopy": "Hifadhi nakala",
       "chooseCopy": "Chagua faili nyingine ili kuhifadhi PDF asili bila mabadiliko.",

@@ -496,7 +496,15 @@ before running the native suite. Other environments can exercise the
 unavailable-engine path without installing Tesseract.
 
 With English OCR enabled, add `NINEHUNDREDPDF_CHECK_LARGE_OCR=1` for a
-128-page synthetic scan. The test reopens the copy and searches every page.
+128-page synthetic scan with a different image and marker on each page.
+The test reopens the copy and checks every marker in page order.
+On Ubuntu with systemd, cgroup v2, jq and the CI dependencies, run
+`bash scripts/qa/measure-ocr.sh` from the repository root. It uses sudo to
+launch the compiled test as the invoking user in a separate service with
+two CPUs worth of runtime, a 4 GiB limit, no swap and a private network.
+The peak includes fixture generation, OCR subprocesses and readback.
+This is a virtual limit. Testing on older physical hardware remains open.
+
 The mixed fixture also exercises combined English and Swedish recognition
 when both language models are installed. The independent Poppler check
 compares rendered pages, text positions and page geometry before and after OCR.

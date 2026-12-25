@@ -95,6 +95,7 @@ export {
   exportPagesAsImageBatch,
   exportPdfToDocx,
   exportOcrSearchablePdf,
+  cancelOcrSearchablePdf,
   exportOcrText,
   exportText,
   exportTextAsFormat,

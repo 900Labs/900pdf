@@ -294,7 +294,8 @@ pub fn run() {
             commands::ocr::analyze_ocr_pages,
             commands::ocr::ocr_page_text,
             commands::ocr::export_ocr_text,
-            commands::ocr::export_ocr_searchable_pdf,
+            commands::ocr::ipc::export_ocr_searchable_pdf,
+            commands::ocr::cancel_ocr_searchable_pdf,
             // Protect workflows
             commands::protect::apply_redactions,
             commands::protect::search_redaction_targets,

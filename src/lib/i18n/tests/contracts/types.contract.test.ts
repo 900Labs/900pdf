@@ -60,8 +60,8 @@ describe('i18n types contract', () => {
   })
 
   it('publishes and enforces i18n contract version compatibility', () => {
-    expect(I18N_CONTRACT_VERSION).toBe(3)
-    expect(() => assertI18nContractVersion(3)).not.toThrow()
+    expect(I18N_CONTRACT_VERSION).toBe(4)
+    expect(() => assertI18nContractVersion(4)).not.toThrow()
     expect(() => assertI18nContractVersion(2)).toThrow('Boundary contract version mismatch.')
 
     try {

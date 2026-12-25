@@ -91,6 +91,7 @@ export type OcrTextExportRequest = {
 }
 
 export type OcrSearchablePdfExportRequest = {
+  jobId?: string
   docId: string
   pageIndices: number[] | null
   language: string | null
@@ -298,6 +299,10 @@ export interface PdfApiCommandMap {
     args: OcrSearchablePdfExportRequest
     result: OcrSearchablePdfResult
   }
+  cancel_ocr_searchable_pdf: {
+    args: { jobId: string }
+    result: boolean
+  }
   apply_redactions: {
     args: { docId: string; marks: PdfRedactionMark[]; outputPath: string }
     result: PdfApplyRedactionsResult
@@ -439,6 +444,7 @@ export const PDF_COMMANDS = [
   'ocr_page_text',
   'export_ocr_text',
   'export_ocr_searchable_pdf',
+  'cancel_ocr_searchable_pdf',
   'apply_redactions',
   'search_redaction_targets',
   'inspect_document_metadata',

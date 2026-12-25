@@ -6,7 +6,9 @@
 //! when the engine or tessdata is unavailable.
 
 mod layer;
+mod raster;
 mod searchable;
+mod searchable_job;
 
 use std::env;
 use std::fs;
@@ -24,6 +26,8 @@ use crate::pdf_engine::text;
 use crate::utils::base64::decode_standard;
 use crate::utils::error::{AppError, AppResult};
 use crate::AppState;
+
+pub use searchable_job::SearchablePdfJob;
 
 const DEFAULT_MIN_TEXT_CHARS: u32 = 12;
 const DEFAULT_OCR_DPI: f32 = 200.0;
@@ -111,6 +115,7 @@ pub struct OcrSearchablePdfResult {
     pub output_path: Option<String>,
     pub supported: bool,
     pub reason: String,
+    pub canceled: bool,
 }
 
 pub(crate) struct OcrTextExportOptions<'a> {
@@ -148,7 +153,7 @@ pub fn inspect_ocr_availability(state: tauri::State<'_, AppState>) -> AppResult<
         });
     }
 
-    Ok(inspect_tesseract().availability)
+    Ok(inspect_tesseract(None).availability)
 }
 
 #[tauri::command]
@@ -324,7 +329,6 @@ pub(crate) fn export_ocr_text_for_handle(
     })
 }
 
-#[tauri::command(async)]
 pub fn export_ocr_searchable_pdf(
     state: tauri::State<'_, AppState>,
     doc_id: String,
@@ -333,18 +337,133 @@ pub fn export_ocr_searchable_pdf(
     page_segmentation_mode: Option<u8>,
     output_path: Option<String>,
 ) -> AppResult<OcrSearchablePdfResult> {
-    enforce_ocr_allowed(&state.app_data_dir)?;
-    let options = validate_ocr_options(language.as_deref(), page_segmentation_mode, None)?;
-    searchable::export(
-        &state,
-        &doc_id,
-        page_indices.as_deref(),
-        &options,
+    export_searchable_pdf(
+        state,
+        doc_id,
+        page_indices,
+        language,
+        page_segmentation_mode,
         output_path,
+        None,
     )
 }
 
-fn inspect_tesseract() -> TesseractInspection {
+pub fn export_ocr_searchable_pdf_with_job(
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    page_indices: Option<Vec<u32>>,
+    language: Option<String>,
+    page_segmentation_mode: Option<u8>,
+    output_path: Option<String>,
+    job: &SearchablePdfJob<'_>,
+) -> AppResult<OcrSearchablePdfResult> {
+    export_searchable_pdf(
+        state,
+        doc_id,
+        page_indices,
+        language,
+        page_segmentation_mode,
+        output_path,
+        Some(job),
+    )
+}
+
+fn export_searchable_pdf(
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    page_indices: Option<Vec<u32>>,
+    language: Option<String>,
+    page_segmentation_mode: Option<u8>,
+    output_path: Option<String>,
+    job: Option<&SearchablePdfJob<'_>>,
+) -> AppResult<OcrSearchablePdfResult> {
+    let result = (|| {
+        if let Some(job) = job {
+            job.check()?;
+        }
+        enforce_ocr_allowed(&state.app_data_dir)?;
+        let options = validate_ocr_options(language.as_deref(), page_segmentation_mode, None)?;
+        searchable::export(
+            &state,
+            &doc_id,
+            page_indices.as_deref(),
+            &options,
+            output_path,
+            job,
+        )
+    })();
+    if job.is_some_and(SearchablePdfJob::finish) {
+        return Ok(OcrSearchablePdfResult {
+            output_path: None,
+            supported: true,
+            reason: "Searchable PDF export canceled.".into(),
+            canceled: true,
+        });
+    }
+    result
+}
+
+#[tauri::command]
+pub fn cancel_ocr_searchable_pdf(job_id: String) -> bool {
+    searchable_job::cancel(&job_id)
+}
+
+pub(crate) mod ipc {
+    use tauri::{Emitter, Manager};
+
+    use super::*;
+
+    #[derive(Serialize, Clone)]
+    #[serde(rename_all = "camelCase")]
+    struct SearchablePdfProgress<'a> {
+        job_id: &'a str,
+        completed_pages: u32,
+        total_pages: u32,
+    }
+
+    #[tauri::command]
+    pub(crate) async fn export_ocr_searchable_pdf(
+        app: tauri::AppHandle,
+        doc_id: String,
+        page_indices: Option<Vec<u32>>,
+        language: Option<String>,
+        page_segmentation_mode: Option<u8>,
+        output_path: Option<String>,
+        job_id: Option<String>,
+    ) -> AppResult<OcrSearchablePdfResult> {
+        tauri::async_runtime::spawn_blocking(move || {
+            let job = job_id
+                .as_deref()
+                .map(|job_id| {
+                    let app = &app;
+                    SearchablePdfJob::new(job_id, move |completed_pages, total_pages| {
+                        let _ = app.emit(
+                            "ocr-searchable-pdf-progress",
+                            SearchablePdfProgress {
+                                job_id,
+                                completed_pages,
+                                total_pages,
+                            },
+                        );
+                    })
+                })
+                .transpose()?;
+            export_searchable_pdf(
+                app.state(),
+                doc_id,
+                page_indices,
+                language,
+                page_segmentation_mode,
+                output_path,
+                job.as_ref(),
+            )
+        })
+        .await
+        .map_err(|_| AppError::PdfEngine("Searchable PDF export worker stopped.".into()))?
+    }
+}
+
+fn inspect_tesseract(job: Option<&SearchablePdfJob<'_>>) -> TesseractInspection {
     let Some(executable) = find_tesseract_on_path() else {
         return TesseractInspection {
             executable: None,
@@ -361,8 +480,8 @@ fn inspect_tesseract() -> TesseractInspection {
         };
     };
 
-    let version = inspect_tesseract_version(&executable);
-    let languages = inspect_tesseract_languages(&executable);
+    let version = inspect_tesseract_version(&executable, job);
+    let languages = inspect_tesseract_languages(&executable, job);
     let (supported, reason) = tesseract_support_state(&version, &languages);
 
     TesseractInspection {
@@ -408,7 +527,7 @@ fn tesseract_support_state(
 }
 
 fn require_tesseract() -> AppResult<TesseractInspection> {
-    let inspection = inspect_tesseract();
+    let inspection = inspect_tesseract(None);
     if inspection.availability.supported {
         return Ok(inspection);
     }
@@ -423,10 +542,13 @@ fn require_tesseract() -> AppResult<TesseractInspection> {
     )))
 }
 
-fn inspect_tesseract_version(executable: &Path) -> Option<String> {
+fn inspect_tesseract_version(
+    executable: &Path,
+    job: Option<&SearchablePdfJob<'_>>,
+) -> Option<String> {
     let mut command = Command::new(executable);
     command.arg("--version");
-    let output = run_command_with_timeout(&mut command, inspection_timeout()).ok()?;
+    let output = run_command_with_timeout(&mut command, inspection_timeout(), job).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -438,10 +560,13 @@ fn inspect_tesseract_version(executable: &Path) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn inspect_tesseract_languages(executable: &Path) -> Result<Vec<String>, String> {
+fn inspect_tesseract_languages(
+    executable: &Path,
+    job: Option<&SearchablePdfJob<'_>>,
+) -> Result<Vec<String>, String> {
     let mut command = Command::new(executable);
     command.arg("--list-langs");
-    let output = run_command_with_timeout(&mut command, inspection_timeout())
+    let output = run_command_with_timeout(&mut command, inspection_timeout(), job)
         .map_err(|error| error.to_string())?;
     if !output.status.success() {
         return Err(format!(
@@ -629,6 +754,7 @@ fn run_tesseract_to_file(
         &output_base,
         options,
         config.as_slice(),
+        None,
     );
     if output.is_err() {
         let _ = fs::remove_file(&output_path);
@@ -660,6 +786,7 @@ fn run_tesseract(
     output_base: &Path,
     options: &OcrOptions,
     config: &[&str],
+    job: Option<&SearchablePdfJob<'_>>,
 ) -> AppResult<()> {
     let mut command = Command::new(executable);
     command.arg(image_path).arg(output_base);
@@ -669,7 +796,7 @@ fn run_tesseract(
     }
     command.args(config);
 
-    let output = run_command_with_timeout(&mut command, ocr_timeout())
+    let output = run_command_with_timeout(&mut command, ocr_timeout(), job)
         .map_err(|error| AppError::PdfEngine(format!("Failed to run Tesseract OCR: {}", error)))?;
     check_recognition(output.status.success(), &output.stderr)
 }
@@ -692,25 +819,39 @@ fn check_recognition(success: bool, stderr: &[u8]) -> AppResult<()> {
     Ok(())
 }
 
-fn run_command_with_timeout(command: &mut Command, timeout: Duration) -> std::io::Result<Output> {
+fn run_command_with_timeout(
+    command: &mut Command,
+    timeout: Duration,
+    job: Option<&SearchablePdfJob<'_>>,
+) -> std::io::Result<Output> {
+    let canceled = || job.is_some_and(SearchablePdfJob::canceled);
+    if canceled() {
+        return Err(searchable_job::cancellation_error());
+    }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn()?;
     let started_at = Instant::now();
 
-    loop {
-        if child.try_wait()?.is_some() {
-            return child.wait_with_output();
+    let error = loop {
+        if canceled() {
+            break searchable_job::cancellation_error();
+        }
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output(),
+            Ok(None) => {}
+            Err(error) => break error,
         }
         if started_at.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(std::io::Error::new(
+            break std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 format!("process exceeded {} seconds", timeout.as_secs()),
-            ));
+            );
         }
         thread::sleep(Duration::from_millis(25));
-    }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(error)
 }
 
 fn command_output_text(output: &Output) -> String {
@@ -1088,6 +1229,47 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
         assert!(!path.exists());
         std::fs::remove_dir(root.join("ocr")).unwrap();
         std::fs::remove_dir(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canceled_ocr_kills_and_reaps_the_running_child() {
+        use super::{cancel_ocr_searchable_pdf, run_command_with_timeout, SearchablePdfJob};
+        use std::{
+            fs,
+            process::Command,
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let ready = std::env::temp_dir().join(format!("900pdf-ocr-child-{}", uuid::Uuid::new_v4()));
+        let job_id = uuid::Uuid::new_v4().to_string();
+        let job = SearchablePdfJob::new(&job_id, |_, _| {}).unwrap();
+        let ready_for_cancel = ready.clone();
+        let cancel = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !ready_for_cancel.exists() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(ready_for_cancel.exists());
+            assert!(cancel_ocr_searchable_pdf(job_id));
+        });
+
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", r#"printf '%s\n' "$$" > "$1"; exec sleep 15"#, "sh"]);
+        command.arg(&ready);
+        let error = run_command_with_timeout(&mut command, Duration::from_secs(10), Some(&job))
+            .unwrap_err();
+        cancel.join().unwrap();
+        assert_eq!(error.to_string(), "Searchable PDF export canceled.");
+        let pid = fs::read_to_string(&ready).unwrap();
+        fs::remove_file(ready).unwrap();
+        assert!(!Command::new("/bin/kill")
+            .args(["-0", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success());
     }
 
     #[cfg(unix)]

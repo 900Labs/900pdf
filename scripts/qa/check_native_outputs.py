@@ -225,6 +225,38 @@ def check_searchable_ocr(directory):
     print("Poppler checked searchable text, OCR word placement, page geometry and identical visible pixels")
 
 
+def check_scan_marker(page, number):
+    # This fixture prints a single heading at a 72 pt baseline. Check the
+    # words at that position, independent of Poppler's paragraph grouping.
+    words = page.findall(".//{*}word")
+    row = sorted((float(word.attrib["xMin"]), word.text or "") for word in words
+                 if 45 <= float(word.attrib["yMin"]) <= 78)
+    heading = " ".join(" ".join(text for _, text in row).split())
+    expected = f"SCAN MARKER {1000 + number}"
+    require(heading == expected, f"Expected {expected!r} in the heading on page {number}, got {heading!r}")
+
+
+def check_large_searchable_ocr(directory):
+    source = directory / "ocr-long.pdf"
+    copy = directory / "ocr-long-copy.pdf"
+    require(page_text(source) == [""] * 128, "Expected 128 image-only pages in the source")
+    images = poppler("pdfimages", "-list", source).decode("utf-8").splitlines()[2:]
+    rows = [row.split() for row in images]
+    require([int(row[0]) for row in rows] == list(range(1, 129)), "Expected one image on each scan page")
+    require(all(row[3:9] == ["1700", "2200", "gray", "1", "8", "jpeg"] for row in rows),
+            "Expected full letter-size 200 dpi grayscale scans")
+    require(len({tuple(row[10:12]) for row in rows}) == 128, "Scan pages share image objects")
+
+    xml = ET.fromstring(poppler("pdftotext", "-bbox", copy, "-"))
+    pages = xml.findall(".//{*}page")
+    require(len(pages) == 128, f"Expected 128 reopened OCR pages, got {len(pages)}")
+    for number, page in enumerate(pages, start=1):
+        check_scan_marker(page, number)
+    for number in (1, 64, 128):
+        require(raster(source, number) == raster(copy, number), f"OCR changed visible pixels on page {number}")
+    print("Poppler verified 128 separate scan images, 128 unique searchable markers and three unchanged page rasters")
+
+
 def check_annotation(directory):
     source = raster(directory / "display-geometry-extended-crop.pdf", 2)
     path = directory / "display-geometry-annotation.pdf"
@@ -428,11 +460,14 @@ def check_batch(directory, executable):
 if __name__ == "__main__":
     try:
         directory = Path(sys.argv[1])
-        for check in (
-            check_office_workflow, check_password_copies, check_direct_objects, check_unicode_boxes,
-            check_searchable_ocr, check_annotation, check_form, check_redaction,
-        ):
-            check(directory)
-        check_batch(directory, Path(sys.argv[2]).resolve(strict=True))
+        if sys.argv[2] == "--large-ocr-only":
+            check_large_searchable_ocr(directory)
+        else:
+            for check in (
+                check_office_workflow, check_password_copies, check_direct_objects, check_unicode_boxes,
+                check_searchable_ocr, check_annotation, check_form, check_redaction,
+            ):
+                check(directory)
+            check_batch(directory, Path(sys.argv[2]).resolve(strict=True))
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         sys.exit(f"Native PDF outputs: {error}")

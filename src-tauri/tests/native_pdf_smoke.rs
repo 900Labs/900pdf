@@ -874,30 +874,54 @@ fn native_pdf_command_smoke_opens_renders_searches_and_exports_real_pdf() {
     );
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if std::env::var("NINEHUNDREDPDF_CHECK_OUTPUTS").as_deref() == Ok("1") {
-        let checker =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/qa/check_native_outputs.py");
-        let output = std::process::Command::new("python3")
-            .arg("-B")
-            .arg(checker)
-            .arg(&temp_dir)
-            .arg(env!("CARGO_BIN_EXE_ninehundredpdf"))
-            .output()
-            .expect("start the independent PDF output checker with Python 3 and Poppler on PATH");
-        assert!(
-            output.status.success(),
-            "independent PDF output check failed ({})\n{}{}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
-        print!("{}", String::from_utf8_lossy(&output.stdout));
-    }
+    check_native_outputs(&temp_dir, env!("CARGO_BIN_EXE_ninehundredpdf"));
 
     let pending = pdfium_worker::exercise_concurrent_close(app.state::<AppState>(), &temp_dir);
     drop(app);
     pdfium_worker::verify_after_app_shutdown(pending);
     let _ = fs::remove_dir_all(temp_dir);
+}
+
+#[test]
+fn large_searchable_ocr_preserves_128_distinct_scan_pages() {
+    if std::env::var("NINEHUNDREDPDF_CHECK_LARGE_OCR").as_deref() != Ok("1") {
+        return;
+    }
+
+    let temp_dir = unique_temp_dir();
+    fs::create_dir_all(&temp_dir).unwrap();
+    let app = build_fixture_app(&temp_dir);
+    searchable_ocr::run_large_scan(app.state::<AppState>(), &temp_dir);
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    check_native_outputs(&temp_dir, "--large-ocr-only");
+
+    drop(app);
+    fs::remove_dir_all(temp_dir).unwrap();
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn check_native_outputs(temp_dir: &Path, checker_arg: &str) {
+    if std::env::var("NINEHUNDREDPDF_CHECK_OUTPUTS").as_deref() != Ok("1") {
+        return;
+    }
+    let checker =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/qa/check_native_outputs.py");
+    let output = std::process::Command::new("python3")
+        .arg("-B")
+        .arg(checker)
+        .arg(temp_dir)
+        .arg(checker_arg)
+        .output()
+        .expect("start the independent PDF output checker with Python 3 and Poppler on PATH");
+    assert!(
+        output.status.success(),
+        "independent PDF output check failed ({})\n{}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    print!("{}", String::from_utf8_lossy(&output.stdout));
 }
 
 fn run_batch_smoke(

@@ -230,6 +230,8 @@
       "noLanguages": "ጽሑፍ ለመለየት የTesseract የቋንቋ ጥቅል ይጫኑ።",
       "pagesHelp": "ሁሉንም ገጾች (1–{count}) ለመምረጥ ባዶ ይተዉት።",
       "checkingLanguages": "የTesseract ቋንቋዎችን በማረጋገጥ ላይ…",
+      "canceling": "በመሰረዝ ላይ…",
+      "cancelFailed": "መሰረዝ አልተቻለም። እባክዎ እንደገና ይሞክሩ።",
       "savingSearchable": "ጽሑፍ በመለየት እና ቅጂውን በማስቀመጥ ላይ…",
       "saveCopy": "ቅጂ አስቀምጥ",
       "chooseCopy": "ዋናው PDF ሳይቀየር እንዲቆይ ሌላ ፋይል ይምረጡ።",

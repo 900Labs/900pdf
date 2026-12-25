@@ -156,6 +156,7 @@ export interface PdfApiClient {
   ocrPageText(request: OcrPageTextRequest): Promise<OcrPageTextResult>
   exportOcrText(request: OcrTextExportRequest): Promise<OcrTextExportResult>
   exportOcrSearchablePdf(request: OcrSearchablePdfExportRequest): Promise<OcrSearchablePdfResult>
+  cancelOcrSearchablePdf(jobId: string): Promise<boolean>
   exportPageAsImage(request: ExportPageAsImageRequest): Promise<string>
   exportPagesAsImageBatch(
     request: ExportPagesAsImageBatchRequest
@@ -418,6 +419,11 @@ export function createPdfApiClient(runner?: ApiCommandRunner): PdfApiClient {
       (request: OcrSearchablePdfExportRequest) => request,
       runner
     ),
+    cancelOcrSearchablePdf: createCommandHandler(
+      'cancel_ocr_searchable_pdf',
+      (jobId: string) => ({ jobId }),
+      runner
+    ),
     exportPageAsImage: createCommandHandler(
       'export_page_as_image',
       (request: ExportPageAsImageRequest) => request,
@@ -500,6 +506,7 @@ export const {
   exportTextAsFormat,
   exportTablesToCsv,
   exportOcrSearchablePdf,
+  cancelOcrSearchablePdf,
   exportOcrText,
   extractPages,
   extractPageText,
