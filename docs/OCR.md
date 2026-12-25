@@ -1,0 +1,64 @@
+# Offline text recognition
+
+Production builds include Tesseract, the English recognition model and the
+font used for searchable PDF text. The application runs recognition locally.
+It never downloads language files. Development builds use an installed
+Tesseract and its own language data.
+
+## Add a language
+
+1. Get a trusted Tesseract 5 LSTM model, for example
+   [Swedish from tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast/blob/87416418657359cb625c412a48b6e1d6d41c29bd/swe.traineddata).
+   Use the raw file. Check its source and license before copying it to an
+   offline computer.
+2. Quit 900PDF. Open the application data directory below and create
+   `ocr/languages` inside it if necessary.
+3. Copy the file there under its lowercase code, such as
+   `swe.traineddata`. Use a regular file. Keep the application bundle intact.
+4. Open 900PDF, choose **OCR → Save searchable PDF** and select the language.
+   Try one page first. To remove an extra language, quit and remove its file.
+
+| System | Application data directory |
+| --- | --- |
+| macOS | The user Library, then `Application Support/org.ninehundredlabs.ninehundredpdf` |
+| Windows | `%APPDATA%\org.ninehundredlabs.ninehundredpdf` |
+| Linux | `$XDG_DATA_HOME/org.ninehundredlabs.ninehundredpdf` or the same folder under `.local/share` in the home directory |
+
+English comes from the package and takes priority. Each model can occupy up
+to 128 MiB, with up to 256 MiB in a selection. The bundled build supports
+LSTM recognition. Use upright pages. Legacy models and automatic orientation
+detection are outside this build. For both desktop and batch work, omit
+page segmentation modes 0, 1 and 12 and the `osd` model. A listed file can still be incompatible.
+Check the words and their positions before sharing a copy.
+
+## Build and verification
+
+Use Python 3.12, CMake, a native C++ compiler and the normal 900PDF
+[build prerequisites](../CONTRIBUTING.md). Use a native shell on Apple
+Silicon. Run `npm run tauri:build`. The first step builds a helper for the
+host target from [pinned sources](../scripts/ocr/build.py) and checks the
+[model and font](../scripts/ocr/data.py). Debug and development builds skip
+this step. When building and bundling separately, keep the same target and
+staged files. If verification fails, rebuild before bundling.
+
+The build fetches upstream files. To supply the OCR inputs offline, set
+`OCR_ARCHIVES` to the directory of source archives named by the source keys
+with a `.tar.gz` suffix. Set `OCR_DATA_CACHE` to a directory containing each
+data and notice file under its destination basename. The same SHA-256 checks
+apply. Linux installer CI sets `OCR_LINUX_BASELINE=1` to build the x64 helper
+in an Ubuntu 22.04 Docker image. Set that flag for both the build and bundle
+steps to reproduce the installer. Native Linux builds use the system GCC
+runtime by default and support x64 and ARM64.
+
+The helper links Tesseract, Leptonica, libpng and zlib. It accepts PNG
+rasters from 900PDF. The package carries their notices with the English
+model and PDF font notices under `ocr/notices`. The Linux x64 installer also
+includes the GCC runtime notices for its static build. The model comes from
+tessdata_fast and the font from Tesseract. Check each notice when updating
+these inputs.
+
+Run `python3 -B -m unittest discover -s scripts/ocr` for staging tests.
+For an installed application, run
+`python3 -B scripts/release/smoke_packaged_ocr.py <executable>`.
+The check creates an image-only PDF, isolates engine and language lookup,
+verifies recognized words and checks that the original bytes survived.

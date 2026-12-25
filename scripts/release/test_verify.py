@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 
+import smoke_packaged_ocr
 import verify
 
 
@@ -28,6 +29,17 @@ class ReleaseGateTests(unittest.TestCase):
     def run_verify_cli(self, *args):
         return subprocess.run([sys.executable, "-B", "scripts/release/verify.py", *args],
                               capture_output=True, text=True)
+
+    def stage_ocr(self, *, linux=False):
+        root = self.directory / "ocr-bundle"
+        names = ["tessdata/eng.traineddata", "tessdata/pdf.ttf", "notices/LICENSE"]
+        if linux:
+            names.extend(["notices/gcc-runtime-COPYRIGHT", "notices/gcc-runtime-GPL-3"])
+        for name in names:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(f"synthetic {name}".encode("ascii"))
+        return root
 
     def write_downloads(self, downloads, labels, tag, commit, *, flat=False):
         for label in labels:
@@ -143,8 +155,11 @@ class ReleaseGateTests(unittest.TestCase):
         (notices / "licenses").mkdir(parents=True)
         (notices / "LICENSE").write_bytes(b"synthetic license")
         (notices / "licenses/example").write_bytes(b"synthetic notice")
+        ocr = self.stage_ocr()
+        signed_ocr = pe_header + b"synthetic signed OCR"
+        (self.directory / "900pdf-ocr-x86_64-pc-windows-msvc.exe").write_bytes(signed_ocr)
 
-        def verify_fixture(destination, installed_bytes):
+        def verify_fixture(destination, installed_bytes, packaged_ocr=signed_ocr):
             def verify_and_extract_msi(*command):
                 self.assertEqual(command[:5], ("pwsh", "-NoProfile", "-File", "scripts/release/windows.ps1", "verify"))
                 app = command[-2] / "app" / "900PDF"
@@ -152,19 +167,134 @@ class ReleaseGateTests(unittest.TestCase):
                 (resources / library).parent.mkdir(parents=True)
                 (resources / library).write_bytes(installed_bytes)
                 (app / "ninehundredpdf.exe").write_bytes(pe_header)
+                (app / "900pdf-ocr.exe").write_bytes(packaged_ocr)
                 shutil.copytree(notices, resources / "notices/windows")
+                shutil.copytree(ocr, app / "ocr")
 
             with mock.patch.object(verify, "run", side_effect=verify_and_extract_msi):
                 verify.verify_packages(bundle, "windows-x64", "v" + version,
                                        self.directory / destination, "1" * 40)
 
-        with mock.patch.object(verify, "PDFIUM", upstream), mock.patch.object(
-            verify, "STAGED_PDFIUM", staged
-        ):
+        with mock.patch.object(verify, "PDFIUM", upstream), mock.patch.object(verify, "STAGED_PDFIUM", staged), \
+                mock.patch.object(verify, "STAGED_OCR", ocr), mock.patch.object(verify, "OCR_BINARIES", self.directory):
             verify_fixture("signed", signed_bytes)
             for name, installed_bytes in (("unsigned", unsigned_bytes), ("changed", signed_bytes + b"changed")):
                 with self.subTest(name=name), self.assertRaisesRegex(ValueError, "PDFium checksum mismatch"):
                     verify_fixture(name, installed_bytes)
+            with self.assertRaisesRegex(ValueError, "Packaged OCR executable checksum mismatch"):
+                verify_fixture("changed-ocr", signed_bytes, pe_header + b"different signed OCR")
+
+    def test_linux_ocr_requires_the_staged_executable_models_and_notices(self):
+        staged = self.stage_ocr(linux=True)
+        packaged = self.directory / "package" / "ocr"
+        shutil.copytree(staged, packaged)
+        sidecar = packaged.parent / "900pdf-ocr"
+        reference = self.directory / "900pdf-ocr-x86_64-unknown-linux-gnu"
+        elf = bytearray(64)
+        elf[:6], elf[18:20] = b"\x7fELF\x02\x01", b"\x3e\x00"
+        for path in (sidecar, reference):
+            path.write_bytes(elf)
+            path.chmod(0o755)
+        app = sidecar.with_name("ninehundredpdf")
+        with mock.patch.object(verify, "STAGED_OCR", staged), mock.patch.object(verify, "OCR_BINARIES", self.directory):
+            self.assertEqual(verify.verify_ocr(app, packaged, "linux-x64"), sidecar)
+            sidecar.write_bytes(bytes(elf) + b"changed")
+            with self.assertRaisesRegex(ValueError, "executable checksum mismatch"):
+                verify.verify_ocr(app, packaged, "linux-x64")
+            sidecar.write_bytes(elf)
+            model = packaged / "tessdata/eng.traineddata"
+            model.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "OCR checksum mismatch: tessdata/eng.traineddata"):
+                verify.verify_ocr(app, packaged, "linux-x64")
+            shutil.copyfile(staged / "tessdata/eng.traineddata", model)
+            (packaged / "notices/LICENSE").unlink()
+            with self.assertRaisesRegex(ValueError, "Unexpected OCR paths"):
+                verify.verify_ocr(app, packaged, "linux-x64")
+            (staged / "notices/gcc-runtime-GPL-3").unlink()
+            with self.assertRaisesRegex(ValueError, "OCR GCC runtime notices"):
+                verify.verify_ocr(app, packaged, "linux-x64")
+
+    def test_windows_ocr_uses_an_isolated_roaming_profile(self):
+        with mock.patch.object(smoke_packaged_ocr.sys, "platform", "win32"):
+            env = smoke_packaged_ocr.isolated_environment(self.directory)
+        for key, folder in (("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local")):
+            path = Path(env[key])
+            self.assertTrue(path.is_dir())
+            self.assertEqual(path, Path(env["USERPROFILE"]) / "AppData" / folder)
+
+    def test_ocr_errors_report_only_the_failing_stage(self):
+        jobs = [("recognize", {})]
+        for stdout, stderr, expected in (
+            ("", "application data directory: PRIVATE", "No valid report for recognize during application data"),
+            (json.dumps({"jobs": [{"id": "recognize", "status": "failed",
+                                  "message": "Tesseract OCR failed PRIVATE"}]}),
+             "PRIVATE", "Packaged recognize failed during engine execution"),
+        ):
+            result = mock.Mock(returncode=1, stdout=stdout, stderr=stderr)
+            with mock.patch.object(smoke_packaged_ocr.subprocess, "run", return_value=result):
+                with self.assertRaisesRegex(ValueError, expected) as error:
+                    smoke_packaged_ocr.batch("app", self.directory, {}, jobs)
+                self.assertNotIn("PRIVATE", str(error.exception))
+
+    def test_direct_appimage_ocr_waits_for_unmount_outside_its_fixture_profile(self):
+        scratch = self.directory / "caller temp"
+        scratch.mkdir()
+        system = self.directory / "system commands"
+        system.mkdir()
+        for name in ("fusermount", "fusermount3", "umount", "tesseract"):
+            (system / name).touch()
+            (system / name).chmod(0o755)
+        paths = {}
+
+        def exercise(launcher, profile, mount_dir):
+            self.assertEqual(launcher.name, "900PDF.AppImage")
+            self.assertEqual(mount_dir.parent, scratch.resolve())
+            self.assertEqual(profile.parent, mount_dir.parent)
+            self.assertNotEqual(profile, mount_dir)
+            env = smoke_packaged_ocr.isolated_environment(profile, mount_dir)
+            self.assertEqual(env["TMPDIR"], str(mount_dir))
+            self.assertEqual({entry.name for entry in Path(env["PATH"]).iterdir()},
+                             {"fusermount", "fusermount3", "umount"})
+            mount = mount_dir / ".mount_probe"
+            mount.mkdir()
+            paths.update(profile=profile, mount=mount)
+
+        def mountinfo(path):
+            self.assertEqual(path, Path("/proc/self/mountinfo"))
+            outside = b"82 24 0:42 / /elsewhere/.mount_other rw - fuse other rw\n"
+            if mountinfo.calls == 0:
+                mountinfo.calls += 1
+                mount = os.fsencode(paths["mount"]).replace(b" ", b"\\040")
+                return outside + b"83 24 0:43 / " + mount + b" rw - fuse probe rw\n"
+            return outside
+
+        mountinfo.calls = 0
+        with mock.patch.object(smoke_packaged_ocr.sys, "platform", "linux"), \
+                mock.patch.object(tempfile, "tempdir", str(scratch)), \
+                mock.patch.dict(os.environ, {"PATH": str(system)}), \
+                mock.patch.object(smoke_packaged_ocr, "probe", side_effect=exercise), \
+                mock.patch.object(Path, "read_bytes", autospec=True, side_effect=mountinfo), \
+                mock.patch.object(smoke_packaged_ocr.time, "sleep") as wait:
+            smoke_packaged_ocr.smoke_ocr(self.directory / "900PDF.AppImage")
+
+        wait.assert_called_once()
+        self.assertFalse(paths["profile"].exists())
+        self.assertFalse(paths["mount"].parent.exists())
+
+    def test_ocr_fuse_teardown_fails_if_ordinary_unmount_leaves_a_live_mount(self):
+        commands = self.directory / "commands"
+        commands.mkdir()
+        umount = commands / "umount"
+        umount.symlink_to(self.directory / "system-umount")
+        directory = self.directory / "appimage temp"
+        mount = directory / ".mount_probe"
+        mount.mkdir(parents=True)
+        with mock.patch.object(smoke_packaged_ocr, "wait_for_unmount", return_value=[mount]), \
+                mock.patch.object(smoke_packaged_ocr.subprocess, "run", return_value=mock.Mock(returncode=1)) as run:
+            with self.assertRaisesRegex(ValueError, "FUSE mounts did not unmount"):
+                smoke_packaged_ocr.clean_appimage_temp(directory, commands)
+        self.assertEqual(run.call_args.args[0], [umount, "--", mount])
+        self.assertTrue(mount.exists())
 
     def test_draft_requires_all_unchanged_files_from_same_commit_and_tag(self):
         version = json.loads(Path("package.json").read_text(encoding="utf-8"))["version"]

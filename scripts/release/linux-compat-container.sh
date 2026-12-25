@@ -12,6 +12,10 @@ base=$1 format=$2
     echo 'Need a clean disposable runtime container' >&2
     exit 1
 }
+if command -v tesseract >/dev/null || [[ -e /usr/share/tessdata || -e /usr/share/tesseract-ocr ]]; then
+    echo 'The compatibility container must start without system Tesseract or tessdata' >&2
+    exit 1
+fi
 echo "$PRETTY_NAME $(dpkg --print-architecture)"
 getconf GNU_LIBC_VERSION
 dpkg-query -W libwebkit2gtk-4.1-0 libssl3

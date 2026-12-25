@@ -5,6 +5,7 @@ umask 077
 
 profile=$1 launcher=$2 library=$3 fixture=$4
 render_check=$(realpath -e -- "$(dirname -- "$0")/check_linux_render.py")
+ocr_check=$(realpath -e -- "$(dirname -- "$0")/smoke_packaged_ocr.py")
 if [[ $library != fuse ]]; then library=$(realpath -e -- "$library"); fi
 (( EUID != 0 )) || { echo 'Run the viewer as an unprivileged user' >&2; exit 1; }
 mkdir -p -- "$profile"/{home,cache,config,data,runtime,tmp}
@@ -61,3 +62,4 @@ then
     exit 1
 fi
 echo 'Displayed the PDF marker at viewer scale and exported the expected text offline.'
+python3 -B "$ocr_check" "$launcher"

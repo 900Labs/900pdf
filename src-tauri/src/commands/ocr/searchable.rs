@@ -9,7 +9,7 @@ use lopdf::Document;
 use super::{
     get_open_document, inspect_tesseract, layer, raster, resolve_page_indices, run_tesseract,
     searchable_job::cancellation_error, text, AppError, AppResult, AppState, OcrOptions,
-    OcrScratch, OcrSearchablePdfResult, PendingOutput, SearchablePdfJob,
+    OcrScratch, OcrSearchablePdfResult, PendingOutput, RecognitionEngine, SearchablePdfJob,
 };
 use crate::commands::file::{
     lock_document_file_operation_cancelable, lock_file_operation_cancelable,
@@ -75,10 +75,10 @@ pub(super) fn export(
     if let Some(job) = job {
         job.progress(0, total)?;
     }
-    let inspection = inspect_tesseract(job);
+    let inspection = inspect_tesseract(&state.app_data_dir, job);
     check_job(job)?;
     let availability = inspection.availability;
-    let Some(executable) = inspection.executable.filter(|_| availability.supported) else {
+    let Some(engine) = inspection.engine.filter(|_| availability.supported) else {
         return Ok(no_output(
             false,
             availability
@@ -105,6 +105,12 @@ pub(super) fn export(
         ));
     };
 
+    let recognition = engine.prepare(
+        &state.app_data_dir,
+        &options.language,
+        options.page_segmentation_mode,
+        job,
+    )?;
     check_job(job)?;
     let mut document = load_open_unencrypted_pdf_for_write(&handle)?;
     check_job(job)?;
@@ -129,7 +135,7 @@ pub(super) fn export(
                 &state.app_data_dir,
                 index,
                 options,
-                &executable,
+                &recognition,
                 job,
             )?;
             if layer::insert(
@@ -255,7 +261,7 @@ fn recognize(
     app_data_dir: &Path,
     index: u32,
     options: &OcrOptions,
-    executable: &Path,
+    recognition: &RecognitionEngine<'_>,
     job: Option<&SearchablePdfJob<'_>>,
 ) -> AppResult<(PageGeometry, Document)> {
     let dpi = options.dpi;
@@ -265,7 +271,7 @@ fn recognize(
     let geometry = raster::render_searchable_page(handle, index, dpi, &png)?;
     let output = scratch.0.join("layer");
     run_tesseract(
-        executable,
+        recognition,
         &png,
         &output,
         options,
