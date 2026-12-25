@@ -254,8 +254,15 @@
       "txtToPdf": "TXT vers PDF",
       "markdownToPdf": "Markdown vers PDF",
       "htmlToPdf": "HTML vers PDF",
-      "officeBoundary": "Limite Office",
-      "docxUnsupported": "DOCX non pris en charge"
+      "docx": "Document Word (.docx)",
+      "docxSummary": "Le texte sélectionnable est exporté en paragraphes modifiables et les sauts de page sont conservés. Les images sont omises, et les tableaux et les mises en page complexes sont simplifiés. Lancez l’OCR sur les pages numérisées avant l’export. Les couches de texte masquées peuvent aussi être exportées.",
+      "docxSourceChanged": "Le document a changé. Rouvrez la fenêtre d’export vers Word.",
+      "docxSave": "Enregistrer une copie Word",
+      "docxSaved": "Copie Word enregistrée.",
+      "docxMissingText": "Pages sans texte sélectionnable : {count}. Lancez l’OCR sur les pages numérisées avant l’export pour récupérer davantage de texte.",
+      "docxNoText": "Aucun texte sélectionnable n’a été trouvé. Lancez l’OCR sur les pages numérisées avant l’export.",
+      "docxFailed": "Impossible d’enregistrer la copie Word.",
+      "docxNewFile": "Choisissez un nouveau fichier .docx."
     },
     "quick": {
       "leftPane": "Panneau de gauche",

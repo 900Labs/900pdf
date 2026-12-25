@@ -271,8 +271,15 @@
       "txtToPdf": "TXT ወደ PDF",
       "markdownToPdf": "Markdown ወደ PDF",
       "htmlToPdf": "HTML ወደ PDF",
-      "officeBoundary": "የOffice ገደቦች",
-      "docxUnsupported": "DOCX አይደገፍም"
+      "docx": "የWord ሰነድ (.docx)",
+      "docxSummary": "ሊመረጥ የሚችል ጽሑፍ ሊታረሙ በሚችሉ አንቀጾች መልክ ወደ ውጭ ይላካል፣ የገጽ መለያያዎችም ይጠበቃሉ። ምስሎች በቅጂው ውስጥ አይካተቱም። ሰንጠረዦችና ውስብስብ አቀማመጦች በቀላል መልክ ይወጣሉ። በቅኝት የተዘጋጁ ገጾች ላይ መጀመሪያ OCR ያስኪዱ። የተደበቁ የጽሑፍ ንብርብሮችም ሊካተቱ ይችላሉ።",
+      "docxSourceChanged": "ሰነዱ ተቀይሯል። የWord ቅጂ መላኪያውን እንደገና ይክፈቱ።",
+      "docxSave": "የWord ቅጂ አስቀምጥ",
+      "docxSaved": "የWord ቅጂው ተቀምጧል።",
+      "docxMissingText": "ሊመረጥ የሚችል ጽሑፍ የሌላቸው ገጾች፦ {count}። ተጨማሪ ጽሑፍ ለማካተት ከመላክዎ በፊት በቅኝት የተዘጋጁ ገጾች ላይ OCR ያስኪዱ።",
+      "docxNoText": "ሊመረጥ የሚችል ጽሑፍ አልተገኘም። ከመላክዎ በፊት በቅኝት የተዘጋጁ ገጾች ላይ OCR ያስኪዱ።",
+      "docxFailed": "የWord ቅጂውን ማስቀመጥ አልተቻለም።",
+      "docxNewFile": "አዲስ የ.docx ፋይል ይምረጡ።"
     },
     "quick": {
       "leftPane": "የግራ ክፍል",

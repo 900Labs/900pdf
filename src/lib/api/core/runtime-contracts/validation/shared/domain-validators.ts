@@ -74,7 +74,7 @@ import type {
   PdfTagTreeInspection,
   PdfTagTreeNode,
   PdfTableCsvExportResult,
-  PdfUnsupportedConversionResult,
+  PdfDocxExportResult,
   RecentFile,
   SearchResult,
   TextBounds,
@@ -866,14 +866,26 @@ export function isPdfOptimizationResult(value: unknown): value is PdfOptimizatio
   })
 }
 
-export function isPdfUnsupportedConversionResult(
-  value: unknown
-): value is PdfUnsupportedConversionResult {
-  return hasShape(value, {
-    outputPath: candidate => candidate === null || isString(candidate),
-    supported: isBoolean,
-    reason: isString,
-  })
+export function isPdfDocxExportResult(value: unknown): value is PdfDocxExportResult {
+  const isCount = (candidate: unknown): candidate is number =>
+    isNumber(candidate) && Number.isSafeInteger(candidate) && candidate >= 0
+  if (
+    !hasShape(value, {
+      outputPath: candidate => candidate === null || isString(candidate),
+      supported: isBoolean,
+      reason: isString,
+      pageCount: isCount,
+      pagesWithoutText: isCount,
+    })
+  )
+    return false
+  const result = value as unknown as PdfDocxExportResult
+  if (result.pagesWithoutText > result.pageCount) return false
+  return result.supported
+    ? typeof result.outputPath === 'string' &&
+        /\.docx$/i.test(result.outputPath) &&
+        result.pageCount > result.pagesWithoutText
+    : result.outputPath === null
 }
 
 function isNullableArrayOfNumbers(value: unknown): value is number[] | null {

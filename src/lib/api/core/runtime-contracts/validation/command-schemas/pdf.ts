@@ -78,7 +78,7 @@ import {
   isPdfSecurityOperationResult,
   isPdfTagTreeInspection,
   isPdfTableCsvExportResult,
-  isPdfUnsupportedConversionResult,
+  isPdfDocxExportResult,
 } from '../shared/domain-validators.js'
 
 function isPdfDirectObjectEdit(value: unknown): value is PdfDirectObjectEdit {
@@ -607,7 +607,7 @@ export const PDF_COMMAND_SCHEMAS = {
   export_pdf_to_docx: schemaFor<'export_pdf_to_docx'>(
     (value): value is ApiCommandArgs<'export_pdf_to_docx'> =>
       hasStrictShape(value, { docId: isString, outputPath: isString }),
-    isPdfUnsupportedConversionResult
+    isPdfDocxExportResult
   ),
   run_batch_job: schemaFor<'run_batch_job'>(
     (value): value is ApiCommandArgs<'run_batch_job'> =>

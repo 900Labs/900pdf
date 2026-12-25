@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from 'svelte'
   import PageEditor, { type PageEditorMode } from './toolbar/PageEditor.svelte'
   import SearchablePdf from './toolbar/SearchablePdf.svelte'
+  import WordExport from './toolbar/WordExport.svelte'
   import PasswordCopy, { type PasswordMode } from './toolbar/PasswordCopy.svelte'
   import type { OpenDocument } from '$lib/domain/document/contracts.js'
   import { save as saveDialog } from '@tauri-apps/plugin-dialog'
@@ -31,7 +32,6 @@
     exportDocumentImageBatch as runExportDocumentImageBatch,
     exportDocumentTablesCsv as runExportDocumentTablesCsv,
     exportDocumentTextFormat as runExportDocumentTextFormat,
-    exportPdfToDocxUnsupported as runExportPdfToDocxUnsupported,
     optimizeCurrentPdfLossless as runOptimizeCurrentPdfLossless,
     parsePrintPageRanges,
     printDocument,
@@ -168,7 +168,7 @@
   let isFlattening = $state<boolean>(false)
   let isOcrRunning = $state<boolean>(false)
   let copyDialog = $state.raw<{
-    mode: 'ocr' | PasswordMode | PageEditorMode
+    mode: 'ocr' | 'docx' | PasswordMode | PageEditorMode
     source: Pick<OpenDocument, 'docId' | 'fileName' | 'filePath' | 'pageCount' | 'currentPage'>
     opener: HTMLButtonElement | null
   } | null>(null)
@@ -251,10 +251,6 @@
 
   async function optimizeCurrentPdfLossless(): Promise<void> {
     await runOptimizeCurrentPdfLossless(createToolbarActionContext())
-  }
-
-  async function exportPdfToDocxUnsupported(): Promise<void> {
-    await runExportPdfToDocxUnsupported(createToolbarActionContext())
   }
 
   async function convertImageFilesToPdf(): Promise<void> {
@@ -1095,9 +1091,12 @@
     }
   }
 
-  function openCopyDialog(event: MouseEvent, mode: 'ocr' | PasswordMode | PageEditorMode): void {
+  function openCopyDialog(
+    event: MouseEvent,
+    mode: 'ocr' | 'docx' | PasswordMode | PageEditorMode
+  ): void {
     const active = documentStore.activeDocument
-    if (!active || isOcrRunning || copyDialog) return
+    if (!active || isOcrRunning || copyDialog || (mode === 'docx' && isExporting)) return
     if (mode === 'add' || mode === 'objects' || mode === 'replace') {
       if (!canEditPage || documentStore.isOpening) return
       onPageEditorChange?.(true)
@@ -1669,13 +1668,12 @@
           >
             {t('toolbar.export.htmlToPdf')}
           </button>
-          <span class="menu-heading">{t('toolbar.export.officeBoundary')}</span>
           <button
             class="menu-action"
-            onclick={exportPdfToDocxUnsupported}
+            onclick={event => openCopyDialog(event, 'docx')}
             disabled={!hasDoc || isExporting}
           >
-            {t('toolbar.export.docxUnsupported')}
+            {t('toolbar.export.docx')}
           </button>
         </section>
       </div>
@@ -1839,6 +1837,13 @@
     opener={copyDialog.opener}
     parsePages={parseStrictPageList}
     onclose={() => (copyDialog = null)}
+  />
+{:else if copyDialog?.mode === 'docx'}
+  <WordExport
+    source={copyDialog.source}
+    opener={copyDialog.opener}
+    onclose={() => (copyDialog = null)}
+    onBusyChange={busy => (isExporting = busy)}
   />
 {:else if copyDialog && (copyDialog.mode === 'add' || copyDialog.mode === 'objects' || copyDialog.mode === 'replace')}
   <PageEditor

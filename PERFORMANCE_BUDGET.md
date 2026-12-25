@@ -26,7 +26,7 @@
 
 - Direct runtime npm dependencies: `<= 6`.
 - Optional npm dependencies: `<= 8`.
-- Cross-platform Rust runtime dependencies: `<= 18`.
+- Cross-platform Rust runtime dependencies: `<= 19`.
   - macOS also directly references the same vendored Tao 0.38.0 that Tauri
     uses. Its termination callback protects unsaved forms on Dock Quit.
     This target-specific entry adds no new package or default features.
@@ -40,9 +40,14 @@
   - `rustybuzz` shapes text with the selected TrueType font. Its existing
     `unicode-script` dependency is used directly to check writing systems.
     These crates increase the native binary size. Font parsing and shaping run
-    only on a requested text edit. No fonts ship with the app. A saved copy
+    only on a requested text edit. The packaged OCR font is for searchable PDFs. A saved copy
     can grow by the size of the selected font.
-  - The current Rust runtime dependency set is budget-full at 18/18, so any new
+  - `zip` writes the small set of XML parts in editable DOCX exports.
+    Default features are disabled. The writer stores the generated text
+    uncompressed to avoid extra codecs and only runs on explicit export.
+    This adds native code and increases file size compared with compression.
+    Text is processed a page at a time to limit memory use on smaller systems.
+  - The current Rust runtime dependency set is budget-full at 19/19, so any new
     direct runtime crate requires removing another crate or documenting a budget
     policy update.
   - `lopdf` is allowed for PDF structure editing and encryption and should keep default features disabled.

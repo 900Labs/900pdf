@@ -537,6 +537,14 @@ NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR=1 NINEHUNDREDPDF_CHECK_OUTPUTS=1 npm run test
 
 The test checks every page of the office workflow, cropped page boxes, a saved highlight and pen stroke, a rotated filled form and redacted copies. It also runs the batch executable on generated PDFs and checks output contents, input preservation and both queue error modes. Native assertions verify Arabic and Japanese form values. The independent appearance check uses accented Latin text with the fixture's standard font.
 
+The independent checker opens the DOCX package and reads its XML.
+Ubuntu CI also requires LibreOffice Writer. It opens the exported file,
+renders it and saves a Writer copy. The test edits a paragraph there and
+renders again. Poppler checks the page order, accents, changed paragraph
+and blank middle page. Set `NINEHUNDREDPDF_REQUIRE_DOCX_READER=1` with the
+native command above to require this locally. The check looks for
+`libreoffice` or `soffice` on the executable search path.
+
 Both Playwright suites use a simulated desktop bridge. The print tests write PDFs through Chromium, then use Poppler to render all 112 sheets and a five-page selection and read text from rotated forms. They never submit a printer job. Install `pdfinfo`, `pdftoppm` and `pdftotext` locally for these checks. Ubuntu CI requires the tools.
 
 See the [constrained viewer test](docs/RELEASE.md#constrained-viewer-test) for offline desktop performance testing.

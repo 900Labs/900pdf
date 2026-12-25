@@ -19,15 +19,24 @@ async function openSample(
       const listeners = new Map<string, number>()
       let progress: ((event: unknown) => void) | undefined
       let finishOcr: ((value: unknown) => void) | undefined
+      let finishSave: ((path: string | null) => void) | undefined
       const savePaths = Array.isArray(results.workflowSavePaths)
         ? [...results.workflowSavePaths]
         : null
       const editOutcomes = Array.isArray(results.workflowEditOutcomes)
         ? [...results.workflowEditOutcomes]
         : null
+      const docxOutcomes = Array.isArray(results.workflowDocxOutcomes)
+        ? [...results.workflowDocxOutcomes]
+        : null
       Object.assign(window, {
         isTauri: true,
         workflowCalls: calls,
+        workflowFinishSave(path: string | null) {
+          if (!finishSave) throw new Error('No save dialog is pending')
+          finishSave(path)
+          finishSave = undefined
+        },
         workflowNativeEvent(event: string, payload?: unknown) {
           const handler = listeners.get(event)
           if (handler === undefined) throw new Error(`Missing listener: ${event}`)
@@ -93,13 +102,23 @@ async function openSample(
               if (outcome === 'reject') throw new Error('Synthetic save failure')
               return outcome
             }
+            if (command === 'export_pdf_to_docx' && docxOutcomes) {
+              const outcome = docxOutcomes.shift()
+              if (outcome === 'reject') throw new Error('Synthetic export failure')
+              return outcome
+            }
+            if (command === 'plugin:dialog|save' && results.workflowPendingSave) {
+              return new Promise(resolve => {
+                finishSave = resolve
+              })
+            }
             if (command === 'plugin:dialog|save' && savePaths) return savePaths.shift() ?? null
             if (Object.hasOwn(results, command)) return results[command]
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 4,
-                  pdfContractVersion: 5,
+                  commandContractVersion: 5,
+                  pdfContractVersion: 6,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
@@ -685,4 +704,134 @@ test('native open waits for the editor so its pending changes are not lost', asy
   await expect
     .poll(() => calls(page, 'open_file'))
     .toContainEqual({ path: 'Second.pdf', password: null })
+})
+
+async function openWordExport(page: Page) {
+  await page.getByRole('button', { name: 'Export', exact: true }).hover()
+  await page.getByRole('button', { name: 'Word document (.docx)', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Word document (.docx)' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText(
+    'Exports selectable text as editable paragraphs and keeps page breaks.'
+  )
+  return dialog
+}
+
+test('exports a selectable-text PDF to a Word copy', async ({ page }) => {
+  const outputPath = 'editable.docx'
+  await openSample(page, outputPath, {
+    workflowPageCount: 2,
+    export_pdf_to_docx: {
+      supported: true,
+      outputPath,
+      reason: '',
+      pageCount: 2,
+      pagesWithoutText: 0,
+    },
+  })
+  const dialog = await openWordExport(page)
+  await dialog.getByRole('button', { name: 'Save Word copy' }).click()
+  await expect.poll(() => calls(page, 'export_pdf_to_docx')).toEqual([{ docId: id, outputPath }])
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByText('Word copy saved.', { exact: true })).toBeVisible()
+  await expect
+    .poll(() => calls(page, 'plugin:dialog|save'))
+    .toMatchObject([{ options: { filters: [{ extensions: ['docx'] }] } }])
+})
+
+test('warns when a Word copy omits textless pages', async ({ page }) => {
+  const outputPath = 'mixed.docx'
+  await openSample(page, outputPath, {
+    workflowPageCount: 3,
+    export_pdf_to_docx: {
+      supported: true,
+      outputPath,
+      reason: '',
+      pageCount: 3,
+      pagesWithoutText: 1,
+    },
+  })
+  const dialog = await openWordExport(page)
+  await dialog.getByRole('button', { name: 'Save Word copy' }).click()
+  await expect(dialog.getByRole('status')).toContainText('Word copy saved.')
+  await expect(dialog.getByRole('alert')).toContainText('Pages without selectable text: 1.')
+  await expect(dialog.getByRole('alert')).toContainText('Run OCR')
+  await expect(dialog.getByRole('button', { name: 'Save Word copy' })).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+})
+
+test('reports a scanned PDF as unsupported without claiming a saved copy', async ({ page }) => {
+  await openSample(page, 'scan.docx', {
+    workflowPageCount: 2,
+    export_pdf_to_docx: {
+      supported: false,
+      outputPath: null,
+      reason: 'No selectable text.',
+      pageCount: 2,
+      pagesWithoutText: 2,
+    },
+  })
+  const dialog = await openWordExport(page)
+  await dialog.getByRole('button', { name: 'Save Word copy' }).click()
+  await expect(dialog.getByRole('alert')).toContainText(/OCR|text/i)
+  await expect(page.getByText('Word copy saved.', { exact: true })).toHaveCount(0)
+})
+
+test('a canceled, invalid or failed Word save does not claim success and can be retried', async ({
+  page,
+}) => {
+  const outputPath = 'saved.docx'
+  await openSample(page, outputPath, {
+    workflowSavePaths: [null, 'not-a-word-file.txt', 'failed.docx', outputPath],
+    workflowDocxOutcomes: [
+      'reject',
+      { supported: true, outputPath, reason: '', pageCount: 1, pagesWithoutText: 0 },
+    ],
+  })
+  const dialog = await openWordExport(page)
+  const save = dialog.getByRole('button', { name: 'Save Word copy' })
+  await save.click()
+  await expect(dialog).toBeVisible()
+  expect(await calls(page, 'export_pdf_to_docx')).toHaveLength(0)
+  await save.click()
+  await expect(dialog.getByRole('alert')).toContainText('Choose a new .docx file.')
+  expect(await calls(page, 'export_pdf_to_docx')).toHaveLength(0)
+  await save.click()
+  await expect(dialog.getByRole('alert')).toContainText('Could not save the Word copy.')
+  await expect(page.getByText('Word copy saved.', { exact: true })).toHaveCount(0)
+  await save.click()
+  await expect
+    .poll(() => calls(page, 'export_pdf_to_docx'))
+    .toEqual([
+      { docId: id, outputPath: 'failed.docx' },
+      { docId: id, outputPath },
+    ])
+  await expect(page.getByText('Word copy saved.', { exact: true })).toBeVisible()
+})
+
+test('does not export a stale document after switching tabs while the Word picker is open', async ({
+  page,
+}) => {
+  await openSample(page, null, { workflowPendingSave: true })
+  const dialog = await openWordExport(page)
+  await dialog.getByRole('button', { name: 'Save Word copy' }).click()
+  await expect.poll(() => calls(page, 'plugin:dialog|save')).toHaveLength(1)
+  await page.evaluate(() => {
+    ;(
+      window as Window & { workflowNativeEvent: (event: string, payload: string[]) => void }
+    ).workflowNativeEvent('desktop-open-paths', ['Second.pdf'])
+  })
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByText('The document changed. Open Word export again.')).toBeVisible()
+  await page.evaluate(() => {
+    ;(window as Window & { workflowFinishSave: (path: string) => void }).workflowFinishSave(
+      'stale.docx'
+    )
+  })
+  await expect(page.getByRole('tab', { name: 'Second.pdf' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  expect(await calls(page, 'export_pdf_to_docx')).toHaveLength(0)
 })

@@ -271,8 +271,15 @@
       "txtToPdf": "TXT to PDF",
       "markdownToPdf": "Markdown to PDF",
       "htmlToPdf": "HTML to PDF",
-      "officeBoundary": "Office boundary",
-      "docxUnsupported": "DOCX unsupported"
+      "docx": "Word document (.docx)",
+      "docxSummary": "Exports selectable text as editable paragraphs and keeps page breaks. It omits images and simplifies tables and complex layouts. Run OCR on scans first. Hidden text layers can be included.",
+      "docxSourceChanged": "The document changed. Open Word export again.",
+      "docxSave": "Save Word copy",
+      "docxSaved": "Word copy saved.",
+      "docxMissingText": "Pages without selectable text: {count}. Run OCR on scanned pages before exporting for more complete text.",
+      "docxNoText": "No selectable text was found. Run OCR on scanned pages before exporting.",
+      "docxFailed": "Could not save the Word copy.",
+      "docxNewFile": "Choose a new .docx file."
     },
     "quick": {
       "leftPane": "Left pane",

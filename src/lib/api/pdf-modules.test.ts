@@ -234,9 +234,11 @@ describe('pdf split API modules', () => {
         warnings: [],
       })
       .mockResolvedValueOnce({
-        outputPath: null,
-        supported: false,
-        reason: 'PDF-to-DOCX reconstruction is unsupported.',
+        outputPath: 'editable.docx',
+        supported: true,
+        reason: 'Saved the editable DOCX copy.',
+        pageCount: 1,
+        pagesWithoutText: 0,
       })
       .mockResolvedValueOnce('/tmp/doc.txt')
       .mockResolvedValueOnce('/tmp/ocr.txt')
@@ -305,7 +307,7 @@ describe('pdf split API modules', () => {
     })
     await exportPdfToDocx({
       docId: 'd1',
-      outputPath: '/tmp/source.docx',
+      outputPath: 'editable.docx',
     })
     await exportText('d1', '/tmp/doc.txt')
     await exportOcrText({
@@ -419,7 +421,7 @@ describe('pdf split API modules', () => {
     })
     expect(mockedInvoke).toHaveBeenNthCalledWith(20, 'export_pdf_to_docx', {
       docId: 'd1',
-      outputPath: '/tmp/source.docx',
+      outputPath: 'editable.docx',
     })
     expect(mockedInvoke).toHaveBeenNthCalledWith(21, 'export_text', {
       docId: 'd1',

@@ -954,6 +954,201 @@ describe('Toolbar searchable PDF', () => {
   })
 })
 
+describe('Toolbar Word export', () => {
+  beforeEach(() => {
+    Object.assign(documentStoreMock.activeDocument, { filePath: 'source.pdf' })
+    saveDialogMock.mockResolvedValue('copy.docx')
+    pdfApiMocks.exportPdfToDocx.mockResolvedValue({
+      supported: true,
+      outputPath: 'copy.docx',
+      reason: '',
+      pageCount: 3,
+      pagesWithoutText: 0,
+    })
+  })
+
+  async function editor() {
+    const component = mountToolbar()
+    findButton('toolbar.export.docx').click()
+    await tick()
+    expect(document.querySelector('dialog[open]')).not.toBeNull()
+    expect(document.querySelector('#word-export-summary')?.textContent).toBe(
+      'toolbar.export.docxSummary'
+    )
+    return component
+  }
+
+  it('saves a new Word file and reports success only for the chosen output', async () => {
+    const component = await editor()
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    expect(saveDialogMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        defaultPath: 'source.docx',
+        filters: [{ name: 'toolbar.export.docx', extensions: ['docx'] }],
+      })
+    )
+    expect(pdfApiMocks.exportPdfToDocx).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      outputPath: 'copy.docx',
+    })
+    expect(toastStoreMock.toastSuccess).toHaveBeenCalledWith('toolbar.export.docxSaved')
+    expect(document.querySelector('dialog')).toBeNull()
+    await unmount(component)
+  })
+
+  it('retains the partial-coverage warning until dismissed', async () => {
+    pdfApiMocks.exportPdfToDocx.mockResolvedValueOnce({
+      supported: true,
+      outputPath: 'copy.docx',
+      reason: '',
+      pageCount: 3,
+      pagesWithoutText: 1,
+    })
+    const component = await editor()
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe(
+      'toolbar.export.docxMissingText'
+    )
+    expect(document.querySelector('[role=status]')?.textContent).toBe('toolbar.export.docxSaved')
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    findButton('actions.close').click()
+    await tick()
+    expect(document.querySelector('dialog')).toBeNull()
+    await unmount(component)
+  })
+
+  it('handles picker cancellation, bad extensions, no selectable text, and mismatched output safely', async () => {
+    const component = await editor()
+    saveDialogMock.mockResolvedValueOnce(null).mockResolvedValueOnce('copy.txt')
+    const saveCopy = findButton('toolbar.export.docxSave')
+    saveCopy.click()
+    await flushPromises()
+    expect(saveCopy.disabled).toBe(false)
+    saveCopy.click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.export.docxNewFile')
+    expect(pdfApiMocks.exportPdfToDocx).not.toHaveBeenCalled()
+    pdfApiMocks.exportPdfToDocx.mockResolvedValueOnce({
+      supported: false,
+      outputPath: null,
+      reason: 'native detail',
+      pageCount: 3,
+      pagesWithoutText: 3,
+    })
+    saveCopy.click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.export.docxNoText')
+    pdfApiMocks.exportPdfToDocx.mockResolvedValueOnce({
+      supported: true,
+      outputPath: 'other.docx',
+      reason: '',
+      pageCount: 3,
+      pagesWithoutText: 0,
+    })
+    saveCopy.click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.export.docxFailed')
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('prevents concurrent saves and ignores a late result after a tab switch', async () => {
+    let notify!: (id: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return () => {}
+    })
+    let finish!: (value: unknown) => void
+    pdfApiMocks.exportPdfToDocx.mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+    const component = await editor()
+    const saveCopy = findButton('toolbar.export.docxSave')
+    saveCopy.click()
+    saveCopy.click()
+    await flushPromises()
+    expect(pdfApiMocks.exportPdfToDocx).toHaveBeenCalledOnce()
+    expect(saveCopy.disabled).toBe(true)
+    notify('doc-2')
+    notify('doc-1')
+    await flushPromises()
+    expect(document.querySelector('dialog')).toBeNull()
+    expect(findButton('toolbar.export.docx').disabled).toBe(true)
+    finish({
+      supported: true,
+      outputPath: 'copy.docx',
+      reason: '',
+      pageCount: 3,
+      pagesWithoutText: 0,
+    })
+    await flushPromises()
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    expect(findButton('toolbar.export.docx').disabled).toBe(false)
+    await unmount(component)
+  })
+
+  it('only opens one save picker and permits retry after cancel', async () => {
+    let finish!: (value: string | null) => void
+    saveDialogMock.mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+    const component = await editor()
+    const saveCopy = findButton('toolbar.export.docxSave')
+    saveCopy.click()
+    saveCopy.click()
+    await flushPromises()
+    expect(saveDialogMock).toHaveBeenCalledOnce()
+    expect(pdfApiMocks.exportPdfToDocx).not.toHaveBeenCalled()
+    finish(null)
+    await flushPromises()
+    expect(saveCopy.disabled).toBe(false)
+    await unmount(component)
+  })
+
+  it('rejects a changed source identity during the picker and keeps native errors private', async () => {
+    const component = await editor()
+    saveDialogMock.mockImplementationOnce(async () => {
+      Object.assign(documentStoreMock.activeDocument, { filePath: 'changed.pdf' })
+      return 'copy.docx'
+    })
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    expect(pdfApiMocks.exportPdfToDocx).not.toHaveBeenCalled()
+    expect(toastStoreMock.toastError).toHaveBeenCalledWith('toolbar.export.docxSourceChanged')
+    await unmount(component)
+
+    Object.assign(documentStoreMock.activeDocument, { filePath: 'source.pdf' })
+    const next = await editor()
+    pdfApiMocks.exportPdfToDocx.mockRejectedValueOnce(new Error('private detail'))
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.export.docxFailed')
+    expect(document.body.textContent).not.toContain('private detail')
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    await unmount(next)
+  })
+
+  it('does not export if the tab switches away and back while choosing a path', async () => {
+    let notify!: (id: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return () => {}
+    })
+    saveDialogMock.mockImplementationOnce(async () => {
+      notify('doc-2')
+      notify('doc-1')
+      return 'copy.docx'
+    })
+    const component = await editor()
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    expect(pdfApiMocks.exportPdfToDocx).not.toHaveBeenCalled()
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    expect(toastStoreMock.toastError).toHaveBeenCalledWith('toolbar.export.docxSourceChanged')
+    await unmount(component)
+  })
+})
+
 describe('Toolbar password copies', () => {
   const outputPath = 'copy.pdf'
   const userPassword = crypto.randomUUID()

@@ -264,7 +264,9 @@ describe('PDF command schemas', () => {
       PDF_COMMAND_SCHEMAS.export_pdf_to_docx.result({
         outputPath: null,
         supported: false,
-        reason: 'PDF-to-DOCX reconstruction is unsupported.',
+        reason: 'No selectable text.',
+        pageCount: 2,
+        pagesWithoutText: 2,
       })
     ).toBe(true)
   })
