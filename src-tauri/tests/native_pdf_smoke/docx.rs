@@ -13,13 +13,16 @@ pub(super) fn run(state: tauri::State<'_, AppState>, dir: &Path, image_only: &Pa
         &source,
         &[
             &[
-                (24, 710, b"Export sample"),
-                (12, 672, b"R\xe9sum\xe9 \xc5ngstr\xf6m & <tag>."),
-                (12, 638, b"First page paragraph."),
-                (12, 770, HIDDEN),
+                (24, 72, 710, b"Export sample"),
+                (12, 72, 672, b"R\xe9sum\xe9 \xc5ngstr\xf6m & <tag>."),
+                (12, 72, 638, b"First page paragraph."),
+                (12, 72, 770, HIDDEN),
             ],
             &[],
-            &[(24, 710, b"Final page"), (12, 672, b"Second text page.")],
+            &[
+                (24, 72, 710, b"Final page"),
+                (12, 72, 672, b"Second text page."),
+            ],
         ],
     );
     let original = fs::read(&source).unwrap();
@@ -59,7 +62,10 @@ pub(super) fn run(state: tauri::State<'_, AppState>, dir: &Path, image_only: &Pa
     let entirely_hidden = dir.join("docx-cropped-only.pdf");
     write_fixture(
         &entirely_hidden,
-        &[&[(12, 770, HIDDEN), (14, 748, b"CROSSING CROP MARKER")]],
+        &[&[
+            (12, 72, 770, HIDDEN),
+            (14, 72, 748, b"CROSSING CROP MARKER"),
+        ]],
     );
     for (path, count) in [(image_only, 2), (entirely_hidden.as_path(), 1)] {
         let empty = open(path);
@@ -128,7 +134,122 @@ pub(super) fn run(state: tauri::State<'_, AppState>, dir: &Path, image_only: &Pa
     assert_eq!(fs::read(&source).unwrap(), original);
     file::close_document(state.clone(), embedded.doc_id).unwrap();
     file::close_document(state.clone(), opened.doc_id).unwrap();
+    check_layout(state.clone(), dir);
     check_searchable_ocr(state, dir);
+}
+
+fn check_layout(state: tauri::State<'_, AppState>, dir: &Path) {
+    let source = dir.join("docx-layout-source.pdf");
+    let output = dir.join("docx-layout.docx");
+    write_fixture(
+        &source,
+        &[
+            &[
+                // Draw the two columns in alternating source order.
+                (24, 150, 710, b"Layout field report and notes"),
+                (12, 72, 651, b"ALPHA LEFT"),
+                (12, 330, 651, b"DELTA RIGHT"),
+                (12, 72, 620, b"BRAVO LEFT"),
+                (12, 330, 620, b"ECHO RIGHT"),
+                (12, 72, 589, b"CHARLIE LEFT"),
+                (12, 330, 589, b"FOXTROT RIGHT"),
+                (12, 200, 115, b"End of the layout field report"),
+                (12, 72, 770, b"Hidden layout marker."),
+            ],
+            &[
+                // The first visible content on page two is an aligned table.
+                (12, 72, 710, b"Item"),
+                (12, 245, 710, b"Region"),
+                (12, 403, 710, b"Count"),
+                (12, 72, 690, b"R\xe9sum\xe9"),
+                (12, 245, 690, b"\xc5ngstr\xf6m"),
+                (12, 403, 690, b"12"),
+                (12, 72, 670, b"Paper & ink"),
+                (12, 245, 670, b"<North>"),
+                (12, 403, 670, b"7"),
+                (12, 72, 650, b"Folder"),
+                (12, 245, 650, b"South"),
+                (12, 403, 650, b"3"),
+                (12, 72, 584, b"Table notes remain editable."),
+            ],
+            &[
+                // The staggered, uneven lanes are ordinary prose.
+                (12, 72, 700, b"Ambiguous lead."),
+                (12, 245, 700, b"One staggered phrase."),
+                (12, 338, 680, b"Another shifted phrase."),
+                (12, 116, 643, b"Plain final sentence."),
+            ],
+            &[],
+        ],
+    );
+    let original = fs::read(&source).unwrap();
+    assert!(LopdfDocument::load(&source)
+        .unwrap()
+        .extract_text(&[1])
+        .unwrap()
+        .contains("Hidden layout marker."));
+
+    let opened = file::open_file(state.clone(), path_string(&source), None).unwrap();
+    let result =
+        export::export_pdf_to_docx(state.clone(), opened.doc_id.clone(), path_string(&output))
+            .unwrap();
+    assert!(result.supported, "{}", result.reason);
+    assert_eq!(result.output_path, Some(path_string(&output)));
+    assert_eq!(result.page_count, 4);
+    assert_eq!(result.pages_without_text, 1);
+
+    let xml = docx_document_xml(&fs::read(&output).unwrap());
+    let tables = regex::Regex::new(r"(?s)<w:tbl>(.*?)</w:tbl>").unwrap();
+    let tables: Vec<_> = tables.captures_iter(&xml).collect();
+    assert_eq!(tables.len(), 1);
+    let rows = regex::Regex::new(r"(?s)<w:tr>(.*?)</w:tr>").unwrap();
+    let cells = regex::Regex::new(r"(?s)<w:tc>(.*?)</w:tc>").unwrap();
+    let values: Vec<Vec<_>> = rows
+        .captures_iter(&tables[0][1])
+        .map(|row| {
+            cells
+                .captures_iter(&row[1])
+                .map(|cell| {
+                    let paragraphs = paragraphs_from_xml(&cell[1]);
+                    assert_eq!(paragraphs.len(), 1);
+                    paragraphs.into_iter().next().unwrap().2
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        values,
+        [
+            ["Item", "Region", "Count"],
+            ["Résumé", "Ångström", "12"],
+            ["Paper & ink", "<North>", "7"],
+            ["Folder", "South", "3"],
+        ]
+    );
+
+    let paragraphs = paragraphs_from_xml(&xml);
+    assert_eq!(
+        paragraphs[0],
+        (true, false, "Layout field report and notes".into())
+    );
+    let mut pages = vec![Vec::new()];
+    for (_, page_break, text) in &paragraphs {
+        if *page_break {
+            pages.push(Vec::new());
+        }
+        pages.last_mut().unwrap().extend(text.split_whitespace());
+    }
+    assert_eq!(
+        pages.iter().map(|page| page.join(" ")).collect::<Vec<_>>(),
+        [
+            "Layout field report and notes ALPHA LEFT BRAVO LEFT CHARLIE LEFT DELTA RIGHT ECHO RIGHT FOXTROT RIGHT End of the layout field report",
+            "Item Region Count Résumé Ångström 12 Paper & ink <North> 7 Folder South 3 Table notes remain editable.",
+            "Ambiguous lead. One staggered phrase. Another shifted phrase. Plain final sentence.",
+            "",
+        ]
+    );
+    assert_eq!(fs::read(&source).unwrap(), original);
+    file::close_document(state, opened.doc_id).unwrap();
 }
 
 fn check_searchable_ocr(state: tauri::State<'_, AppState>, dir: &Path) {
@@ -173,6 +294,10 @@ fn check_searchable_ocr(state: tauri::State<'_, AppState>, dir: &Path) {
 }
 
 fn docx_paragraphs(docx: &[u8]) -> Vec<(bool, bool, String)> {
+    paragraphs_from_xml(&docx_document_xml(docx))
+}
+
+fn docx_document_xml(docx: &[u8]) -> String {
     let mut archive = zip::ZipArchive::new(Cursor::new(docx)).unwrap();
     let mut xml = String::new();
     archive
@@ -180,16 +305,21 @@ fn docx_paragraphs(docx: &[u8]) -> Vec<(bool, bool, String)> {
         .unwrap()
         .read_to_string(&mut xml)
         .unwrap();
+    xml
+}
+
+fn paragraphs_from_xml(xml: &str) -> Vec<(bool, bool, String)> {
     let paragraphs = regex::Regex::new(r"(?s)<w:p>(.*?)</w:p>").unwrap();
-    let text = regex::Regex::new(r"<w:t(?: [^>]*)?>([^<]*)</w:t>").unwrap();
+    let text = regex::Regex::new(r"<w:t(?: [^>]*)?>([^<]*)</w:t>|<w:(?:br|tab)/>").unwrap();
     paragraphs
-        .captures_iter(&xml)
+        .captures_iter(xml)
         .map(|paragraph| {
             let content = &paragraph[1];
             let text = text
                 .captures_iter(content)
                 .map(|run| {
-                    run[1]
+                    run.get(1)
+                        .map_or(" ", |text| text.as_str())
                         .replace("&lt;", "<")
                         .replace("&gt;", ">")
                         .replace("&amp;", "&")
@@ -220,7 +350,7 @@ fn check_docx(docx: &[u8]) {
     );
 }
 
-type Line<'a> = (i32, i32, &'a [u8]);
+type Line<'a> = (i32, i32, i32, &'a [u8]);
 
 fn write_fixture(path: &Path, page_lines: &[&[Line<'_>]]) {
     let mut pdf = LopdfDocument::with_version("1.5");
@@ -231,11 +361,11 @@ fn write_fixture(path: &Path, page_lines: &[&[Line<'_>]]) {
     let mut kids = Vec::new();
     for lines in page_lines {
         let mut operations = Vec::new();
-        for &(size, y, text) in *lines {
+        for &(size, x, y, text) in *lines {
             operations.extend([
                 Operation::new("BT", vec![]),
                 Operation::new("Tf", vec![Object::Name(b"F1".to_vec()), size.into()]),
-                Operation::new("Td", vec![72.into(), y.into()]),
+                Operation::new("Td", vec![x.into(), y.into()]),
                 Operation::new("Tj", vec![Object::string_literal(text)]),
                 Operation::new("ET", vec![]),
             ]);

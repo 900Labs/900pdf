@@ -734,7 +734,11 @@ async function openWordExport(page: Page) {
   const dialog = page.getByRole('dialog', { name: 'Word document (.docx)' })
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText(
-    'Exports selectable text as editable paragraphs and keeps page breaks.'
+    'With clear left-to-right text, it tries to read two-column pages left column first and create editable tables from simple aligned rows.'
+  )
+  await expect(dialog).toContainText('Images are omitted and complex layouts may be simplified.')
+  await expect(dialog).toContainText(
+    'Hidden text layers can be included. Run OCR on scans first. Review the result.'
   )
   return dialog
 }

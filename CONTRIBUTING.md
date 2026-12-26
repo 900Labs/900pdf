@@ -544,7 +544,9 @@ The independent checker opens the DOCX package and reads its XML.
 Ubuntu CI also requires LibreOffice Writer. It opens the exported file,
 renders it and saves a Writer copy. The test edits a paragraph there and
 renders again. Poppler checks the page order, accents, changed paragraph
-and blank middle page. Set `NINEHUNDREDPDF_REQUIRE_DOCX_READER=1` with the
+and blank middle page. The layout tests check that two columns read in
+sequence and that editing one table cell leaves the other values intact.
+Set `NINEHUNDREDPDF_REQUIRE_DOCX_READER=1` with the
 native command above to require this locally. The check looks for
 `libreoffice` or `soffice` on the executable search path.
 

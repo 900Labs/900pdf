@@ -3,6 +3,7 @@ use std::io::{self, BufWriter, Seek, Write};
 
 use zip::{result::ZipError, write::SimpleFileOptions, CompressionMethod, DateTime, ZipWriter};
 
+use super::layout::{MAX_TABLE_COLUMNS, MAX_TABLE_ROWS};
 use crate::utils::error::{AppError, AppResult};
 
 const CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -50,6 +51,18 @@ const STYLES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 const DOCUMENT: &str = "word/document.xml";
 const DOCUMENT_START: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#;
+const TABLE_STYLE: &[u8] = br#"<w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>
+<w:top w:val="single" w:sz="4"/><w:left w:val="single" w:sz="4"/>
+<w:bottom w:val="single" w:sz="4"/><w:right w:val="single" w:sz="4"/>
+<w:insideH w:val="single" w:sz="4"/><w:insideV w:val="single" w:sz="4"/>
+</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar>
+<w:top w:w="60" w:type="dxa"/><w:left w:w="100" w:type="dxa"/>
+<w:bottom w:w="60" w:type="dxa"/><w:right w:w="100" w:type="dxa"/>
+</w:tblCellMar></w:tblPr>"#;
+const TABLE_SEPARATOR_PROPERTIES: &[u8] =
+    br#"<w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/>
+<w:rPr><w:sz w:val="2"/></w:rPr></w:pPr></w:p>"#;
+const TABLE_GRID_WIDTH_TWIPS: usize = 9_000;
 
 const STATIC_PARTS: &[(&str, &str)] = &[
     ("[Content_Types].xml", CONTENT_TYPES),
@@ -67,6 +80,7 @@ pub(super) enum ParagraphStyle {
 pub(super) struct DocxPackage<W: Write + Seek> {
     zip: ZipWriter<BufWriter<W>>,
     page_break_before: bool,
+    previous_table: bool,
 }
 
 impl<W: Write + Seek> DocxPackage<W> {
@@ -87,19 +101,26 @@ impl<W: Write + Seek> DocxPackage<W> {
         Ok(Self {
             zip,
             page_break_before: false,
+            previous_table: false,
         })
     }
 
     pub(super) fn write_paragraph(&mut self, text: &str, style: ParagraphStyle) -> AppResult<()> {
         let heading = matches!(style, ParagraphStyle::Heading);
+        // Headings already have space above them in their paragraph style.
+        let space_after_table =
+            self.previous_table && !self.page_break_before && !heading && !text.is_empty();
         self.zip.write_all(b"<w:p>")?;
-        if heading || self.page_break_before {
+        if heading || self.page_break_before || space_after_table {
             self.zip.write_all(b"<w:pPr>")?;
             if heading {
                 self.zip.write_all(br#"<w:pStyle w:val="Heading1"/>"#)?;
             }
             if self.page_break_before {
                 self.zip.write_all(b"<w:pageBreakBefore/>")?;
+            }
+            if space_after_table {
+                self.zip.write_all(br#"<w:spacing w:before="80"/>"#)?;
             }
             self.zip.write_all(b"</w:pPr>")?;
         }
@@ -110,6 +131,51 @@ impl<W: Write + Seek> DocxPackage<W> {
         }
         self.zip.write_all(b"</w:p>")?;
         self.page_break_before = false;
+        self.previous_table = false;
+        Ok(())
+    }
+
+    pub(super) fn write_table(&mut self, rows: &[Vec<String>]) -> AppResult<()> {
+        let columns = rows.first().map_or(0, Vec::len);
+        if !(2..=MAX_TABLE_COLUMNS).contains(&columns)
+            || !(2..=MAX_TABLE_ROWS).contains(&rows.len())
+            || rows.iter().any(|row| row.len() != columns)
+        {
+            return Err(AppError::InvalidInput(
+                "Could not write an editable DOCX table with these dimensions.".into(),
+            ));
+        }
+        if self.page_break_before || self.previous_table {
+            // A small paragraph carries the page break outside any cell. It
+            // also keeps two consecutive tables separate in Word.
+            self.zip.write_all(b"<w:p><w:pPr><w:keepNext/>")?;
+            if self.page_break_before {
+                self.zip.write_all(b"<w:pageBreakBefore/>")?;
+            }
+            self.zip.write_all(TABLE_SEPARATOR_PROPERTIES)?;
+            self.page_break_before = false;
+            self.previous_table = false;
+        }
+
+        let column_width = TABLE_GRID_WIDTH_TWIPS / columns;
+        self.zip.write_all(b"<w:tbl>")?;
+        self.zip.write_all(TABLE_STYLE)?;
+        self.zip.write_all(b"<w:tblGrid>")?;
+        for _ in 0..columns {
+            write!(self.zip, r#"<w:gridCol w:w="{column_width}"/>"#)?;
+        }
+        self.zip.write_all(b"</w:tblGrid>")?;
+        for row in rows {
+            self.zip.write_all(b"<w:tr>")?;
+            for cell in row {
+                self.zip.write_all(b"<w:tc>")?;
+                self.write_paragraph(cell, ParagraphStyle::Body)?;
+                self.zip.write_all(b"</w:tc>")?;
+            }
+            self.zip.write_all(b"</w:tr>")?;
+        }
+        self.zip.write_all(b"</w:tbl>")?;
+        self.previous_table = true;
         Ok(())
     }
 
@@ -261,5 +327,93 @@ mod tests {
             "<w:p><w:pPr><w:pageBreakBefore/></w:pPr></w:p>",
             "<w:p><w:pPr><w:pageBreakBefore/></w:pPr></w:p></w:body></w:document>",
         )));
+    }
+
+    fn table() -> [Vec<String>; 2] {
+        [
+            vec!["Résumé & <stock>".into(), "".into()],
+            vec!["東京\t12\r\n units".into(), " A  B ".into()],
+        ]
+    }
+
+    fn tables_in_order() -> Cursor<Vec<u8>> {
+        let mut buffer = Cursor::new(Vec::new());
+        let mut docx = DocxPackage::new(&mut buffer).unwrap();
+        docx.write_paragraph("First page", ParagraphStyle::Heading)
+            .unwrap();
+        docx.write_page_break().unwrap();
+        docx.write_table(&table()).unwrap();
+        docx.write_table(&table()).unwrap();
+        docx.write_paragraph("After tables", ParagraphStyle::Body)
+            .unwrap();
+        docx.write_page_break().unwrap();
+        docx.write_paragraph("", ParagraphStyle::Body).unwrap();
+        docx.write_page_break().unwrap();
+        docx.write_table(&table()).unwrap();
+        docx.finish().unwrap();
+        buffer
+    }
+
+    #[test]
+    fn writes_editable_tables_and_keeps_adjacent_tables_and_page_breaks_separate() {
+        let bytes = tables_in_order();
+        assert_eq!(bytes.get_ref(), tables_in_order().get_ref());
+        let mut zip = ZipArchive::new(bytes).unwrap();
+        let mut document = String::new();
+        zip.by_name(DOCUMENT)
+            .unwrap()
+            .read_to_string(&mut document)
+            .unwrap();
+
+        assert_eq!(document.matches("<w:tbl>").count(), 3);
+        assert_eq!(document.matches("<w:tr>").count(), 6);
+        assert_eq!(document.matches("<w:tc>").count(), 12);
+        assert_eq!(document.matches("<w:pageBreakBefore/>").count(), 3);
+        assert_eq!(document.matches("</w:pPr></w:p><w:tbl>").count(), 3);
+        assert_eq!(document.matches("<w:tblCellMar>").count(), 3);
+        assert_eq!(
+            document
+                .matches(concat!(
+                    "<w:tblCellMar>\n",
+                    r#"<w:top w:w="60" w:type="dxa"/><w:left w:w="100" w:type="dxa"/>"#,
+                    "\n",
+                    r#"<w:bottom w:w="60" w:type="dxa"/><w:right w:w="100" w:type="dxa"/>"#,
+                    "\n</w:tblCellMar>",
+                ))
+                .count(),
+            3,
+        );
+        assert!(document.contains("</w:tbl><w:p><w:pPr><w:keepNext/><w:spacing "));
+        assert!(document.contains(concat!(
+            r#"<w:tr><w:tc><w:p><w:r><w:t xml:space="preserve">Résumé &amp; &lt;stock&gt;</w:t>"#,
+            "</w:r></w:p></w:tc><w:tc><w:p></w:p></w:tc></w:tr>",
+        )));
+        assert!(document.contains(concat!(
+            r#"東京</w:t><w:tab/><w:t xml:space="preserve">12</w:t><w:br/>"#,
+            r#"<w:t xml:space="preserve"> units</w:t>"#,
+        )));
+        assert_eq!(document.matches(r#"<w:spacing w:before="80"/>"#).count(), 1);
+        assert!(document.contains(concat!(
+            r#"</w:tbl><w:p><w:pPr><w:spacing w:before="80"/></w:pPr>"#,
+            r#"<w:r><w:t xml:space="preserve">After tables</w:t></w:r></w:p>"#,
+        )));
+    }
+
+    #[test]
+    fn rejects_ragged_empty_or_oversized_tables() {
+        let mut docx = DocxPackage::new(Cursor::new(Vec::new())).unwrap();
+        let oversized_row = vec![String::new(); MAX_TABLE_COLUMNS + 1];
+        let oversized_table = vec![vec![String::new(); 2]; MAX_TABLE_ROWS + 1];
+        assert!(docx.write_table(&[]).is_err());
+        assert!(docx.write_table(&[vec!["one".into()]]).is_err());
+        assert!(docx
+            .write_table(&[vec!["one".into(), "two".into()], vec![]])
+            .is_err());
+        assert!(docx
+            .write_table(&[oversized_row.clone(), oversized_row])
+            .is_err());
+        assert!(docx.write_table(&oversized_table).is_err());
+        docx.write_table(&table()).unwrap();
+        docx.finish().unwrap();
     }
 }

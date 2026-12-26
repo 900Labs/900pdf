@@ -740,7 +740,7 @@ fn write_optimized_pdf(
     })
 }
 
-/// Save selectable text in a new editable DOCX with best-effort paragraph structure.
+/// Save selectable text in a new editable DOCX with best-effort paragraphs and simple tables.
 #[tauri::command(async)]
 pub fn export_pdf_to_docx(
     state: tauri::State<'_, AppState>,
