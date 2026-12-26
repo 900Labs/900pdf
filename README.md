@@ -40,7 +40,11 @@ Choose **Export → Word document (.docx)** and save to a new file. 900PDF turns
 
 Check the picture count after saving. The export can include up to 128 pictures, with a limit of 8 MiB per picture and 32 MiB in total. Large or complex pages can reach the processing limits earlier. Compare the reading order, picture placement and cell values with the original. Word may reflow the text. Rotated pages, right-to-left text and OCR-only pages use the simpler paragraph export. Uneven rows, merged cells and complex layouts can become ordinary paragraphs. Complex artwork may be omitted.
 
-Use an unencrypted PDF with at most 1,000 pages and a file size of up to 256 MiB. For scans, save a searchable PDF first and open that copy. Pages without selectable text stay blank. A document with no extractable text produces no Word file. Hidden text layers can be included. Review the exported file before sharing it and apply redactions to the PDF first.
+900PDF skips invisible text layers by default. For a searchable scan, choose **Include existing invisible text layers (such as OCR)** to use the recognized words. If the scan has no text layer, use **OCR → Save searchable PDF** first and open that copy.
+
+Even with the option off, text covered by other artwork or hidden by a clipping path may appear in Word. Apply redactions to the PDF first and review the Word file before sharing it.
+
+Use an unencrypted PDF with at most 1,000 pages and a file size of up to 256 MiB. Pages without eligible text stay blank. If no pages have eligible text, 900PDF saves no Word file.
 
 ### Checking an archival PDF
 

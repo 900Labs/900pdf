@@ -5,6 +5,8 @@ use std::io::Read;
 
 #[path = "docx/pictures.rs"]
 mod pictures;
+#[path = "docx/visibility.rs"]
+mod visibility;
 
 const HIDDEN: &[u8] = b"Hidden crop marker.";
 
@@ -266,28 +268,37 @@ fn check_searchable_ocr(state: tauri::State<'_, AppState>, dir: &Path) {
     }
     let original = fs::read(&source).unwrap();
     let output = dir.join("docx-ocr.docx");
+    let default_output = dir.join("docx-ocr-default.docx");
     let opened = file::open_file(state.clone(), path_string(&source), None).unwrap();
-    let result =
-        export::export_pdf_to_docx(state.clone(), opened.doc_id.clone(), path_string(&output))
-            .unwrap();
+    let default = export::export_pdf_to_docx(
+        state.clone(),
+        opened.doc_id.clone(),
+        path_string(&default_output),
+    )
+    .unwrap();
+    assert!(default.supported, "{}", default.reason);
+    assert_eq!(default.output_path, Some(path_string(&default_output)));
+    assert_eq!(default.page_count, 6);
+    assert_eq!(default.pages_without_text, 5);
+    assert_eq!(default.picture_count, 0);
+    let default_docx = fs::read(&default_output).unwrap();
+    visibility::assert_package_excludes(&default_docx, &["OFFLINE", "READING TEST"]);
+    assert_eq!(page_texts(&default_docx), ["ON FILE", "", "", "", "", ""]);
+
+    let result = export::export_pdf_to_docx_with_options(
+        state.clone(),
+        opened.doc_id.clone(),
+        path_string(&output),
+        true,
+    )
+    .unwrap();
     assert!(result.supported, "{}", result.reason);
     assert_eq!(result.output_path, Some(path_string(&output)));
     assert_eq!(result.page_count, 6);
     assert_eq!(result.pages_without_text, 1);
     assert_eq!(result.picture_count, 0);
-    let mut pages = vec![Vec::new()];
-    for (_, page_break, text) in docx_paragraphs(&fs::read(&output).unwrap()) {
-        if page_break {
-            pages.push(Vec::new());
-        }
-        pages.last_mut().unwrap().push(text);
-    }
-    let pages: Vec<_> = pages
-        .iter()
-        .map(|paragraphs| paragraphs.join(" "))
-        .collect();
     assert_eq!(
-        pages,
+        page_texts(&fs::read(&output).unwrap()),
         [
             "ON FILE",
             "OFFLINE READING TEST",
@@ -299,6 +310,20 @@ fn check_searchable_ocr(state: tauri::State<'_, AppState>, dir: &Path) {
     );
     assert_eq!(fs::read(&source).unwrap(), original);
     file::close_document(state, opened.doc_id).unwrap();
+}
+
+fn page_texts(docx: &[u8]) -> Vec<String> {
+    let mut pages = vec![Vec::new()];
+    for (_, page_break, text) in docx_paragraphs(docx) {
+        if page_break {
+            pages.push(Vec::new());
+        }
+        pages.last_mut().unwrap().push(text);
+    }
+    pages
+        .iter()
+        .map(|paragraphs| paragraphs.join(" ").trim().to_owned())
+        .collect()
 }
 
 fn docx_paragraphs(docx: &[u8]) -> Vec<(bool, bool, String)> {

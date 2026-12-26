@@ -406,7 +406,7 @@ export interface PdfApiCommandMap {
     result: PdfOptimizationResult
   }
   export_pdf_to_docx: {
-    args: { docId: string; outputPath: string }
+    args: { docId: string; outputPath: string; includeHiddenText?: boolean }
     result: PdfDocxExportResult
   }
   inspect_pdf_signatures: {

@@ -51,6 +51,27 @@ describe('pdf API command client', () => {
     })
   })
 
+  it('passes the hidden-text Word opt-in unchanged and omits it by default', async () => {
+    const result = {
+      supported: true,
+      outputPath: 'copy.docx',
+      reason: '',
+      pageCount: 1,
+      pagesWithoutText: 0,
+      pictureCount: 0,
+    }
+    const runner = vi.fn(async () => result)
+    const client = createPdfApiClient(runner as ApiCommandRunner)
+    const request = { docId: 'doc-1', outputPath: 'copy.docx' }
+    await client.exportPdfToDocx(request)
+    await client.exportPdfToDocx({ ...request, includeHiddenText: true })
+    expect(runner).toHaveBeenNthCalledWith(1, 'export_pdf_to_docx', request)
+    expect(runner).toHaveBeenNthCalledWith(2, 'export_pdf_to_docx', {
+      ...request,
+      includeHiddenText: true,
+    })
+  })
+
   it('inspects signatures with only the requested document ID', async () => {
     const result = {
       status: 'checked',

@@ -166,8 +166,8 @@ async function openSample(
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 13,
-                  pdfContractVersion: 14,
+                  commandContractVersion: 14,
+                  pdfContractVersion: 15,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
@@ -1166,7 +1166,7 @@ async function openWordExport(page: Page) {
     'On simple pages with selectable text and no rotation, separate pictures may be included. Other images are skipped. Complex layouts may change.'
   )
   await expect(dialog).toContainText(
-    'Hidden text layers can be included. Run OCR on scans first. Review the result.'
+    'Invisible text layers are skipped by default. Run OCR on scans first. Review the result.'
   )
   return dialog
 }
@@ -1185,6 +1185,9 @@ test('exports a selectable-text PDF to a Word copy', async ({ page }) => {
     },
   })
   const dialog = await openWordExport(page)
+  await expect(
+    dialog.getByRole('checkbox', { name: 'Include existing invisible text layers (such as OCR)' })
+  ).not.toBeChecked()
   await dialog.getByRole('button', { name: 'Save Word copy' }).click()
   await expect.poll(() => calls(page, 'export_pdf_to_docx')).toEqual([{ docId: id, outputPath }])
   await expect(dialog.getByRole('status')).toContainText('Word copy saved.')
@@ -1213,11 +1216,123 @@ test('warns when a Word copy omits textless pages', async ({ page }) => {
   await dialog.getByRole('button', { name: 'Save Word copy' }).click()
   await expect(dialog.getByRole('status')).toContainText('Word copy saved.')
   await expect(dialog).toContainText('Pictures included: 0.')
-  await expect(dialog.getByRole('alert')).toContainText('Pages without selectable text: 1.')
-  await expect(dialog.getByRole('alert')).toContainText('Run OCR')
+  await expect(dialog.getByRole('alert')).toContainText('Pages without exported text: 1.')
+  await expect(dialog.getByRole('alert')).toContainText(/run OCR/i)
   await expect(dialog.getByRole('button', { name: 'Save Word copy' })).toHaveCount(0)
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(dialog).toHaveCount(0)
+})
+
+test('only includes existing hidden text after explicit opt-in and resets on reopen', async ({
+  page,
+}) => {
+  const outputPath = 'with-hidden.docx'
+  await openSample(page, outputPath, {
+    export_pdf_to_docx: {
+      supported: true,
+      outputPath,
+      reason: '',
+      pageCount: 1,
+      pagesWithoutText: 0,
+      pictureCount: 0,
+    },
+  })
+  const dialog = await openWordExport(page)
+  const option = dialog.getByRole('checkbox', {
+    name: 'Include existing invisible text layers (such as OCR)',
+  })
+  await expect(option).not.toBeChecked()
+  await expect(option).toHaveAccessibleDescription(
+    'Invisible text layers may reveal private content not visible on the page. Review the Word copy before sharing. Other hidden content may still be exported.'
+  )
+  await option.check()
+  await dialog.getByRole('button', { name: 'Save Word copy' }).click()
+  await expect
+    .poll(() => calls(page, 'export_pdf_to_docx'))
+    .toEqual([{ docId: id, outputPath, includeHiddenText: true }])
+  await expect(dialog.getByRole('status')).toContainText('Word copy saved.')
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  const reopened = await openWordExport(page)
+  await expect(
+    reopened.getByRole('checkbox', { name: 'Include existing invisible text layers (such as OCR)' })
+  ).not.toBeChecked()
+})
+
+test('resets the hidden-text opt-in after cancel and a failed Word export', async ({ page }) => {
+  await openSample(page, null, {
+    workflowSavePaths: [null, 'attempt.docx', 'success.docx'],
+    workflowDocxOutcomes: [
+      'reject',
+      {
+        supported: true,
+        outputPath: 'success.docx',
+        reason: '',
+        pageCount: 1,
+        pagesWithoutText: 0,
+        pictureCount: 0,
+      },
+    ],
+  })
+  const dialog = await openWordExport(page)
+  const option = dialog.getByRole('checkbox', {
+    name: 'Include existing invisible text layers (such as OCR)',
+  })
+  const save = dialog.getByRole('button', { name: 'Save Word copy' })
+  await option.check()
+  await save.click()
+  await expect(option).not.toBeChecked()
+  expect(await calls(page, 'export_pdf_to_docx')).toHaveLength(0)
+  await option.check()
+  await save.click()
+  await expect(dialog.getByRole('alert')).toContainText('Could not save the Word copy.')
+  await expect(option).not.toBeChecked()
+  await option.check()
+  await save.click()
+  await expect
+    .poll(() => calls(page, 'export_pdf_to_docx'))
+    .toEqual([
+      { docId: id, outputPath: 'attempt.docx', includeHiddenText: true },
+      { docId: id, outputPath: 'success.docx', includeHiddenText: true },
+    ])
+  await expect(dialog.getByRole('status')).toContainText('Word copy saved.')
+})
+
+test('explains no visible text and offers an explicit hidden-layer retry', async ({ page }) => {
+  const noText = {
+    supported: false,
+    outputPath: null,
+    reason: 'No selectable text.',
+    pageCount: 2,
+    pagesWithoutText: 2,
+    pictureCount: 0,
+  }
+  await openSample(page, null, {
+    workflowPageCount: 2,
+    workflowSavePaths: ['visible.docx', 'hidden.docx'],
+    workflowDocxOutcomes: [noText, noText],
+  })
+  const dialog = await openWordExport(page)
+  const save = dialog.getByRole('button', { name: 'Save Word copy' })
+  const option = dialog.getByRole('checkbox', {
+    name: 'Include existing invisible text layers (such as OCR)',
+  })
+  await save.click()
+  await expect(dialog.getByRole('alert')).toContainText(
+    'No exportable text was found with invisible text layers excluded.'
+  )
+  await expect(dialog.getByRole('alert')).toContainText('select the option above and try again')
+  await option.check()
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  await save.click()
+  await expect(dialog.getByRole('alert')).toContainText(
+    'No exportable text was found even with invisible text layers included.'
+  )
+  await expect(option).not.toBeChecked()
+  expect(await calls(page, 'export_pdf_to_docx')).toEqual([
+    { docId: id, outputPath: 'visible.docx' },
+    { docId: id, outputPath: 'hidden.docx', includeHiddenText: true },
+  ])
+  await expect(page.getByText('Word copy saved.', { exact: true })).toHaveCount(0)
 })
 
 test('reports a scanned PDF as unsupported without claiming a saved copy', async ({ page }) => {
@@ -1304,8 +1419,13 @@ test('does not export a stale document after switching tabs while the Word picke
 }) => {
   await openSample(page, null, { workflowPendingSave: true })
   const dialog = await openWordExport(page)
+  const option = dialog.getByRole('checkbox', {
+    name: 'Include existing invisible text layers (such as OCR)',
+  })
+  await option.check()
   await dialog.getByRole('button', { name: 'Save Word copy' }).click()
   await expect.poll(() => calls(page, 'plugin:dialog|save')).toHaveLength(1)
+  await expect(option).toBeDisabled()
   await page.evaluate(() => {
     ;(
       window as Window & { workflowNativeEvent: (event: string, payload: string[]) => void }

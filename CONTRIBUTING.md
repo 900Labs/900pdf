@@ -554,6 +554,8 @@ NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR=1 NINEHUNDREDPDF_CHECK_OUTPUTS=1 npm run test
 The test checks every page of the office workflow, cropped page boxes, a saved highlight and pen stroke, a rotated filled form and redacted copies. It also runs the batch executable on generated PDFs and checks output contents, input preservation and both queue error modes. Native assertions verify Arabic and Japanese form values. The independent appearance check uses accented Latin text with the fixture's standard font.
 
 The independent checker opens the DOCX package and reads its XML.
+Check every member of the default export for hidden test text. Verify
+that opting in restores the OCR layer and still excludes out-of-crop text.
 Ubuntu CI also requires LibreOffice Writer. It opens the exported file,
 renders it and saves a Writer copy. The test edits a paragraph there and
 renders again. Poppler checks the page order, accents, changed paragraph

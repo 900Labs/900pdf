@@ -887,6 +887,20 @@ it('accepts only explicit boolean signature-invalidation acknowledgement', () =>
   }
 })
 
+it('accepts only a boolean optional hidden-text Word export flag', () => {
+  const request = { docId: 'document', outputPath: 'copy.docx' }
+  expect(PDF_COMMAND_SCHEMAS.export_pdf_to_docx.args(request)).toBe(true)
+  for (const includeHiddenText of [true, false])
+    expect(PDF_COMMAND_SCHEMAS.export_pdf_to_docx.args({ ...request, includeHiddenText })).toBe(
+      true
+    )
+  for (const includeHiddenText of [null, 'true', 1, [], {}])
+    expect(PDF_COMMAND_SCHEMAS.export_pdf_to_docx.args({ ...request, includeHiddenText })).toBe(
+      false
+    )
+  expect(PDF_COMMAND_SCHEMAS.export_pdf_to_docx.args({ ...request, extra: true })).toBe(false)
+})
+
 it('validates bounded signature inspection results without private metadata', () => {
   const entry = {
     integrity: 'valid',

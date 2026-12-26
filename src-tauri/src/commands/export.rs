@@ -741,14 +741,44 @@ fn write_optimized_pdf(
     })
 }
 
-/// Save selectable text in a new editable DOCX with best-effort paragraphs and simple tables.
-#[tauri::command(async)]
+/// Save visible selectable text in a new editable DOCX.
 pub fn export_pdf_to_docx(
     state: tauri::State<'_, AppState>,
     doc_id: String,
     output_path: String,
 ) -> AppResult<DocxExportResult> {
-    docx::export(&state, &doc_id, output_path)
+    export_pdf_to_docx_with_options(state, doc_id, output_path, false)
+}
+
+/// Save an editable DOCX with optional inclusion of the existing hidden text layer.
+pub fn export_pdf_to_docx_with_options(
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    output_path: String,
+    include_hidden_text: bool,
+) -> AppResult<DocxExportResult> {
+    docx::export(&state, &doc_id, output_path, include_hidden_text)
+}
+
+pub(crate) mod ipc {
+    use tauri::State;
+
+    use super::{AppResult, AppState, DocxExportResult};
+
+    #[tauri::command(async)]
+    pub(crate) fn export_pdf_to_docx(
+        state: State<'_, AppState>,
+        doc_id: String,
+        output_path: String,
+        include_hidden_text: Option<bool>,
+    ) -> AppResult<DocxExportResult> {
+        super::export_pdf_to_docx_with_options(
+            state,
+            doc_id,
+            output_path,
+            include_hidden_text.unwrap_or_default(),
+        )
+    }
 }
 
 fn format_as_rtf(text: &str) -> String {
