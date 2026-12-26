@@ -1,5 +1,5 @@
 //! Map editable rectangles between raw PDF space and the rotated visible page.
-use std::collections::HashSet;
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
@@ -19,18 +19,53 @@ enum Rotation {
 }
 
 #[derive(Clone, Copy)]
-pub(in super::super) struct PageSpace {
+pub(in crate::commands) struct PageSpace {
     crop: [f64; 4],
     rotation: Rotation,
 }
 
 impl PageSpace {
-    pub(in super::super) fn for_page(document: &Document, page: ObjectId) -> AppResult<Self> {
-        validate_page_tree_path(document, page).ok_or_else(|| {
-            AppError::PdfEngine(
-                "PDF page has an inconsistent parent chain for object editing.".into(),
-            )
-        })?;
+    pub(in crate::commands) fn for_page(document: &Document, page: ObjectId) -> AppResult<Self> {
+        let root = page_tree_root(document).ok_or_else(invalid_page_tree)?;
+        validate_page_tree_path(document, root, page, |_, parent, child, remaining| {
+            let kids = page_tree_kids(document, parent, remaining)?;
+            let mut found = false;
+            for kid in kids {
+                if kid.as_reference().ok()? == child {
+                    if found {
+                        return None;
+                    }
+                    found = true;
+                }
+            }
+            found.then_some(kids.len())
+        })
+        .ok_or_else(invalid_page_tree)?;
+        Self::from_page_geometry(document, page)
+    }
+
+    pub(in crate::commands) fn for_pages(
+        document: &Document,
+        pages: impl IntoIterator<Item = ObjectId>,
+    ) -> AppResult<Vec<Self>> {
+        let mut pages = pages.into_iter().peekable();
+        if pages.peek().is_none() {
+            return Ok(Vec::new());
+        }
+        let root = page_tree_root(document).ok_or_else(invalid_page_tree)?;
+        let mut cache = PageTreeCache::new(MAX_PAGE_TREE_CHILDREN);
+        pages
+            .map(|page| {
+                validate_page_tree_path(document, root, page, |id, parent, child, remaining| {
+                    cache.require_child(document, id, parent, child, remaining)
+                })
+                .ok_or_else(invalid_page_tree)?;
+                Self::from_page_geometry(document, page)
+            })
+            .collect()
+    }
+
+    fn from_page_geometry(document: &Document, page: ObjectId) -> AppResult<Self> {
         // PDF readers disagree on real and out-of-range rotation operands,
         // even when the number normalizes to a quarter-turn.
         let (rotation, _) = inherited_entry(document, page, b"Rotate")?;
@@ -77,7 +112,7 @@ impl PageSpace {
         self.crop
     }
 
-    pub(in super::super) fn displayed_size(self) -> (f64, f64) {
+    pub(in crate::commands) fn displayed_size(self) -> (f64, f64) {
         let [left, bottom, right, top] = self.crop;
         let (width, height) = (right - left, top - bottom);
         match self.rotation {
@@ -86,7 +121,7 @@ impl PageSpace {
         }
     }
 
-    pub(super) fn display_to_raw_matrix(self) -> [f64; 6] {
+    pub(in super::super) fn display_to_raw_matrix(self) -> [f64; 6] {
         let [left, bottom, right, top] = self.crop;
         match self.rotation {
             Rotation::None => [1., 0., 0., 1., left, bottom],
@@ -175,14 +210,23 @@ impl PageSpace {
     }
 }
 
-fn validate_page_tree_path(document: &Document, page: ObjectId) -> Option<()> {
+fn page_tree_root(document: &Document) -> Option<ObjectId> {
     let catalog = document.trailer.get(b"Root").ok()?.as_reference().ok()?;
     let catalog = typed_dictionary(document, catalog, b"Catalog")?;
     let root = catalog.get(b"Pages").ok()?.as_reference().ok()?;
     let root_node = typed_dictionary(document, root, b"Pages")?;
+    (!root_node.has(b"Parent")).then_some(root)
+}
+
+fn validate_page_tree_path(
+    document: &Document,
+    root: ObjectId,
+    page: ObjectId,
+    mut require_child: impl FnMut(ObjectId, &Dictionary, ObjectId, usize) -> Option<usize>,
+) -> Option<()> {
     let mut id = page;
     let mut node = typed_dictionary(document, id, b"Page")?;
-    if root_node.has(b"Parent") || node.has(b"Kids") {
+    if node.has(b"Kids") {
         return None;
     }
     let mut seen = HashSet::new();
@@ -199,23 +243,75 @@ fn validate_page_tree_path(document: &Document, page: ObjectId) -> Option<()> {
         }
         let parent = node.get(b"Parent").ok()?.as_reference().ok()?;
         node = typed_dictionary(document, parent, b"Pages")?;
-        let kids = node.get_deref(b"Kids", document).ok()?.as_array().ok()?;
-        children_left = children_left.checked_sub(kids.len())?;
-        let mut found = false;
-        for kid in kids {
-            if kid.as_reference().ok()? == id {
-                if found {
-                    return None;
-                }
-                found = true;
-            }
-        }
-        if !found {
-            return None;
-        }
+        let checked = require_child(parent, node, id, children_left)?;
+        children_left = children_left.checked_sub(checked)?;
         id = parent;
     }
     None
+}
+
+fn page_tree_kids<'a>(
+    document: &'a Document,
+    parent: &'a Dictionary,
+    remaining: usize,
+) -> Option<&'a [Object]> {
+    let kids = parent.get_deref(b"Kids", document).ok()?.as_array().ok()?;
+    (kids.len() <= remaining).then_some(kids.as_slice())
+}
+
+struct KidsMembership {
+    len: usize,
+    unique: HashMap<ObjectId, bool>,
+}
+
+struct PageTreeCache {
+    parents: HashMap<ObjectId, KidsMembership>,
+    children_left: usize,
+}
+
+impl PageTreeCache {
+    fn new(children_left: usize) -> Self {
+        Self {
+            parents: HashMap::new(),
+            children_left,
+        }
+    }
+
+    fn require_child(
+        &mut self,
+        document: &Document,
+        parent_id: ObjectId,
+        parent: &Dictionary,
+        child: ObjectId,
+        remaining_on_path: usize,
+    ) -> Option<usize> {
+        let membership = match self.parents.entry(parent_id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let kids =
+                    page_tree_kids(document, parent, remaining_on_path.min(self.children_left))?;
+                self.children_left -= kids.len();
+                let mut unique = HashMap::with_capacity(kids.len());
+                for kid in kids {
+                    let id = kid.as_reference().ok()?;
+                    unique
+                        .entry(id)
+                        .and_modify(|listed| *listed = false)
+                        .or_insert(true);
+                }
+                entry.insert(KidsMembership {
+                    len: kids.len(),
+                    unique,
+                })
+            }
+        };
+        (membership.len <= remaining_on_path && membership.unique.get(&child) == Some(&true))
+            .then_some(membership.len)
+    }
+}
+
+fn invalid_page_tree() -> AppError {
+    AppError::PdfEngine("PDF page has an inconsistent parent chain for object editing.".into())
 }
 
 fn typed_dictionary<'a>(
@@ -575,5 +671,73 @@ mod tests {
             .unwrap()
             .set("Parent", parent);
         assert!(PageSpace::for_page(&document, page).is_err());
+    }
+
+    #[test]
+    fn batch_page_spaces_keep_order_and_apply_duplicate_checks_to_each_selected_path() {
+        assert!(PageSpace::for_pages(&Document::new(), [])
+            .unwrap()
+            .is_empty());
+        let (mut document, _, parent, first) = nested_page_tree();
+        let second = document
+            .add_object(dictionary! { "Type" => "Page", "Parent" => parent, "Rotate" => 0 });
+        let kids = |first, second| vec![Object::Reference(first), Object::Reference(second)];
+        document
+            .get_dictionary_mut(parent)
+            .unwrap()
+            .set("Kids", kids(first, second));
+        let spaces = PageSpace::for_pages(&document, [second, first]).unwrap();
+        assert_eq!(
+            spaces
+                .into_iter()
+                .map(PageSpace::displayed_size)
+                .collect::<Vec<_>>(),
+            [(400., 200.), (200., 400.)]
+        );
+
+        let mut repeated = kids(first, second);
+        repeated.push(Object::Reference(second));
+        document
+            .get_dictionary_mut(parent)
+            .unwrap()
+            .set("Kids", repeated);
+        assert!(PageSpace::for_pages(&document, [first]).is_ok());
+        assert!(PageSpace::for_pages(&document, [first, second]).is_err());
+
+        document
+            .get_dictionary_mut(parent)
+            .unwrap()
+            .set("Kids", vec![Object::Reference(first), Object::Null]);
+        assert!(PageSpace::for_pages(&document, [first]).is_err());
+    }
+
+    #[test]
+    fn cached_siblings_consume_global_scan_budget_once_but_keep_the_path_limit() {
+        let (mut document, root, parent, first) = nested_page_tree();
+        let second = document.add_object(dictionary! { "Type" => "Page", "Parent" => parent });
+        document.get_dictionary_mut(parent).unwrap().set(
+            "Kids",
+            vec![Object::Reference(first), Object::Reference(second)],
+        );
+        let branch = document.get_dictionary(parent).unwrap();
+        let mut cache = PageTreeCache::new(2);
+        assert_eq!(
+            cache.require_child(&document, parent, branch, first, 2),
+            Some(2)
+        );
+        assert_eq!(cache.children_left, 0);
+        assert_eq!(
+            cache.require_child(&document, parent, branch, second, 2),
+            Some(2)
+        );
+        assert_eq!(
+            cache.require_child(&document, parent, branch, second, 1),
+            None
+        );
+        let root_dict = document.get_dictionary(root).unwrap();
+        assert_eq!(
+            cache.require_child(&document, root, root_dict, parent, 2),
+            None
+        );
     }
 }

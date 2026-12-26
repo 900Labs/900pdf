@@ -4,7 +4,7 @@
 mod geometry;
 mod placement;
 
-pub(super) use geometry::PageSpace;
+pub(in crate::commands) use geometry::PageSpace;
 pub(super) use placement::map_insertion_content;
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;

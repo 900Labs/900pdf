@@ -10,6 +10,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Save visible signatures, initials, stamps and watermarks together with
+  ink on cropped and rotated pages. Headers, footers, page numbers and
+  Bates labels also follow the displayed page. Labels that share a corner
+  use separate lines.
+- Keep accented labels readable in flattened copies. Signature and stamp
+  previews now fit the available space and scale with the page.
 - Position new text boxes, pictures, shapes and links on cropped and rotated
   pages. Use the visible page dimensions to set placement and size.
 - Recognize scanned content on selected pages with existing text. An

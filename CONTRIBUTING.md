@@ -513,6 +513,9 @@ uses synthetic pages at all four orientations. Check the rendered image
 orientation, rectangle edges and neighboring text after reopening each copy.
 Use the insertion fixture to check upright glyphs, link targets and removal
 of selected links without losing existing annotations.
+For flattened marks, compare the preview with the saved position. Check
+the orientation of each image corner, translucent initials, stamp borders,
+watermarks and ink. The untouched page must still render identically.
 
 With English OCR enabled, add `NINEHUNDREDPDF_CHECK_LARGE_OCR=1` for a
 128-page synthetic scan with a different image and marker on each page.

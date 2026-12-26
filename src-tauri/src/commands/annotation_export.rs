@@ -672,7 +672,7 @@ impl Appearance {
     }
 }
 
-fn encode_stamp_label(encoding: &lopdf::Encoding<'_>, label: &str) -> Option<Vec<u8>> {
+pub(super) fn encode_stamp_label(encoding: &lopdf::Encoding<'_>, label: &str) -> Option<Vec<u8>> {
     let encoded = Document::encode_text(encoding, label);
     if label.chars().any(char::is_control)
         || encoded.len() != label.chars().count()

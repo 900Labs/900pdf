@@ -500,9 +500,145 @@ describe('Toolbar signing workflow', () => {
 
     unmount(component)
   })
+  it('does not flatten when the source tab changes during the save picker', async () => {
+    let notify!: (id: string | null) => void
+    let finishPicker!: (value: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return () => {}
+    })
+    saveDialogMock.mockReturnValueOnce(new Promise(resolve => (finishPicker = resolve)))
+    annotationStoreMock.items = [annotation({ id: 'original' })]
+    const component = mountToolbar()
+    findButton('toolbar.insert.signInitials').click()
+    await tick()
+    findButton('toolbar.signing.saveFlattenedCopy').click()
+    await tick()
+    expect(findButton('toolbar.signing.flattening').disabled).toBe(true)
+    annotationStoreMock.currentDocId = 'doc-2'
+    annotationStoreMock.items = [annotation({ id: 'other', docId: 'doc-2' })]
+    notify('doc-2')
+    annotationStoreMock.currentDocId = 'doc-1'
+    notify('doc-1')
+    finishPicker('copy.pdf')
+    await flushPromises()
+    expect(flattenPdf).not.toHaveBeenCalled()
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('freezes the source marks and selected scope before the save picker', async () => {
+    let finishPicker!: (value: string | null) => void
+    saveDialogMock.mockReturnValueOnce(new Promise(resolve => (finishPicker = resolve)))
+    const mark = annotation({ id: 'original', bounds: { x: 10, y: 20, width: 30, height: 40 } })
+    annotationStoreMock.items = [mark]
+    annotationStoreMock.selectedId = mark.id
+    const component = mountToolbar()
+    findButton('toolbar.insert.signInitials').click()
+    await tick()
+    setSelectValue('#flatten-scope', 'selected')
+    findButton('toolbar.signing.saveFlattenedCopy').click()
+    await tick()
+    mark.bounds.x = 99
+    annotationStoreMock.items = [annotation({ id: 'later' })]
+    annotationStoreMock.selectedId = 'later'
+    finishPicker('copy.pdf')
+    await flushPromises()
+    expect(flattenPdf).toHaveBeenCalledWith(
+      expect.objectContaining({
+        docId: 'doc-1',
+        outputPath: 'copy.pdf',
+        annotations: [
+          expect.objectContaining({
+            id: 'original',
+            bounds: { x: 10, y: 20, width: 30, height: 40 },
+          }),
+        ],
+      })
+    )
+    await unmount(component)
+  })
 })
 
 describe('Toolbar overlay tab isolation', () => {
+  it('waits for watermark dimensions and persistence before allowing flatten', async () => {
+    let finishDimensions!: (value: { width: number; height: number }) => void
+    let finishWrite!: () => void
+    documentStoreMock.pageCount = 1
+    pdfApiMocks.getPageDimensions.mockReturnValueOnce(
+      new Promise(resolve => (finishDimensions = resolve))
+    )
+    annotationStoreMock.createAnnotations.mockImplementationOnce(
+      async (inputs: AnnotationInput[]) => {
+        await new Promise<void>(resolve => (finishWrite = resolve))
+        annotationStoreMock.items = inputs.map((input, index) =>
+          annotation({
+            id: `mark-${index}`,
+            pageIndex: input.pageIndex,
+            annotationType: input.annotationType,
+            color: input.color ?? '#555555',
+            content: input.content ?? null,
+            bounds: input.bounds,
+          })
+        )
+      }
+    )
+    const component = mountToolbar()
+    findButton('toolbar.insert.signInitials').click()
+    await tick()
+    findButton('toolbar.signing.placeOnAllPages').click()
+    await tick()
+    const saveButton = findButton('toolbar.signing.saveFlattenedCopy')
+    expect(saveButton.disabled).toBe(true)
+    saveButton.click()
+    expect(saveDialogMock).not.toHaveBeenCalled()
+    finishDimensions({ width: 612, height: 792 })
+    await flushPromises()
+    await tick()
+    expect(annotationStoreMock.createAnnotations).toHaveBeenCalledOnce()
+    expect(saveButton.disabled).toBe(true)
+    finishWrite()
+    await flushPromises()
+    await tick()
+    expect(saveButton.disabled).toBe(false)
+    saveButton.click()
+    await flushPromises()
+    expect(flattenPdf).toHaveBeenCalledWith(
+      expect.objectContaining({
+        docId: 'doc-1',
+        placements: [expect.objectContaining({ kind: 'watermark', pageIndex: 0 })],
+      })
+    )
+    await unmount(component)
+  })
+
+  it('keeps flatten disabled until all pending single-page placements finish', async () => {
+    let first!: (value: { width: number; height: number }) => void
+    let second!: (value: { width: number; height: number }) => void
+    pdfApiMocks.getPageDimensions
+      .mockReturnValueOnce(new Promise(resolve => (first = resolve)))
+      .mockReturnValueOnce(new Promise(resolve => (second = resolve)))
+    const component = mountToolbar()
+    findButton('toolbar.insert.signInitials').click()
+    await tick()
+    findButton('toolbar.signing.placeStamp').click()
+    findButton('toolbar.signing.placeStamp').click()
+    await tick()
+    const saveButton = findButton('toolbar.signing.saveFlattenedCopy')
+    expect(saveButton.disabled).toBe(true)
+    first({ width: 612, height: 792 })
+    await flushPromises()
+    await tick()
+    expect(saveButton.disabled).toBe(true)
+    second({ width: 612, height: 792 })
+    await flushPromises()
+    await tick()
+    expect(saveButton.disabled).toBe(false)
+    expect(annotationStoreMock.createAnnotation).toHaveBeenCalledTimes(2)
+    await unmount(component)
+  })
+
   it('does not place a watermark when the tab changes during dimensions', async () => {
     pdfApiMocks.getPageDimensions.mockImplementationOnce(async () => {
       documentStoreMock.activeDocument = { docId: 'doc-2', fileName: 'other.pdf' }
