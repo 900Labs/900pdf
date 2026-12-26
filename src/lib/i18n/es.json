@@ -272,7 +272,7 @@
       "markdownToPdf": "Markdown a PDF",
       "htmlToPdf": "HTML a PDF",
       "docx": "Documento de Word (.docx)",
-      "docxSummary": "Exporta texto seleccionable editable y conserva los saltos de página. Con texto claro de izquierda a derecha, intenta leer primero la columna izquierda en páginas de dos columnas y crear tablas editables a partir de filas alineadas simples. Puede incluir imágenes visibles y aisladas de páginas digitales simples sin rotar con texto seleccionable; omite otras imágenes y puede simplificar diseños complejos. Las capas de texto invisible se omiten de forma predeterminada. Ejecuta OCR primero en las páginas escaneadas. Revisa el resultado.",
+      "docxSummary": "Exporta texto seleccionable con saltos de página. En páginas simples con texto visible en posición normal, de izquierda a derecha, incluso giradas, intenta leer dos columnas empezando por la izquierda y conservar tablas editables e imágenes aisladas. El texto ladeado y los diseños inciertos usan párrafos. Algunas imágenes se omiten. El diseño puede cambiar. Las capas de texto invisible se omiten por defecto. Ejecuta OCR primero en los escaneos. Revisa el resultado.",
       "docxSourceChanged": "El documento ha cambiado. Vuelve a abrir la ventana de exportación a Word.",
       "docxSave": "Guardar copia de Word",
       "docxSaved": "Se guardó la copia de Word.",

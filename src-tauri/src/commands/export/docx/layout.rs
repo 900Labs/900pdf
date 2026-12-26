@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use positioned::{Glyph, PositionedPage};
 
-use super::{invalid_geometry, pictures::Picture};
+use super::{display::DisplayedPage, invalid_geometry, pictures::Picture};
 use crate::pdf_engine::{geometry::PageGeometry, DocumentHandle};
 use crate::utils::error::{AppError, AppResult};
 
@@ -57,7 +57,7 @@ struct LocatedBlock {
 
 struct PictureSlot {
     before: usize,
-    raw_y: [f64; 2],
+    display_y: [f64; 2],
 }
 
 pub(super) struct Layout {
@@ -76,7 +76,10 @@ impl Layout {
     }
 
     pub(super) fn picture_gaps(&self) -> Vec<[f64; 2]> {
-        self.picture_slots.iter().map(|slot| slot.raw_y).collect()
+        self.picture_slots
+            .iter()
+            .map(|slot| slot.display_y)
+            .collect()
     }
 
     pub(super) fn with_pictures(self, pictures: Vec<Picture>) -> Vec<Block> {
@@ -94,7 +97,7 @@ impl Layout {
                 let slot = self
                     .picture_slots
                     .iter()
-                    .find(|slot| bottom >= slot.raw_y[0] && top <= slot.raw_y[1])?;
+                    .find(|slot| bottom >= slot.display_y[0] && top <= slot.display_y[1])?;
                 Some((slot.before, picture))
             })
             .collect::<Vec<_>>();
@@ -159,24 +162,12 @@ pub(super) fn extract(
     source: SourcePage,
     include_hidden_text: bool,
 ) -> AppResult<Layout> {
-    let (lines, positioned, visible, omitted) = handle.with_document(move |document| {
+    let (lines, positioned, size, omitted) = handle.with_document(move |document| {
         let page = document.pages().get(index)?;
         let geometry = PageGeometry::from_page(&page)?;
-        if source.rotation != geometry.rotation {
-            return Err(invalid_geometry());
-        }
-        let renderer_box =
-            PdfRect::new_from_values(0., 0., 1., 1.).transform(geometry.image_matrix);
-        let [left, bottom, right, top] = source.crop;
-        let visible = [
-            left.max(renderer_box.left().value),
-            bottom.max(renderer_box.bottom().value),
-            right.min(renderer_box.right().value),
-            top.min(renderer_box.top().value),
-        ];
-        if visible[0] >= visible[2] || visible[1] >= visible[3] {
-            return Err(invalid_geometry());
-        }
+        let displayed = DisplayedPage::from_geometry(source.crop, source.rotation, geometry)?;
+        let visible = displayed.raw_crop();
+        let size = displayed.displayed_size();
 
         let text = page.text()?;
         let count = text.len();
@@ -192,8 +183,8 @@ pub(super) fn extract(
         }
         let mut lines = PageLines::default();
         let mut excluded_hidden_text = false;
-        let mut positioned =
-            (source.rotation == 0 && count <= positioned::MAX_GLYPHS).then(PositionedPage::default);
+        let mut positioned = (displayed.allows_positioning() && count <= positioned::MAX_GLYPHS)
+            .then(PositionedPage::default);
         let chars = text.chars();
         for index in 0..chars.len() {
             let item = chars.get(index)?;
@@ -254,34 +245,43 @@ pub(super) fn extract(
             if positioned.is_some() && positioned::bidi_control(ch) {
                 positioned = None;
             }
-            let size = item.scaled_font_size().value;
+            let axes = item.matrix().ok().map(|matrix| {
+                [
+                    displayed.raw_to_display_vector([matrix.a(), matrix.b()]),
+                    displayed.raw_to_display_vector([matrix.c(), matrix.d()]),
+                ]
+            });
+            let font_size = axes
+                .and_then(|[_, up]| displayed_font_size(item.unscaled_font_size().value, up))
+                .unwrap_or_else(|| item.scaled_font_size().value);
             let (origin, angle) = (item.origin().ok(), item.angle_radians().ok());
-            let baseline = origin
-                .zip(angle)
-                .and_then(|((x, y), angle)| Baseline::new(x.value, y.value, angle));
+            let baseline = origin.zip(angle).and_then(|((x, y), angle)| {
+                let [x, y] = displayed.point_from_raw(x.value, y.value);
+                Baseline::new(x, y, displayed.angle_from_raw(angle))
+            });
+            let bounds = displayed.bounds_from_raw(bounds_as_edges(bounds));
             let position = VerticalSpan {
-                top: visible[3] - bounds.top().value,
-                bottom: visible[3] - bounds.bottom().value,
+                top: size[1] - bounds[3],
+                bottom: size[1] - bounds[1],
             };
-            lines.glyph(ch, size, baseline, Some(position));
+            lines.glyph(ch, font_size, baseline, Some(position));
             if let Some(candidate) = &mut positioned {
                 let glyph = baseline
                     .filter(|_| mode != PdfPageTextRenderMode::Invisible)
-                    .and_then(|baseline| {
-                        Glyph::new(ch, bounds_as_edges(bounds), size, baseline, visible)
-                    });
+                    .filter(|_| axes.is_some_and(upright_text_axes))
+                    .and_then(|baseline| Glyph::new(ch, bounds, font_size, baseline, size[1]));
                 if !glyph.is_some_and(|glyph| candidate.glyph(glyph)) {
                     positioned = None;
                 }
             }
         }
-        Ok((lines.finish(), positioned, visible, excluded_hidden_text))
+        Ok((lines.finish(), positioned, size, excluded_hidden_text))
     })?;
 
     let positioned = positioned.and_then(PositionedPage::rows);
     let geometric = positioned
         .as_ref()
-        .and_then(|page| geometric_layout(&page.rows, &page.source_order, visible[2] - visible[0]));
+        .and_then(|page| geometric_layout(&page.rows, &page.source_order, size[0]));
     let (located, picture_flow) = geometric.unwrap_or_else(|| {
         // Keep the filtered fallback text in its original reading order.
         // Accept picture placement only if the positioned rows confirm it.
@@ -301,7 +301,7 @@ pub(super) fn extract(
         (paragraph_blocks(lines).collect(), picture_flow)
     });
     let picture_slots = if picture_flow {
-        find_picture_slots(&located, visible)
+        find_picture_slots(&located, size[1])
     } else {
         Vec::new()
     };
@@ -312,13 +312,12 @@ pub(super) fn extract(
     })
 }
 
-fn find_picture_slots(blocks: &[LocatedBlock], visible: [f32; 4]) -> Vec<PictureSlot> {
+fn find_picture_slots(blocks: &[LocatedBlock], display_height: f32) -> Vec<PictureSlot> {
     if blocks.is_empty() {
         return Vec::new();
     }
     const TEXT_CLEARANCE: f64 = 2.;
-    let crop_top = f64::from(visible[3]);
-    let height = crop_top - f64::from(visible[1]);
+    let height = f64::from(display_height);
     let mut slots = Vec::new();
     let mut previous_bottom = 0.;
     let mut gap_start = 0.;
@@ -326,7 +325,7 @@ fn find_picture_slots(blocks: &[LocatedBlock], visible: [f32; 4]) -> Vec<Picture
         if start < end {
             slots.push(PictureSlot {
                 before,
-                raw_y: [crop_top - end, crop_top - start],
+                display_y: [height - end, height - start],
             });
         }
     };
@@ -465,6 +464,22 @@ fn inside_crop(bounds: PdfRect, visible: [f32; 4]) -> AppResult<bool> {
         && bottom >= visible[1]
         && right <= visible[2]
         && top <= visible[3])
+}
+
+fn displayed_font_size(size: f32, [x, y]: [f32; 2]) -> Option<f32> {
+    // PDFium's scaled font helper uses the raw matrix's d component. A
+    // quarter-turn moves the vertical scale onto the other raw axis.
+    let scaled = size * x.hypot(y);
+    (scaled.is_finite() && scaled > 0.).then_some(scaled)
+}
+
+fn upright_text_axes([right, up]: [[f32; 2]; 2]) -> bool {
+    let [a, b] = right.map(f64::from);
+    let [c, d] = up.map(f64::from);
+    let (width, height) = (a.hypot(b), c.hypot(d));
+    // A horizontal baseline can still have letters mirrored vertically or
+    // skewed away from the displayed vertical axis.
+    a / width >= 0.999 && d / height >= 0.999 && (a * d - b * c) / (width * height) >= 0.999
 }
 
 fn origin_in_crop([x, y]: [f32; 2], [left, bottom, right, top]: [f32; 4]) -> bool {
@@ -678,6 +693,29 @@ mod tests {
     }
 
     #[test]
+    fn layout_requires_upright_unmirrored_displayed_axes() {
+        assert!(upright_text_axes([[0.5, 0.], [0., 2.]]));
+        for axes in [
+            [[1., 0.], [0., -1.]],  // mirrored above or below the baseline
+            [[-1., 0.], [0., -1.]], // upside down
+            [[0., 1.], [-1., 0.]],  // sideways
+            [[1., 0.], [0.2, 1.]],  // skewed
+            [[1., 0.], [0., 0.]],   // collapsed
+            [[1., 0.], [0., f32::INFINITY]],
+        ] {
+            assert!(!upright_text_axes(axes));
+        }
+    }
+
+    #[test]
+    fn displayed_font_size_uses_the_vertical_axis_length() {
+        assert_eq!(displayed_font_size(14., [0., 1.5]), Some(21.));
+        assert_eq!(displayed_font_size(14., [1.5, 0.]), Some(21.));
+        assert_eq!(displayed_font_size(14., [0., 0.]), None);
+        assert_eq!(displayed_font_size(14., [f32::NAN, 1.]), None);
+    }
+
+    #[test]
     fn literal_whitespace_uses_a_finite_origin_inside_the_crop() {
         let crop = [10., 20., 100., 110.];
         assert!(origin_in_crop([50., 70.], crop));
@@ -817,15 +855,15 @@ mod tests {
                 }),
             },
         ];
-        let visible = [50., 100., 350., 300.];
+        let display_height = 200.;
         let layout = Layout {
-            picture_slots: find_picture_slots(&blocks, visible),
+            picture_slots: find_picture_slots(&blocks, display_height),
             blocks: blocks.into_iter().map(|item| item.block).collect(),
             excluded_hidden_text: false,
         };
         assert_eq!(
             layout.picture_gaps(),
-            [[272., 300.], [192., 238.], [100., 168.]]
+            [[172., 200.], [92., 138.], [0., 68.]]
         );
         let picture = |left, bottom, top| Picture {
             bounds: [left, bottom, left + 10., top],
@@ -835,23 +873,23 @@ mod tests {
         };
         let merged = layout.with_pictures(vec![
             // Same vertical band, horizontal separation.
-            picture(55., 112., 132.),
-            picture(100., 120., 140.),
+            picture(5., 12., 32.),
+            picture(50., 20., 40.),
             // Two independent pictures share the gap above the table.
-            picture(55., 195., 210.),
-            picture(55., 220., 235.),
+            picture(5., 95., 110.),
+            picture(5., 120., 135.),
             // A figure would split the existing multi-line paragraph.
-            picture(55., 245., 260.),
+            picture(5., 145., 160.),
             // A figure intrudes into the required clearance near that paragraph.
-            picture(55., 230., 239.),
-            picture(55., 280., 295.),
+            picture(5., 130., 139.),
+            picture(5., 180., 195.),
         ]);
-        assert!(matches!(&merged[0], Block::Picture(pic) if pic.bounds[1] == 280.));
+        assert!(matches!(&merged[0], Block::Picture(pic) if pic.bounds[1] == 180.));
         assert!(
             matches!(&merged[1], Block::Paragraph(text) if text.text == "Two lines\nOne paragraph")
         );
-        assert!(matches!(&merged[2], Block::Picture(pic) if pic.bounds[1] == 220.));
-        assert!(matches!(&merged[3], Block::Picture(pic) if pic.bounds[1] == 195.));
+        assert!(matches!(&merged[2], Block::Picture(pic) if pic.bounds[1] == 120.));
+        assert!(matches!(&merged[3], Block::Picture(pic) if pic.bounds[1] == 95.));
         assert!(matches!(&merged[4], Block::Table(rows) if rows[0] == ["Cell"]));
         assert_eq!(merged.len(), 5);
     }
@@ -866,14 +904,18 @@ mod tests {
             }),
             position: Some(VerticalSpan { top, bottom }),
         };
-        let visible = [0., 0., 300., 200.];
-        assert!(find_picture_slots(&[], visible).is_empty());
-        assert!(
-            find_picture_slots(&[text_block(60., 80.), text_block(18., 31.)], visible).is_empty()
-        );
-        assert!(
-            find_picture_slots(&[text_block(25., 41.), text_block(40., 65.)], visible).is_empty()
-        );
+        let display_height = 200.;
+        assert!(find_picture_slots(&[], display_height).is_empty());
+        assert!(find_picture_slots(
+            &[text_block(60., 80.), text_block(18., 31.)],
+            display_height
+        )
+        .is_empty());
+        assert!(find_picture_slots(
+            &[text_block(25., 41.), text_block(40., 65.)],
+            display_height
+        )
+        .is_empty());
     }
 
     #[test]

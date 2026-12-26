@@ -272,7 +272,7 @@
       "markdownToPdf": "Markdown kwenda PDF",
       "htmlToPdf": "HTML kwenda PDF",
       "docx": "Hati ya Word (.docx)",
-      "docxSummary": "Husafirisha maandishi yanayoweza kuchaguliwa na kuhaririwa, huku ikihifadhi migawanyo ya kurasa. Kwa maandishi yaliyo wazi kutoka kushoto kwenda kulia, hujaribu kusoma safu ya kushoto kwanza kwenye kurasa zenye safu mbili na kuunda majedwali yanayoweza kuhaririwa kutoka kwa mistari rahisi iliyopangwa. Inaweza kujumuisha picha zinazoonekana na zilizotenganishwa kwenye kurasa rahisi za kidijitali zisizozungushwa zenye maandishi yanayoweza kuchaguliwa; picha nyingine huachwa na mipangilio changamano inaweza kurahisishwa. Safu za maandishi yasiyoonekana hurukwa kwa chaguo-msingi. Tumia OCR kwanza kwenye kurasa zilizochanganuliwa. Kagua matokeo.",
+      "docxSummary": "Husafirisha maandishi yanayochaguliwa pamoja na migawanyo ya kurasa. Kwa kurasa rahisi zenye maandishi yanayoonekana yaliyo wima kutoka kushoto kwenda kulia, hata zilizozungushwa, hujaribu kusoma safu mbili kuanzia kushoto na kuhifadhi majedwali yanayoharirika na picha zilizotenganishwa. Maandishi ya pembeni na mipangilio isiyo hakika hutumia aya. Baadhi ya picha huachwa. Mpangilio unaweza kubadilika. Safu za maandishi yasiyoonekana hurukwa kwa chaguo-msingi. Tumia OCR kwenye skani kwanza. Kagua matokeo.",
       "docxSourceChanged": "Hati imebadilika. Fungua tena kidirisha cha kusafirisha hati kwenda Word.",
       "docxSave": "Hifadhi nakala ya Word",
       "docxSaved": "Nakala ya Word imehifadhiwa.",

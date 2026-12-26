@@ -1,4 +1,5 @@
 //! Export selectable PDF text, simple tables, and isolated pictures to Word.
+mod display;
 mod layout;
 mod package;
 mod pictures;
@@ -267,11 +268,8 @@ fn source_pages(
         .map(|id| {
             let crop = visible_page_box(&document, id).map_err(|_| invalid_geometry())?;
             let rotation = page_rotation(&document, id).map_err(|_| invalid_geometry())? as u16;
-            let candidates = if rotation == 0 {
-                CandidatePage::prepare(&document, id, crop, &mut preparation_budget)
-            } else {
-                None
-            };
+            let candidates =
+                CandidatePage::prepare(&document, id, crop, rotation, &mut preparation_budget);
             Ok((SourcePage { crop, rotation }, candidates))
         })
         .collect()

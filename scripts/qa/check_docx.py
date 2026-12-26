@@ -48,9 +48,13 @@ VISIBILITY_CASES = (
 )
 
 
+class VerificationError(ValueError):
+    """Fixed, non-sensitive checker failure message."""
+
+
 def require(condition, message):
     if not condition:
-        raise ValueError(message)
+        raise VerificationError(message)
 
 
 def paragraph_text(paragraph):
@@ -435,10 +439,232 @@ def verify_visibility_render(pdf, expected):
             "Writer changed visibility choices, text, or page boundaries")
 
 
+ROTATION_ANGLES = (0, 90, 180, 270)
+ROTATION_FORBIDDEN = (b"ROTATEDHIDDENMARKER", b"ROTATEDCROPMARKER", b"ROTATEDCLIPMARKER",
+                      b"ROTATEDCROSSMARKER")
+ROTATION_SWATCHES = ((220, 30, 30), (244, 220, 35), (30, 60, 220), (35, 220, 225))
+
+
+def rotation_pages(edited=False):
+    pages = []
+    for angle in ROTATION_ANGLES:
+        pages.append(f"Displayed columns {angle} ALPHA LEFT BRAVO LEFT CHARLIE LEFT "
+                     f"DELTA RIGHT ECHO RIGHT FOXTROT RIGHT End columns {angle}")
+        rows = [row.copy() for row in LAYOUT_TABLE]
+        if edited:
+            rows[2][0] += f" R{angle}"
+        pages.append(f"Displayed table {angle} " + " ".join(cell for row in rows for cell in row)
+                     + f" Table notes {angle}.")
+        pages.append(f"Displayed picture {angle} Text above picture. Text below picture.")
+    pages.append("SIDE ONE Sideways fallback SIDE TWO SIDE THREE SIDE FOUR SIDE FIVE "
+                 "SIDE SIX SIDE SEVEN SIDE EIGHT SIDE NINE")
+    return pages
+
+
+def check_rotations_document(document, images):
+    body = document.find(W + "body")
+    require(body is not None, "Missing rotated DOCX body")
+    pages, tables, used = [[]], [], []
+    for block in body:
+        if block.tag == W + "p":
+            if block.find(f"{W}pPr/{W}pageBreakBefore") is not None:
+                pages.append([])
+            text = paragraph_text(block).strip()
+            if text:
+                pages[-1].append(text)
+            for inline in block.iter(WP + "inline"):
+                blip = inline.find(".//" + DRAW + "blip")
+                extent = inline.find(WP + "extent")
+                require(blip is not None and blip.get(REL + "embed") in images
+                        and not blip.get(REL + "link") and extent is not None,
+                        "Rotated picture is not internally embedded")
+                width, height = (int(extent.get(k, "0")) / 12700 for k in ("cx", "cy"))
+                require(abs(width - 132) <= 2 and abs(height - 72) <= 2,
+                        "Rotated picture dimensions changed")
+                used.append((len(pages), blip.get(REL + "embed")))
+                pages[-1].append("[picture]")
+        elif block.tag == W + "tbl":
+            rows = table_cells(block)
+            tables.append((len(pages), rows))
+            pages[-1].extend(" ".join(row) for row in rows)
+    for index in (2, 5, 8, 11):
+        require(len(pages) > index and pages[index][1:] == ["Text above picture.", "[picture]", "Text below picture."],
+                "Rotated picture changed reading order")
+    actual = [" ".join(" ".join(item for item in page if item != "[picture]").split()) for page in pages]
+    require(actual == rotation_pages(), "Rotated DOCX reading order, crop or page breaks changed")
+    require(tables == [(2, LAYOUT_TABLE), (5, LAYOUT_TABLE), (8, LAYOUT_TABLE), (11, LAYOUT_TABLE)],
+            "Rotated DOCX tables lost editable cells")
+    require([page for page, _ in used] == [3, 6, 9, 12]
+            and {link for _, link in used} == set(images) and len(used) == 4,
+            "Rotated pictures are missing, duplicated or on wrong pages")
+    require(len(list(document.iter(W + "drawing"))) == 4,
+            "Unexpected rotated drawings")
+    ids = [node.get("id") for node in document.iter(WP + "docPr")]
+    require(len(ids) == 4 and len(set(ids)) == 4 and all(ids), "Duplicate drawing IDs")
+
+
+def check_rotations_package(path):
+    static = {"[Content_Types].xml", "_rels/.rels", "word/document.xml",
+              "word/styles.xml", "word/_rels/document.xml.rels"}
+    raw = path.read_bytes()
+    require(not any(marker in raw for marker in ROTATION_FORBIDDEN), "Cropped text leaked into rotated DOCX")
+    with ZipFile(path) as archive:
+        media = {name for name in archive.namelist() if name.startswith("word/media/")}
+        require(len(media) == 4 and len(archive.infolist()) == len(static) + 4
+                and set(archive.namelist()) == static | media and not archive.comment
+                and archive.testzip() is None, "Unexpected rotated DOCX parts")
+        for entry in archive.infolist():
+            data = archive.read(entry)
+            require(not entry.comment and not entry.extra
+                    and not any(marker in data or marker in entry.filename.encode("utf-8")
+                                for marker in ROTATION_FORBIDDEN),
+                    "Unexpected metadata or cropped text in rotated DOCX")
+            if entry.filename in media:
+                require(re.fullmatch(r"word/media/[a-zA-Z]+[0-9]+\.png", entry.filename),
+                        "Unexpected rotated media name")
+                check_picture_png(data)
+        content_types = ET.fromstring(archive.read("[Content_Types].xml"))
+        require(any(node.get("Extension") == "png" and node.get("ContentType") == "image/png"
+                    for node in content_types), "Missing rotated PNG content type")
+        roots = list(ET.fromstring(archive.read("_rels/.rels")))
+        links = list(ET.fromstring(archive.read("word/_rels/document.xml.rels")))
+        require(len(roots) == 1 and roots[0].get("Target") == "word/document.xml"
+                and roots[0].get("Type") == RELATIONSHIPS + "/officeDocument"
+                and len(links) == 5
+                and all(link.get("TargetMode", "Internal") == "Internal" for link in roots + links),
+                "Unexpected rotated DOCX relationships")
+        images = {link.get("Id"): "word/" + link.get("Target", "") for link in links
+                  if link.get("Type") == RELATIONSHIPS + "/image"}
+        require(len({link.get("Id") for link in links}) == 5 and set(images.values()) == media
+                and any(link.get("Target") == "styles.xml" and link.get("Type") == RELATIONSHIPS + "/styles"
+                        for link in links), "Invalid rotated image links")
+        document = ET.fromstring(archive.read("word/document.xml"))
+    check_rotations_document(document, images)
+
+
+def rotation_raster(path, page):
+    result = subprocess.run(["pdftoppm", "-f", str(page), "-l", str(page), "-singlefile", "-r", "72", "-cropbox", path],
+                            capture_output=True, timeout=30, check=True)
+    header = re.match(rb"P6\n(\d+) (\d+)\n255\n", result.stdout)
+    require(header is not None, "Unexpected rotated Writer raster header")
+    width, height = map(int, header.groups())
+    rgb = result.stdout[header.end():]
+    require(len(rgb) == width * height * 3, "Incomplete rotated Writer raster")
+    return width, height, rgb
+
+
+def check_rotation_colors(image):
+    width, _, rgb = image
+    colors = list(zip(rgb[0::3], rgb[1::3], rgb[2::3]))
+    boxes = []
+    for target in ROTATION_SWATCHES:
+        positions = [index for index, color in enumerate(colors)
+                     if all(abs(a - b) <= 24 for a, b in zip(color, target))]
+        require(len(positions) >= 1200, "Rotated picture lost a color quadrant")
+        xs = sorted(index % width for index in positions)
+        ys = sorted(index // width for index in positions)
+        trim = len(positions) // 100
+        boxes.append((xs[trim], ys[trim], xs[-1 - trim], ys[-1 - trim]))
+    red, yellow, blue, cyan = boxes
+    require(red[2] <= yellow[0] and blue[2] <= cyan[0]
+            and red[3] <= blue[1] and yellow[3] <= cyan[1],
+            "Rotated picture was mirrored or turned")
+    left, top = min(box[0] for box in boxes), min(box[1] for box in boxes)
+    right, bottom = max(box[2] for box in boxes), max(box[3] for box in boxes)
+    require(abs((right - left + 1) - 132) <= 6 and abs((bottom - top + 1) - 72) <= 6,
+            "Rotated picture size or visible area changed")
+    return top, bottom
+
+
+def verify_rotations_render(pdf, edited=False):
+    result = subprocess.run(["pdftotext", "-layout", "-enc", "UTF-8", pdf, "-"],
+                            capture_output=True, timeout=30, check=True)
+    pages = result.stdout.decode("utf-8").split("\f")
+    actual = [" ".join(page.split()) for page in pages[:-1]]
+    require(pages[-1] == "" and actual == rotation_pages(edited),
+            "Writer changed rotated text, reading order or page breaks")
+    for page in (3, 6, 9, 12):
+        top, bottom = check_rotation_colors(rotation_raster(pdf, page))
+        result = subprocess.run(["pdftotext", "-f", str(page), "-l", str(page), "-bbox", pdf, "-"],
+                                capture_output=True, timeout=30, check=True)
+        words = {word.text: float(word.get("yMin")) for word in ET.fromstring(result.stdout).iter()
+                 if word.tag.endswith("}word")}
+        require(words.get("above", float("inf")) < top < bottom < words.get("below", -1),
+                "Rotated picture no longer appears between its text blocks")
+
+
+def check_rotations_writer(path, reader):
+    with tempfile.TemporaryDirectory(prefix="docx-rotations-") as temporary:
+        work = Path(temporary)
+        verify_rotations_render(convert(reader, path, "pdf", work))
+        writer_copy = convert(reader, path, "odt", work)
+        edited = work / "edited-rotations.odt"
+        with ZipFile(writer_copy) as source, ZipFile(edited, "w") as target:
+            for entry in source.infolist():
+                data = source.read(entry)
+                if entry.filename == "content.xml":
+                    before = b"Paper &amp; ink"
+                    require(data.count(before) == 4, "Missing rotated Writer table cells")
+                    angles = iter(ROTATION_ANGLES)
+                    data = re.sub(re.escape(before),
+                                  lambda match: match.group() + f" R{next(angles)}".encode(), data)
+                target.writestr(entry, data)
+        saved = convert(reader, edited, "docx", work)
+        with ZipFile(saved) as archive:
+            document = ET.fromstring(archive.read("word/document.xml"))
+        expected = []
+        for angle in ROTATION_ANGLES:
+            rows = [row.copy() for row in LAYOUT_TABLE]
+            rows[2][0] += f" R{angle}"
+            expected.append(rows)
+        require([table_cells(table) for table in document.iter(W + "tbl")] == expected,
+                "Edited rotated Writer tables changed or ceased to be editable")
+        verify_rotations_render(convert(reader, saved, "pdf", work), edited=True)
+
+
+def check_rotation_source(path):
+    info = subprocess.run(["pdfinfo", "-f", "1", "-l", "13", "-box", path],
+                          capture_output=True, timeout=30, check=True).stdout.decode("utf-8")
+    rotations = {int(page): int(angle) for page, angle in
+                 re.findall(r"^Page\s+(\d+)\s+rot:\s+(\d+)\s*$", info, re.MULTILINE)}
+    crops = {int(page): tuple(map(float, (x0, y0, x1, y1)))
+             for page, x0, y0, x1, y1 in re.findall(
+                 r"^Page\s+(\d+)\s+CropBox:\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*$",
+                 info, re.MULTILINE)}
+    expected_angles = [angle for angle in ROTATION_ANGLES for _ in range(3)] + [90]
+    require(rotations == dict(enumerate(expected_angles, 1)) and set(crops) == set(rotations),
+            "Rotation source pages or angles changed")
+    for page, angle in rotations.items():
+        x0, y0, x1, y1 = crops[page]
+        width, height = ((510, 690) if angle in (0, 180) else (690, 510))
+        require((x0, y0, x1 - x0, y1 - y0) == (43, 47, width, height),
+                "Rotation source crop offsets or visible size changed")
+
+
+def check_rotations(directory):
+    check_rotation_source((directory / "docx-rotations-source.pdf").resolve(strict=True))
+    path = (directory / "docx-rotations.docx").resolve(strict=True)
+    check_rotations_package(path)
+    reader = shutil.which("libreoffice") or shutil.which("soffice")
+    if reader:
+        check_rotations_writer(path, reader)
+        print("Rotated Word pages, pictures and edited cells passed LibreOffice and Poppler")
+    else:
+        require(os.environ.get("NINEHUNDREDPDF_REQUIRE_DOCX_READER") != "1",
+                "LibreOffice is required to verify rotated Word pages")
+        print("LibreOffice not available, rotated DOCX reader check skipped")
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] != "--visibility-only":
-        sys.exit("Usage: check_docx.py --visibility-only OUTPUT_DIRECTORY")
+    if len(sys.argv) != 3 or sys.argv[1] not in {"--visibility-only", "--rotations-only"}:
+        sys.exit("Usage: check_docx.py (--visibility-only|--rotations-only) OUTPUT_DIRECTORY")
     try:
-        check_visibility(Path(sys.argv[2]))
-    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        if sys.argv[1] == "--rotations-only":
+            check_rotations(Path(sys.argv[2]))
+        else:
+            check_visibility(Path(sys.argv[2]))
+    except (OSError, ValueError, subprocess.TimeoutExpired, subprocess.CalledProcessError, BadZipFile, ET.ParseError) as error:
+        if sys.argv[1] == "--rotations-only":
+            detail = str(error) if isinstance(error, VerificationError) else "reader or package error"
+            sys.exit(f"Word rotation outputs: {detail}")
         sys.exit(f"Word visibility outputs: {error}")

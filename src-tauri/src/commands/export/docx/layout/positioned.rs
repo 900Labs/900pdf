@@ -35,7 +35,7 @@ impl Glyph {
         [left, bottom, right, top]: [f32; 4],
         size: f32,
         baseline: Baseline,
-        [crop_left, _, _, crop_top]: [f32; 4],
+        display_height: f32,
     ) -> Option<Self> {
         if bidi_control(ch)
             || !matches!(
@@ -52,12 +52,10 @@ impl Glyph {
         {
             return None;
         }
-        let [baseline, left, right, top, bottom] = [
-            crop_top - baseline.y,
-            left - crop_left,
-            right - crop_left,
-            crop_top - top,
-            crop_top - bottom,
+        let [baseline, top, bottom] = [
+            display_height - baseline.y,
+            display_height - top,
+            display_height - bottom,
         ];
         [baseline, left, right, top, bottom]
             .into_iter()
@@ -219,15 +217,15 @@ mod tests {
 
     #[test]
     fn accepts_horizontal_accented_glyphs_and_declines_rtl_or_angled_text() {
-        let edges = [50., 70., 56., 80.];
-        let crop = [10., 20., 100., 110.];
-        let baseline = Baseline::new(49., 70., 0.).unwrap();
-        let glyph = Glyph::new('é', edges, 12., baseline, crop).unwrap();
+        let edges = [40., 50., 46., 60.];
+        let display_height = 90.;
+        let baseline = Baseline::new(39., 50., 0.).unwrap();
+        let glyph = Glyph::new('é', edges, 12., baseline, display_height).unwrap();
         assert_eq!((glyph.left, glyph.top, glyph.baseline), (40., 30., 40.));
-        assert!(Glyph::new('ש', edges, 12., baseline, crop).is_none());
-        assert!(Glyph::new('ع', edges, 12., baseline, crop).is_none());
-        assert!(Glyph::new('\u{202e}', edges, 12., baseline, crop).is_none());
-        let sideways = Baseline::new(49., 70., std::f32::consts::FRAC_PI_2).unwrap();
-        assert!(Glyph::new('A', edges, 12., sideways, crop).is_none());
+        assert!(Glyph::new('ש', edges, 12., baseline, display_height).is_none());
+        assert!(Glyph::new('ع', edges, 12., baseline, display_height).is_none());
+        assert!(Glyph::new('\u{202e}', edges, 12., baseline, display_height).is_none());
+        let sideways = Baseline::new(39., 50., std::f32::consts::FRAC_PI_2).unwrap();
+        assert!(Glyph::new('A', edges, 12., sideways, display_height).is_none());
     }
 }

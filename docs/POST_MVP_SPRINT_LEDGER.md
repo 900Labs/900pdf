@@ -1162,6 +1162,9 @@ test command with `TMPDIR="$PWD/.tmp"`.
 - Retain paragraphs, headings, simple tables and isolated pictures on
   supported pages. Report the included picture count and pages without
   exported text. Review the [export limits](../README.md#exporting-an-editable-word-document).
+- Use the displayed crop and orientation for upright text and isolated
+  pictures. Test all four quarter turns in Writer and Poppler. Keep the
+  simpler paragraph fallback when the displayed text is sideways.
 - Embed only freshly rendered, opaque PNGs from fully visible regions.
   Skip uncertain layouts. Limit the document to 128 pictures, each up to
   8 MiB, with up to 32 MiB of pictures in total.

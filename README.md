@@ -32,13 +32,13 @@ Watch the page counter while the copy is prepared. Choose **Cancel** to stop bef
 
 ### Exporting an editable Word document
 
-Choose **Export → Word document (.docx)** and save to a new file. 900PDF turns selectable text into editable paragraphs, estimates headings and inserts page breaks. Column and table detection works on horizontal, left-to-right text in Latin, Greek and Cyrillic scripts.
+Choose **Export → Word document (.docx)** and save to a new file. 900PDF turns selectable text into editable paragraphs, estimates headings and inserts page breaks. 900PDF uses the displayed page orientation, including quarter-turn rotations and crops. Column and table detection works when the text appears upright and reads left to right in Latin, Greek or Cyrillic script.
 
 - Two clear columns become a single flow of text, left column first.
 - Regularly aligned rows can become a table with editable cells. Detection covers 3 to 128 rows and 2 to 12 columns. In a two-column table, the right column needs numbers below the first row.
-- On simple, unrotated pages with selectable text, 900PDF can place separate logos and figures between paragraphs as inline pictures. It uses pixels from the displayed page. Pictures that overlap text, extend beyond the crop or serve as backgrounds are skipped.
+- On simple pages with upright selectable text, 900PDF can place separate logos and figures between paragraphs as inline pictures. It uses pixels from the displayed page. Pictures that overlap text, extend beyond the crop or serve as backgrounds are skipped.
 
-Check the picture count after saving. The export can include up to 128 pictures, with a limit of 8 MiB per picture and 32 MiB in total. Large or complex pages can reach the processing limits earlier. Compare the reading order, picture placement and cell values with the original. Word may reflow the text. Rotated pages, right-to-left text and OCR-only pages use the simpler paragraph export. Uneven rows, merged cells and complex layouts can become ordinary paragraphs. Complex artwork may be omitted.
+Check the picture count after saving. The export can include up to 128 pictures, with a limit of 8 MiB per picture and 32 MiB in total. Large or complex pages can reach the processing limits earlier. Compare the reading order, picture placement and cell values with the original. Word may reflow the text. Sideways text, right-to-left text and OCR-only pages use the simpler paragraph export. Uneven rows, merged cells and complex layouts can become ordinary paragraphs. Complex artwork may be omitted.
 
 900PDF skips invisible text layers by default. For a searchable scan, choose **Include existing invisible text layers (such as OCR)** to use the recognized words. If the scan has no text layer, use **OCR → Save searchable PDF** first and open that copy.
 

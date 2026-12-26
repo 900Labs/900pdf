@@ -289,7 +289,7 @@
       "markdownToPdf": "Markdown to PDF",
       "htmlToPdf": "HTML to PDF",
       "docx": "Word document (.docx)",
-      "docxSummary": "Exports selectable text in an editable document and keeps page breaks. With clear left-to-right text, it tries to read two-column pages left column first and create editable tables from simple aligned rows. On simple pages with selectable text and no rotation, separate pictures may be included. Other images are skipped. Complex layouts may change. Invisible text layers are skipped by default. Run OCR on scans first. Review the result.",
+      "docxSummary": "Exports selectable text with page breaks. For simple pages with upright visible left-to-right text, including rotated pages, it tries two-column order (left column first), editable tables and isolated pictures. Sideways text and uncertain layouts use paragraphs. Some pictures are skipped. Layouts may change. Invisible text layers are skipped by default. Run OCR on scans first. Review the result.",
       "docxSourceChanged": "The document changed. Open Word export again.",
       "docxSave": "Save Word copy",
       "docxSaved": "Word copy saved.",
