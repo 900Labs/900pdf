@@ -17,13 +17,16 @@
   const { source, opener, onclose, onBusyChange }: Props = $props()
   let dialog: HTMLDialogElement
   let resultAlert = $state<HTMLElement | undefined>()
+  let consentLabel = $state<HTMLElement | undefined>()
   let closed = false
   let phase = $state<'ready' | 'checking' | 'choosing' | 'saving' | 'complete'>('ready')
   let sourceResult = $state.raw<PdfaResult | null>(null)
   let copyResult = $state.raw<PdfaResult | null>(null)
   let copyUnknown = $state(false)
   let acknowledged = $state(false)
-  let searchable = $state(false)
+  type CopyMode = 'image' | 'searchable' | 'preserve'
+  let mode = $state<CopyMode | null>('image')
+  let allowImageAlternative = $state(false)
   let error = $state('')
 
   function statusText(status: PdfaResult['status']): string {
@@ -40,6 +43,8 @@
         return t('toolbar.pdfa.noText')
       case 'ocrUnavailable':
         return t('toolbar.pdfa.ocrUnavailable')
+      case 'preserveUnavailable':
+        return t('toolbar.pdfa.preserveUnavailable')
       default:
         return t('toolbar.pdfa.failed')
     }
@@ -55,7 +60,7 @@
   function validResult(
     result: PdfaResult,
     expectedOutput: string | null,
-    ocrExport = false
+    exportMode: CopyMode | null = null
   ): boolean {
     if (
       !Number.isSafeInteger(result.pageCount) ||
@@ -75,7 +80,8 @@
         'unavailable',
         'failed',
         'unsupported',
-        ...(ocrExport ? ['noText', 'ocrUnavailable'] : []),
+        ...(exportMode === 'searchable' ? ['noText', 'ocrUnavailable'] : []),
+        ...(exportMode === 'preserve' ? ['preserveUnavailable'] : []),
       ].includes(result.status)
     )
       return false
@@ -133,6 +139,7 @@
     phase = 'checking'
     onBusyChange(true)
     sourceResult = null
+    allowImageAlternative = false
     copyResult = null
     copyUnknown = false
     error = ''
@@ -141,6 +148,8 @@
       const result = await checkPdfa({ docId: source.docId })
       if (!current()) return
       sourceResult = validResult(result, null) ? result : failure()
+      if (sourceResult.status === 'compliant' && mode === 'image') mode = null
+      if (sourceResult.status === 'nonCompliant' && mode === null) mode = 'image'
     } catch {
       if (current()) sourceResult = failure()
     } finally {
@@ -156,18 +165,30 @@
     resultAlert?.scrollIntoView?.({ block: 'nearest' })
   }
 
+  async function changeMode(): Promise<void> {
+    acknowledged = false
+    copyResult = null
+    copyUnknown = false
+    error = ''
+    await tick()
+    if (!closed) consentLabel?.scrollIntoView?.({ block: 'nearest' })
+  }
+
   async function createCopy(): Promise<void> {
     if (
       phase !== 'ready' ||
       !acknowledged ||
       !(
         sourceResult?.status === 'nonCompliant' ||
-        (sourceResult?.status === 'compliant' && searchable)
+        (sourceResult?.status === 'compliant' &&
+          mode !== null &&
+          (mode !== 'image' || allowImageAlternative))
       ) ||
       !current()
     )
       return
-    const useOcr = searchable
+    const selectedMode = mode
+    if (!selectedMode) return
     phase = 'choosing'
     onBusyChange(true)
     copyResult = null
@@ -175,7 +196,12 @@
     error = ''
     try {
       const outputPath = await save({
-        title: useOcr ? t('toolbar.pdfa.createSearchable') : t('toolbar.pdfa.create'),
+        title:
+          selectedMode === 'searchable'
+            ? t('toolbar.pdfa.createSearchable')
+            : selectedMode === 'preserve'
+              ? t('toolbar.pdfa.createPreserve')
+              : t('toolbar.pdfa.create'),
         filters: [{ name: t('dialog.pdfDocuments'), extensions: ['pdf'] }],
         defaultPath: source.fileName.replace(/\.pdf$/i, '') + '_pdfa.pdf',
       })
@@ -189,15 +215,23 @@
       const result = await exportPdfa({
         docId: source.docId,
         outputPath,
-        ...(useOcr ? { searchable: true } : {}),
+        ...(selectedMode === 'searchable'
+          ? { searchable: true as const }
+          : selectedMode === 'preserve'
+            ? { preserveText: true as const }
+            : {}),
       })
       if (!current()) return
-      if (!validResult(result, outputPath, useOcr)) {
+      if (!validResult(result, outputPath, selectedMode)) {
         copyUnknown = true
         await revealCopyFailure()
         return
       }
       copyResult = result
+      if (result.status === 'preserveUnavailable') {
+        allowImageAlternative = true
+        acknowledged = false
+      }
       if (copyResult.status === 'compliant') phase = 'complete'
       else await revealCopyFailure()
     } catch {
@@ -251,43 +285,80 @@
         {@render findings(sourceResult.findings)}
       </section>
       {#if sourceResult.status === 'nonCompliant' || sourceResult.status === 'compliant'}
-        <div
-          class="ocr-option"
-          class:warning={sourceResult.status === 'nonCompliant' || searchable}
-        >
+        <fieldset class="ocr-option">
+          <legend>{t('toolbar.pdfa.copyType')}</legend>
+          {#if sourceResult.status === 'nonCompliant' || allowImageAlternative}
+            <label for="pdfa-image">
+              <input
+                id="pdfa-image"
+                type="radio"
+                name="pdfa-mode"
+                value="image"
+                bind:group={mode}
+                disabled={phase !== 'ready'}
+                onchange={changeMode}
+              />
+              {t('toolbar.pdfa.imageMode')}
+            </label>
+          {/if}
           <label for="pdfa-searchable">
             <input
               id="pdfa-searchable"
-              type="checkbox"
-              bind:checked={searchable}
+              type="radio"
+              name="pdfa-mode"
+              value="searchable"
+              bind:group={mode}
               aria-describedby="pdfa-searchable-help"
               disabled={phase !== 'ready'}
-              onchange={() => {
-                acknowledged = false
-                copyResult = null
-                copyUnknown = false
-                error = ''
-              }}
+              onchange={changeMode}
             />
             {t('toolbar.pdfa.searchable')}
           </label>
           <p id="pdfa-searchable-help" class="hint">{t('toolbar.pdfa.searchableHelp')}</p>
-          {#if sourceResult.status === 'nonCompliant' || searchable}
-            <p>{searchable ? t('toolbar.pdfa.warningSearchable') : t('toolbar.pdfa.warning')}</p>
-            <label for="pdfa-acknowledge">
-              <input
-                id="pdfa-acknowledge"
-                type="checkbox"
-                bind:checked={acknowledged}
-                disabled={phase !== 'ready'}
-              />
-              {searchable ? t('toolbar.pdfa.acknowledgeSearchable') : t('toolbar.pdfa.acknowledge')}
-            </label>
+          <label for="pdfa-preserve">
+            <input
+              id="pdfa-preserve"
+              type="radio"
+              name="pdfa-mode"
+              value="preserve"
+              bind:group={mode}
+              aria-describedby="pdfa-preserve-help"
+              disabled={phase !== 'ready'}
+              onchange={changeMode}
+            />
+            {t('toolbar.pdfa.preserve')}
+          </label>
+          {#if mode === 'preserve'}
+            <p id="pdfa-preserve-help" class="hint">{t('toolbar.pdfa.preserveHelp')}</p>
+          {:else}
+            <span id="pdfa-preserve-help" class="hint">{t('toolbar.pdfa.preserveBrief')}</span>
           {/if}
-        </div>
-        {#if sourceResult.status === 'nonCompliant' || searchable}<p class="hint">
-            {t('toolbar.pdfa.newFile')}
-          </p>{/if}
+          {#if mode !== null && (sourceResult.status === 'nonCompliant' || mode !== 'image' || allowImageAlternative)}
+            <div class="warning">
+              {#if mode !== 'preserve'}
+                <p>
+                  {mode === 'searchable'
+                    ? t('toolbar.pdfa.warningSearchable')
+                    : t('toolbar.pdfa.warning')}
+                </p>
+              {/if}
+              <label for="pdfa-acknowledge" bind:this={consentLabel}>
+                <input
+                  id="pdfa-acknowledge"
+                  type="checkbox"
+                  bind:checked={acknowledged}
+                  disabled={phase !== 'ready'}
+                />
+                {mode === 'searchable'
+                  ? t('toolbar.pdfa.acknowledgeSearchable')
+                  : mode === 'preserve'
+                    ? t('toolbar.pdfa.acknowledgePreserve')
+                    : t('toolbar.pdfa.acknowledge')}
+              </label>
+            </div>
+            <p class="hint">{t('toolbar.pdfa.newFile')}</p>
+          {/if}
+        </fieldset>
       {/if}
     {/if}
     {#if error}<p role="alert" class="problem" tabindex="-1" bind:this={resultAlert}>
@@ -321,12 +392,16 @@
       <button class="toolbar-btn" onclick={checkSource} disabled={phase !== 'ready'}
         >{t('toolbar.pdfa.checkAgain')}</button
       >
-      {#if sourceResult?.status === 'nonCompliant' || (sourceResult?.status === 'compliant' && searchable)}
+      {#if sourceResult?.status === 'nonCompliant' || (sourceResult?.status === 'compliant' && mode !== null && (mode !== 'image' || allowImageAlternative))}
         <button
           class="toolbar-btn primary"
           onclick={createCopy}
           disabled={phase !== 'ready' || !acknowledged}
-          >{searchable ? t('toolbar.pdfa.createSearchable') : t('toolbar.pdfa.create')}</button
+          >{mode === 'searchable'
+            ? t('toolbar.pdfa.createSearchable')
+            : mode === 'preserve'
+              ? t('toolbar.pdfa.createPreserve')
+              : t('toolbar.pdfa.create')}</button
         >
       {/if}
     {/if}
@@ -351,6 +426,9 @@
     min-height: 0;
   }
   .ocr-option {
+    border: 0;
+    padding: 0;
+    min-width: 0;
     display: grid;
     gap: var(--space-2);
   }

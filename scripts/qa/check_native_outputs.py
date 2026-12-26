@@ -97,6 +97,51 @@ def check_pdfa(directory):
                 "Rasterized label missing from PDF/A copy")
     print("Poppler verified image-only PDF/A page order, crop, rotation, colors and labels")
     check_searchable_pdfa(directory)
+    check_preserved_pdfa(directory)
+
+
+def check_preserved_pdfa(directory):
+    source = directory / "pdfa-preserve-source.pdf"
+    image_only = directory / "pdfa-preserve-image-only.pdf"
+    archive = directory / "pdfa-preserve-selectable.pdf"
+    expected = [
+        ["Archive record", "Résumé Ångström", "ID INV-0427", "Total 1,234.50"],
+        ["Quarter report", "Café 17 / Qty 208", "Balance -0.75", "Ref ZX-090"],
+    ]
+    require(page_text(image_only) == ["", ""], "Unexpected text in PDF/A image reference")
+    for path in (source, archive):
+        lines = [text.splitlines() for text in page_text(path, "-cropbox", "-raw")]
+        require(lines == expected, "PDF/A changed digital text, accents, numbers or line order")
+
+    def read_words(path):
+        tree = ET.fromstring(poppler("pdftotext", "-cropbox", "-bbox", path, "-"))
+        pages = tree.findall(".//{*}page")
+        require(len(pages) == 2, "PDF/A changed digital page count")
+        return [page.findall(".//{*}word") for page in pages]
+
+    def word_box(word):
+        return tuple(float(word.attrib[key]) for key in ("xMin", "yMin", "xMax", "yMax"))
+
+    for page, (before, after) in enumerate(zip(read_words(source), read_words(archive)), 1):
+        words = " ".join(expected[page - 1]).split()
+        require([w.text for w in before] == [w.text for w in after] == words,
+                f"Wrong selectable words on PDF/A page {page}")
+        original = raster(source, page)
+        saved = raster(archive, page)
+        require(saved[:2] == original[:2] == (430, 280), "PDF/A visible dimensions changed")
+        require(saved == raster(image_only, page), "Digital selection layer changed visible pixels")
+        ink = color_positions(saved, lambda r, g, b: max(r, g, b) < 150)
+        for old, new in zip(before, after):
+            x0, y0, x1, y1 = word_box(new)
+            left, top, right, bottom = word_box(old)
+            require(abs(x0 - left) <= 2 and abs(x1 - right) <= 2
+                    and abs(y0 + y1 - top - bottom) <= 6 and 8 <= y1 - y0 <= 24,
+                    f"Misplaced digital PDF/A selection on page {page}")
+            require(any(x0 <= x <= x1 and y0 <= y <= y1 for x, y in ink),
+                    f"Digital PDF/A word away from printed ink on page {page}")
+        difference = sum(abs(a - b) for a, b in zip(original[2], saved[2]))
+        require(difference <= 5 * len(original[2]), "Digital page appearance changed")
+    print("Poppler verified exact digital PDF/A text, word positions, amounts and image agreement")
 
 
 def check_searchable_pdfa(directory):

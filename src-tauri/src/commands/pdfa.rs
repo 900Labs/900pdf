@@ -1,6 +1,9 @@
 //! Offline PDF/A-2b checking and validated raster copies.
+mod selection;
 mod text;
 mod validator;
+mod verify;
+mod visible;
 mod writer;
 
 use std::collections::HashSet;
@@ -17,7 +20,9 @@ use crate::commands::annotation_export::{inherited_entry, page_rotation, visible
 use crate::commands::file::{get_open_document, lock_document_file_operation};
 use crate::commands::ocr::pdfa::PdfaOcr;
 use crate::commands::output_safety::{guard_outputs, publish_no_clobber, OutputGuard};
-use crate::commands::pdf_write::{has_pdf_encryption, reject_pending_redactions};
+use crate::commands::pdf_write::{
+    guard_against_pending_redactions, has_pdf_encryption, reject_pending_redactions,
+};
 use crate::commands::policy::{
     enforce_ocr_allowed, enforce_path_allowed, enforce_resolved_path_allowed,
 };
@@ -27,6 +32,8 @@ use crate::AppState;
 
 const MAX_PDF_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_PAGES: u32 = 256;
+const MAX_PRESERVED_GLYPHS: usize = 96_000;
+const MAX_PRESERVED_TEXT_BYTES: usize = 512 * 1024;
 const MAX_PAGE_TREE_DEPTH: usize = 64;
 const MAX_STRUCTURE_DEPTH: usize = 128;
 const MAX_STRUCTURE_ITEMS: usize = 262_144;
@@ -97,7 +104,8 @@ pub fn check_pdfa(state: tauri::State<'_, AppState>, doc_id: String) -> AppResul
     let validation = validator::check(&snapshot, &state.app_data_dir);
     let intact = fingerprint(&snapshot) == Some(original);
     let _guard = lock_document_file_operation()?;
-    recheck_source(&state, &doc_id, &handle, original)?;
+    recheck_source_revision(&state, &doc_id, &handle, original)?;
+    reject_pending_redactions(&state, &handle, None)?;
     Ok(PdfaResult::checked(
         if intact {
             validation
@@ -122,6 +130,55 @@ pub fn export_pdfa_with_options(
     output_path: String,
     searchable: bool,
 ) -> AppResult<PdfaResult> {
+    export_pdfa_in_mode(
+        state,
+        doc_id,
+        output_path,
+        ExportMode::from_flags(searchable, false)?,
+    )
+}
+
+pub fn export_pdfa_preserving_text(
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    output_path: String,
+) -> AppResult<PdfaResult> {
+    export_pdfa_in_mode(state, doc_id, output_path, ExportMode::Preserve)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExportMode {
+    Raster,
+    Recognize,
+    Preserve,
+}
+
+impl ExportMode {
+    fn from_flags(searchable: bool, preserve_text: bool) -> AppResult<Self> {
+        match (searchable, preserve_text) {
+            (false, false) => Ok(Self::Raster),
+            (true, false) => Ok(Self::Recognize),
+            (false, true) => Ok(Self::Preserve),
+            (true, true) => Err(AppError::InvalidInput(
+                "Choose either OCR or original visible text for this PDF/A copy.".into(),
+            )),
+        }
+    }
+}
+
+fn export_pdfa_in_mode(
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    output_path: String,
+    mode: ExportMode,
+) -> AppResult<PdfaResult> {
+    let searchable = mode == ExportMode::Recognize;
+    let preserve = mode == ExportMode::Preserve;
+    let unavailable_status = if preserve {
+        "preserveUnavailable"
+    } else {
+        "unsupported"
+    };
     let requested = PathBuf::from(&output_path);
     if !requested
         .extension()
@@ -152,29 +209,47 @@ pub fn export_pdfa_with_options(
         ..
     } = load_source(&state, &handle)?;
     if !simple_document(&document, page_count) {
-        return Ok(PdfaResult::new("unsupported", page_count));
+        return Ok(PdfaResult::new(unavailable_status, page_count));
     }
+    let preserved = if preserve {
+        let Some(pages) = preserve_source(&document, &handle) else {
+            return Ok(PdfaResult::new(unavailable_status, page_count));
+        };
+        let Ok(font) = selection::Font::new(&pages) else {
+            return Ok(PdfaResult::new(unavailable_status, page_count));
+        };
+        Some((pages, font))
+    } else {
+        None
+    };
     drop(document);
     if !validator::available(&state.app_data_dir) {
         return Ok(PdfaResult::new("unavailable", page_count));
     }
-    let recognition = if searchable {
-        let Some(recognition) = PdfaOcr::prepare(&state.app_data_dir)? else {
+    let recognition;
+    let layer = if let Some((pages, font)) = &preserved {
+        writer::LayerSource::Preserved { pages, font }
+    } else if searchable {
+        let Some(engine) = PdfaOcr::prepare(&state.app_data_dir)? else {
             return Ok(PdfaResult::new("ocrUnavailable", page_count));
         };
-        Some(recognition)
+        recognition = engine;
+        writer::LayerSource::Ocr(&recognition)
     } else {
-        None
+        writer::LayerSource::Raster
     };
 
     let parent = destination.parent().ok_or_else(destination_error)?;
     let staging = PrivateStage::new(parent)?;
     let staged_pdf = staging.path.join("archive.pdf");
     drop(create_private_pdf(&staged_pdf)?);
-    match writer::write(&handle, page_count, &staged_pdf, recognition.as_ref()) {
+    match writer::write(&handle, page_count, &staged_pdf, layer) {
         Ok(false) if searchable => return Ok(PdfaResult::new("noText", page_count)),
+        Ok(false) if preserve => return Ok(PdfaResult::new(unavailable_status, page_count)),
         Ok(_) => {}
-        Err(AppError::InvalidInput(_)) => return Ok(PdfaResult::new("unsupported", page_count)),
+        Err(AppError::InvalidInput(_)) => {
+            return Ok(PdfaResult::new(unavailable_status, page_count));
+        }
         Err(_) => return Ok(PdfaResult::new("failed", page_count)),
     }
     OpenOptions::new()
@@ -188,6 +263,11 @@ pub fn export_pdfa_with_options(
     let validation_stage = PrivateStage::for_app(&state)?;
     let validation_pdf = validation_stage.path.join("candidate.pdf");
     let (identity, original) = copy_for_validation(&staged_pdf, &validation_pdf)?;
+    if preserved
+        .is_some_and(|(pages, _)| !verify::selection_matches(&state.engine, &validation_pdf, pages))
+    {
+        return Ok(PdfaResult::new(unavailable_status, page_count));
+    }
     let validation = validator::check(&validation_pdf, &state.app_data_dir);
     if fingerprint(&validation_pdf) != Some(original) {
         return Ok(PdfaResult::new("failed", page_count));
@@ -202,16 +282,17 @@ pub fn export_pdfa_with_options(
     }
     require_new_destination(&destination)?;
     enforce_destination_policy(&state, &destination)?;
-    recheck_source(&state, &doc_id, &handle, source_revision)?;
-    if searchable {
-        enforce_ocr_allowed(&state.app_data_dir)?;
-    }
     if same_file::Handle::from_path(&staged_pdf).ok().as_ref() != Some(&identity)
         || fingerprint(&staged_pdf) != Some(original)
     {
         return Ok(PdfaResult::new("failed", page_count));
     }
     drop(identity);
+    recheck_source_revision(&state, &doc_id, &handle, source_revision)?;
+    if searchable {
+        enforce_ocr_allowed(&state.app_data_dir)?;
+    }
+    let _local_annotations = guard_against_pending_redactions(&state.db, handle.content_id)?;
     publish_no_clobber(&staged_pdf, &destination).map_err(|_| destination_error())?;
     Ok(PdfaResult {
         output_path: Some(output_path),
@@ -219,10 +300,28 @@ pub fn export_pdfa_with_options(
     })
 }
 
+fn preserve_source(
+    document: &Document,
+    handle: &DocumentHandle,
+) -> Option<Vec<visible::VisiblePage>> {
+    let mut pages = Vec::new();
+    let mut glyphs_left = MAX_PRESERVED_GLYPHS;
+    let mut text_left = MAX_PRESERVED_TEXT_BYTES;
+    for (index, id) in document.page_iter().enumerate() {
+        let page =
+            visible::verified_lines(document, id, handle, u16::try_from(index).ok()?).ok()?;
+        let glyphs: usize = page.lines.iter().map(|line| line.glyphs.len()).sum();
+        glyphs_left = glyphs_left.checked_sub(glyphs)?;
+        text_left = text_left.checked_sub(page.copy_text.len())?;
+        pages.push(page);
+    }
+    (glyphs_left < MAX_PRESERVED_GLYPHS).then_some(pages)
+}
+
 // Tauri's IPC entry points take blocking rendering, disk I/O, and child process
 // waits off the async executor while keeping the direct Rust APIs testable.
 pub(crate) mod ipc {
-    use super::{AppError, AppResult, PdfaResult};
+    use super::{AppError, AppResult, ExportMode, PdfaResult};
     use tauri::Manager;
 
     #[tauri::command]
@@ -238,14 +337,14 @@ pub(crate) mod ipc {
         doc_id: String,
         output_path: String,
         searchable: Option<bool>,
+        preserve_text: Option<bool>,
     ) -> AppResult<PdfaResult> {
+        let mode = ExportMode::from_flags(
+            searchable.unwrap_or_default(),
+            preserve_text.unwrap_or_default(),
+        )?;
         tauri::async_runtime::spawn_blocking(move || {
-            super::export_pdfa_with_options(
-                app.state(),
-                doc_id,
-                output_path,
-                searchable.unwrap_or_default(),
-            )
+            super::export_pdfa_in_mode(app.state(), doc_id, output_path, mode)
         })
         .await
         .map_err(|_| AppError::PdfEngine("The PDF/A worker stopped.".into()))?
@@ -318,7 +417,7 @@ fn size_error() -> AppError {
     AppError::InvalidInput("PDF/A tools support PDFs of up to 128 MiB and 256 pages.".into())
 }
 
-fn recheck_source(
+fn recheck_source_revision(
     state: &tauri::State<'_, AppState>,
     doc_id: &str,
     handle: &DocumentHandle,
@@ -332,7 +431,7 @@ fn recheck_source(
     {
         return Err(source_changed());
     }
-    reject_pending_redactions(state, handle, None)
+    Ok(())
 }
 
 fn require_new_destination(destination: &Path) -> AppResult<()> {
@@ -712,6 +811,26 @@ mod tests {
         let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
         document.trailer.set("Root", catalog);
         (document, page, pages)
+    }
+
+    #[test]
+    fn pdfa_text_modes_require_an_explicit_unambiguous_choice() {
+        assert!(matches!(
+            ExportMode::from_flags(false, false),
+            Ok(ExportMode::Raster)
+        ));
+        assert!(matches!(
+            ExportMode::from_flags(true, false),
+            Ok(ExportMode::Recognize)
+        ));
+        assert!(matches!(
+            ExportMode::from_flags(false, true),
+            Ok(ExportMode::Preserve)
+        ));
+        assert!(matches!(
+            ExportMode::from_flags(true, true),
+            Err(AppError::InvalidInput(_))
+        ));
     }
 
     #[test]

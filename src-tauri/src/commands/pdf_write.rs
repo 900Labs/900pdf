@@ -1,11 +1,14 @@
 use std::fs;
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 
-use crate::AppState;
 use lopdf::{Document, Object};
+use uuid::Uuid;
 
 use crate::pdf_engine::{renderer::document_id_from_bytes, DocumentHandle};
+use crate::storage::Database;
 use crate::utils::error::{AppError, AppResult};
+use crate::AppState;
 
 pub(super) fn load_unencrypted_pdf_for_write(path: impl AsRef<Path>) -> AppResult<Document> {
     let path = path.as_ref();
@@ -104,19 +107,31 @@ pub(super) fn reject_pending_redactions(
             }
         }
     }
-    let db = state
-        .db
+    drop(guard_against_pending_redactions(
+        &state.db,
+        handle.content_id,
+    )?);
+    Ok(())
+}
+
+/// Hold only over final publication so a local redaction cannot be added
+/// after the last check and before the copy becomes visible.
+pub(super) fn guard_against_pending_redactions(
+    database: &Mutex<Database>,
+    content_id: Uuid,
+) -> AppResult<MutexGuard<'_, Database>> {
+    let db = database
         .lock()
         .map_err(|_| AppError::Database("Database mutex was poisoned".into()))?;
     let pending: bool = db.conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM annotations WHERE doc_id = ?1 AND annotation_type = 'Redaction')",
-        [handle.content_id.to_string()],
+        [content_id.to_string()],
         |row| row.get(0),
     )?;
     if pending {
         return Err(pending_redactions());
     }
-    Ok(())
+    Ok(db)
 }
 
 fn has_redaction(document: &Document, page: lopdf::ObjectId) -> lopdf::Result<bool> {
@@ -146,6 +161,28 @@ fn has_redaction(document: &Document, page: lopdf::ObjectId) -> lopdf::Result<bo
 mod tests {
     use super::*;
     use lopdf::dictionary;
+
+    #[test]
+    fn final_copy_guard_detects_late_redactions_and_excludes_annotation_writes() {
+        let database = Mutex::new(Database::in_memory().unwrap());
+        let content_id = Uuid::new_v4();
+        let initial = guard_against_pending_redactions(&database, content_id).unwrap();
+        assert!(database.try_lock().is_err());
+        drop(initial);
+
+        let annotation_db = database.lock().unwrap();
+        annotation_db.conn.execute(
+            "INSERT INTO annotations (id, doc_id, page_index, annotation_type, bounds_x, bounds_y, bounds_width, bounds_height, created_at, updated_at) VALUES ('late-mark', ?1, 0, 'Redaction', 1, 1, 10, 10, 'synthetic', 'synthetic')",
+            [content_id.to_string()],
+        ).unwrap();
+        drop(annotation_db);
+
+        assert!(matches!(
+            guard_against_pending_redactions(&database, content_id),
+            Err(AppError::InvalidInput(_))
+        ));
+        assert!(guard_against_pending_redactions(&database, Uuid::new_v4()).is_ok());
+    }
 
     #[test]
     fn detects_unapplied_pdf_marks_in_indirect_annotation_arrays() {

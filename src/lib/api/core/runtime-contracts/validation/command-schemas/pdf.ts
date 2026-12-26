@@ -93,7 +93,8 @@ function isPdfaResult(value: unknown): value is PdfaResult {
         'failed',
         'unsupported',
         'noText',
-        'ocrUnavailable'
+        'ocrUnavailable',
+        'preserveUnavailable'
       ),
       findings: (candidate): candidate is string[] =>
         isArrayOf(
@@ -122,7 +123,8 @@ function isPdfaCheckResult(value: unknown): value is PdfaCheckResult {
     isPdfaResult(value) &&
     value.outputPath === null &&
     value.status !== 'noText' &&
-    value.status !== 'ocrUnavailable'
+    value.status !== 'ocrUnavailable' &&
+    value.status !== 'preserveUnavailable'
   )
 }
 
@@ -676,7 +678,11 @@ export const PDF_COMMAND_SCHEMAS = {
   ),
   export_pdfa: schemaFor<'export_pdfa'>(
     (value): value is ApiCommandArgs<'export_pdfa'> =>
-      hasStrictShape(value, { docId: isString, outputPath: isString }, { searchable: isBoolean }),
+      hasStrictShape(
+        value,
+        { docId: isString, outputPath: isString },
+        { searchable: isBoolean, preserveText: isBoolean }
+      ) && !(value.searchable === true && value.preserveText === true),
     isPdfaExportResult
   ),
   run_batch_job: schemaFor<'run_batch_job'>(

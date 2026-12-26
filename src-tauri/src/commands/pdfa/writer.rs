@@ -1,4 +1,4 @@
-//! Write a fresh PDF/A-2b document from visible page images and optional OCR.
+//! Write a fresh PDF/A-2b document from visible page images and an optional text layer.
 use std::fs::OpenOptions;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -7,7 +7,7 @@ use lopdf::{Dictionary, Document, Stream};
 use pdfium_render::prelude::{PdfBitmapFormat, PdfColor, PdfRenderConfig};
 use sha2::{Digest, Sha256};
 
-use super::text::{self, Font};
+use super::{selection, text, visible};
 use crate::commands::ocr::pdfa::PdfaOcr;
 use crate::pdf_engine::{geometry::PageGeometry, DocumentHandle};
 use crate::utils::error::{AppError, AppResult};
@@ -31,11 +31,20 @@ const XMP: &str = concat!(
 <?xpacket end="w"?>"#,
 );
 
+pub(super) enum LayerSource<'a> {
+    Raster,
+    Ocr(&'a PdfaOcr),
+    Preserved {
+        pages: &'a [visible::VisiblePage],
+        font: &'a selection::Font,
+    },
+}
+
 pub(super) fn write(
     handle: &DocumentHandle,
     page_count: u32,
     destination: &Path,
-    recognition: Option<&PdfaOcr>,
+    source: LayerSource<'_>,
 ) -> AppResult<bool> {
     let file = OpenOptions::new()
         .write(true)
@@ -46,14 +55,95 @@ pub(super) fn write(
         page_count,
         MAX_OUTPUT_BYTES,
         |index| render_page(handle, index),
-        |page| {
-            recognition
-                .map(|engine| {
-                    engine.recognize(&page.rgb, page.width as u32, page.height as u32, DPI)
-                })
-                .transpose()
+        |index, page| match source {
+            LayerSource::Raster => Ok(None),
+            LayerSource::Ocr(engine) => {
+                let recognized =
+                    engine.recognize(&page.rgb, page.width as u32, page.height as u32, DPI)?;
+                ocr_layer(&recognized, page)
+            }
+            LayerSource::Preserved { pages, font } => {
+                let expected = pages
+                    .get(usize::from(index))
+                    .ok_or_else(invalid_selection)?;
+                preserved_layer(expected, page, font)
+            }
         },
     )
+}
+
+enum OverlayFont<'a> {
+    Ocr(text::Font),
+    Selection(&'a selection::Font),
+}
+
+impl OverlayFont<'_> {
+    fn is_same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Ocr(left), Self::Ocr(right)) => left == right,
+            (Self::Selection(left), Self::Selection(right)) => std::ptr::eq(*left, *right),
+            _ => false,
+        }
+    }
+
+    fn resource_name(&self) -> &'static str {
+        match self {
+            Self::Ocr(_) => "OCR",
+            Self::Selection(_) => "SEL",
+        }
+    }
+}
+
+struct Overlay<'a> {
+    font: OverlayFont<'a>,
+    commands: Vec<u8>,
+}
+
+fn ocr_layer(recognized: &Document, page: &RasterPage) -> AppResult<Option<Overlay<'static>>> {
+    let expected_size = [page.width, page.height].map(|pixels| pixels as f32 * 72. / DPI as f32);
+    Ok(text::read(
+        recognized,
+        page.width_points,
+        page.height_points,
+        expected_size,
+    )?
+    .map(|layer| Overlay {
+        font: OverlayFont::Ocr(layer.font),
+        commands: layer.commands,
+    }))
+}
+
+fn preserved_layer<'a>(
+    expected: &visible::VisiblePage,
+    page: &RasterPage,
+    font: &'a selection::Font,
+) -> AppResult<Option<Overlay<'a>>> {
+    if (expected.width, expected.height) != (page.width_points, page.height_points) {
+        return Err(invalid_selection());
+    }
+    if expected.lines.is_empty() {
+        return Ok(None);
+    }
+    visible::verify_raster(
+        &expected.lines,
+        page.width_points,
+        page.height_points,
+        &page.rgb,
+        page.width as u32,
+        page.height as u32,
+    )?;
+    let commands = font.build(&expected.lines, page.width_points, page.height_points)?;
+    if commands.is_empty() {
+        return Err(invalid_selection());
+    }
+    Ok(Some(Overlay {
+        font: OverlayFont::Selection(font),
+        commands,
+    }))
+}
+
+fn invalid_selection() -> AppError {
+    AppError::InvalidInput("The visible text could not be preserved safely.".into())
 }
 
 struct RasterPage {
@@ -132,12 +222,12 @@ fn pack_rgb(mut pixels: Vec<u8>, width: usize, height: usize) -> AppResult<Vec<u
     Ok(pixels)
 }
 
-fn write_document(
+fn write_document<'a>(
     output: impl Write,
     page_count: u32,
     limit: u64,
     mut render: impl FnMut(u16) -> AppResult<RasterPage>,
-    mut recognize: impl FnMut(&RasterPage) -> AppResult<Option<Document>>,
+    mut overlay: impl FnMut(u16, &RasterPage) -> AppResult<Option<Overlay<'a>>>,
 ) -> AppResult<bool> {
     let count = u16::try_from(page_count)
         .ok()
@@ -169,19 +259,11 @@ fn write_document(
         let contents = FIRST_PAGE_OBJECT + 3 * u32::from(index) + 1;
         let image = contents + 1;
         let (width, height) = (page.width_points, page.height_points);
-        let layer = recognize(&page)?
-            .map(|document| {
-                let expected_size =
-                    [page.width, page.height].map(|pixels| pixels as f32 * 72. / DPI as f32);
-                text::read(&document, width, height, expected_size)
-            })
-            .transpose()?
-            .flatten();
-        let fonts = if layer.is_some() {
-            format!("/Font << /OCR {font_id} 0 R >> ")
-        } else {
-            String::new()
-        };
+        let layer = overlay(index, &page)?;
+        let fonts = layer.as_ref().map_or_else(String::new, |layer| {
+            let resource = layer.font.resource_name();
+            format!("/Font << /{resource} {font_id} 0 R >> ")
+        });
         pdf.object(format_args!(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width:.6} {height:.6}] \
              /Resources << /XObject << /Im0 {image} 0 R >> {fonts}>> /Contents {contents} 0 R >>"
@@ -189,9 +271,12 @@ fn write_document(
         let mut commands =
             format!("q\n{width:.6} 0 0 {height:.6} 0 0 cm\n/Im0 Do\nQ\n").into_bytes();
         if let Some(layer) = layer {
-            if font.as_ref().is_some_and(|shared| *shared != layer.font) {
+            if font
+                .as_ref()
+                .is_some_and(|shared: &OverlayFont<'_>| !shared.is_same(&layer.font))
+            {
                 return Err(AppError::PdfEngine(
-                    "The generated PDF/A OCR font changed between pages.".into(),
+                    "The generated PDF/A text font changed between pages.".into(),
                 ));
             }
             font.get_or_insert(layer.font);
@@ -217,14 +302,16 @@ fn write_document(
         )?;
     }
     let has_text = font.is_some();
-    if let Some(font) = font {
-        write_font(&mut pdf, font_id, font)?;
+    match font {
+        Some(OverlayFont::Ocr(font)) => write_ocr_font(&mut pdf, font_id, font)?,
+        Some(OverlayFont::Selection(font)) => font.write(&mut pdf, font_id)?,
+        None => {}
     }
     pdf.finish()?;
     Ok(has_text)
 }
 
-fn write_font(pdf: &mut PdfWriter<impl Write>, id: u32, font: Font) -> AppResult<()> {
+fn write_ocr_font(pdf: &mut PdfWriter<impl Write>, id: u32, font: text::Font) -> AppResult<()> {
     let (descendant, map, cmap, descriptor, program) = (id + 1, id + 2, id + 3, id + 4, id + 5);
     pdf.object(format_args!(
         "<< /Type /Font /Subtype /Type0 /BaseFont /GlyphLessFont /Encoding /Identity-H \
@@ -259,7 +346,7 @@ fn write_font(pdf: &mut PdfWriter<impl Write>, id: u32, font: Font) -> AppResult
 
 /// The writer keeps only object offsets and maintains a byte limit even while
 /// emitting the cross-reference table and trailer.
-struct PdfWriter<W> {
+pub(super) struct PdfWriter<W> {
     output: W,
     offsets: Vec<u64>,
     written: u64,
@@ -284,13 +371,17 @@ impl<W: Write> PdfWriter<W> {
         writeln!(self, "{number} 0 obj")
     }
 
-    fn object(&mut self, data: std::fmt::Arguments<'_>) -> io::Result<()> {
+    pub(super) fn object(&mut self, data: std::fmt::Arguments<'_>) -> io::Result<()> {
         self.begin_object()?;
         self.write_fmt(data)?;
         self.write_all(b"\nendobj\n")
     }
 
-    fn stream(&mut self, dictionary: std::fmt::Arguments<'_>, data: &[u8]) -> io::Result<()> {
+    pub(super) fn stream(
+        &mut self,
+        dictionary: std::fmt::Arguments<'_>,
+        data: &[u8],
+    ) -> io::Result<()> {
         self.begin_object()?;
         let length = data.len();
         writeln!(self, "<< {dictionary} /Length {length} >>\nstream")?;
@@ -369,20 +460,25 @@ mod tests {
     fn writes_deterministic_pdf_with_icc_and_bounds_final_file_size() {
         let mut first = Vec::new();
         assert!(
-            !write_document(&mut first, 2, MAX_OUTPUT_BYTES, sample_page, |_| Ok(None)).unwrap()
+            !write_document(&mut first, 2, MAX_OUTPUT_BYTES, sample_page, |_, _| Ok(
+                None
+            ))
+            .unwrap()
         );
         let mut second = Vec::new();
-        write_document(&mut second, 2, first.len() as u64, sample_page, |_| {
+        write_document(&mut second, 2, first.len() as u64, sample_page, |_, _| {
             Ok(None)
         })
         .unwrap();
         assert_eq!(first, second);
-        assert!(
-            write_document(Vec::new(), 2, first.len() as u64 - 1, sample_page, |_| Ok(
-                None
-            ))
-            .is_err()
-        );
+        assert!(write_document(
+            Vec::new(),
+            2,
+            first.len() as u64 - 1,
+            sample_page,
+            |_, _| Ok(None)
+        )
+        .is_err());
         let pdf = lopdf::Document::load_mem(&first).unwrap();
         assert_eq!(pdf.version, "1.7");
         assert_eq!(pdf.get_pages().len(), 2);
@@ -443,9 +539,13 @@ mod tests {
         let mut samples =
             [sample_recognition(0.1, b'1'), sample_recognition(0.2, b'2')].into_iter();
         assert!(
-            write_document(&mut output, 2, MAX_OUTPUT_BYTES, sample_page, |_| Ok(
-                samples.next()
-            ))
+            write_document(&mut output, 2, MAX_OUTPUT_BYTES, sample_page, |_, page| {
+                samples
+                    .next()
+                    .map(|sample| ocr_layer(&sample, page))
+                    .transpose()
+                    .map(Option::flatten)
+            })
             .unwrap()
         );
         let document = Document::load_mem(&output).unwrap();

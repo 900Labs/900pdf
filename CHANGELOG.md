@@ -10,6 +10,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Keep verified visible text selectable in eligible PDF/A-2b copies
+  without running OCR. Page artwork stays rasterized.
 - Include isolated logos and figures from supported PDF pages in editable
   Word copies. See how many pictures were included after saving.
 - Save visible signatures, initials, stamps and watermarks together with
@@ -80,11 +82,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Compatibility
 
 - Rebuild the desktop backend and frontend together. The command, PDF and
-  localization contracts now use revisions 10, 11 and 12. The runtime protocol
+  localization contracts now use revisions 11, 12 and 13. The runtime protocol
   remains at 1. Earlier desktop manifests are rejected. The new font path
   and object identifier fields are optional.
 
 ### Fixed
+
+- Prevent long OCR language lists from stalling discovery on systems
+  with many installed models.
 
 - Use the visible page bounds for plain text extraction so a shifted crop
   keeps text at the far edge and excludes words fully outside the crop.

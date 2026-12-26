@@ -1290,9 +1290,9 @@ describe('Toolbar PDF/A-2b', () => {
     expect(findButton('toolbar.pdfa.createSearchable').disabled).toBe(true)
     acknowledged.click()
     await tick()
-    searchable.click()
+    document.querySelector<HTMLInputElement>('#pdfa-preserve')!.click()
     await tick()
-    expect(document.querySelector('#pdfa-acknowledge')).toBeNull()
+    expect(document.querySelector<HTMLInputElement>('#pdfa-acknowledge')?.checked).toBe(false)
     expect(
       [...document.querySelectorAll('dialog button')].some(
         button => button.textContent?.trim() === 'toolbar.pdfa.create'
@@ -1331,6 +1331,78 @@ describe('Toolbar PDF/A-2b', () => {
     await unmount(component)
   })
 
+  it('reveals consent after choosing a different mode without moving keyboard focus', async () => {
+    const component = await editor()
+    const scroll = vi.fn()
+    const original = HTMLElement.prototype.scrollIntoView
+    HTMLElement.prototype.scrollIntoView = scroll
+    const preserve = document.querySelector<HTMLInputElement>('#pdfa-preserve')!
+    preserve.focus()
+    preserve.click()
+    await flushPromises()
+    expect(scroll).toHaveBeenCalledWith({ block: 'nearest' })
+    expect(document.activeElement).toBe(preserve)
+    expect(document.querySelector<HTMLInputElement>('#pdfa-acknowledge')?.checked).toBe(false)
+    HTMLElement.prototype.scrollIntoView = original
+    await unmount(component)
+  })
+
+  it.each(['nonCompliant', 'compliant'])(
+    'offers original text preservation for %s sources',
+    async status => {
+      pdfApiMocks.checkPdfa.mockResolvedValue({ ...noCopy, status })
+      const component = await editor()
+      document.querySelector<HTMLInputElement>('#pdfa-preserve')!.click()
+      await tick()
+      expect(document.querySelector('#pdfa-preserve-help')?.textContent).toBe(
+        'toolbar.pdfa.preserveHelp'
+      )
+      expect(findButton('toolbar.pdfa.createPreserve').disabled).toBe(true)
+      document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!.click()
+      await tick()
+      findButton('toolbar.pdfa.createPreserve').click()
+      await flushPromises()
+      expect(pdfApiMocks.exportPdfa).toHaveBeenCalledWith({
+        docId: 'doc-1',
+        outputPath: 'copy.pdf',
+        preserveText: true,
+      })
+      expect(pdfApiMocks.exportPdfa.mock.calls[0][0]).not.toHaveProperty('searchable')
+      await unmount(component)
+    }
+  )
+
+  it('offers alternatives after preservation is unavailable and requires new consent', async () => {
+    pdfApiMocks.checkPdfa.mockResolvedValue({ ...noCopy, status: 'compliant' })
+    pdfApiMocks.exportPdfa.mockResolvedValueOnce({ ...noCopy, status: 'preserveUnavailable' })
+    const component = await editor()
+    document.querySelector<HTMLInputElement>('#pdfa-preserve')!.click()
+    await tick()
+    document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!.click()
+    await tick()
+    findButton('toolbar.pdfa.createPreserve').click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toContain(
+      'toolbar.pdfa.preserveUnavailable'
+    )
+    expect(document.activeElement).toBe(document.querySelector('[role=alert]'))
+    expect(document.querySelector<HTMLInputElement>('#pdfa-acknowledge')?.checked).toBe(false)
+    expect(pdfApiMocks.exportPdfa).toHaveBeenCalledTimes(1)
+    document.querySelector<HTMLInputElement>('#pdfa-image')!.click()
+    await tick()
+    expect(document.querySelector('[role=alert]')).toBeNull()
+    expect(findButton('toolbar.pdfa.create').disabled).toBe(true)
+    document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!.click()
+    await tick()
+    findButton('toolbar.pdfa.create').click()
+    await flushPromises()
+    expect(pdfApiMocks.exportPdfa).toHaveBeenLastCalledWith({
+      docId: 'doc-1',
+      outputPath: 'copy.pdf',
+    })
+    await unmount(component)
+  })
+
   it('clears acknowledgement and returns to image-only output when OCR is deselected', async () => {
     const component = await editor()
     const searchable = document.querySelector<HTMLInputElement>('#pdfa-searchable')!
@@ -1339,7 +1411,7 @@ describe('Toolbar PDF/A-2b', () => {
     await tick()
     acknowledged.click()
     await tick()
-    searchable.click()
+    document.querySelector<HTMLInputElement>('#pdfa-image')!.click()
     await tick()
     expect(acknowledged.checked).toBe(false)
     expect(document.querySelector('.warning')?.textContent).toContain('toolbar.pdfa.warning')
@@ -1372,7 +1444,7 @@ describe('Toolbar PDF/A-2b', () => {
       expect(document.activeElement).toBe(document.querySelector('[role=alert]'))
       expect(document.querySelector('[role=alert]')?.textContent).toContain('toolbar.pdfa.noCopy')
       expect(document.querySelector('dialog')?.textContent).not.toContain('toolbar.pdfa.saved')
-      searchable.click()
+      document.querySelector<HTMLInputElement>('#pdfa-image')!.click()
       await tick()
       expect(document.querySelector('[role=alert]')).toBeNull()
       expect(acknowledged.checked).toBe(false)

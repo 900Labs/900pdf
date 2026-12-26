@@ -1180,6 +1180,15 @@ test command with `TMPDIR="$PWD/.tmp"`.
   content, text selection and unchanged page appearance. Browser tests cover
   language selection, page ranges, cancellation and no new text.
 
+### Selectable archival copies
+
+- For eligible digital text, verify the visible characters and reconstruct
+  their positions over the same page image used for image-only export.
+  Require the reopened text check and veraPDF before publication.
+- Test exact amounts, accented words and search positions with recognition
+  disabled. If a page cannot be verified, keep [the alternative conversion
+  methods](PDFA.md#save-a-new-copy) explicit.
+
 ### Sprint 3 · Passwords and permissions
 
 - Save protected copies with distinct opening and owner passwords. The

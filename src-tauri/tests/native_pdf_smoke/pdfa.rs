@@ -2,6 +2,9 @@ use super::*;
 use lopdf::{dictionary, Dictionary, Object, Stream};
 use ninehundredpdf_lib::commands::pdfa::{check_pdfa, export_pdfa, export_pdfa_with_options};
 
+#[path = "pdfa/preserve.rs"]
+mod preserve;
+
 pub(super) fn run(state: tauri::State<'_, AppState>, dir: &Path, form: &Path) {
     let source = dir.join("pdfa-source.pdf");
     let output = dir.join("pdfa-archive.pdf");
@@ -130,6 +133,7 @@ pub(super) fn run(state: tauri::State<'_, AppState>, dir: &Path, form: &Path) {
     assert_eq!(fs::read(&source).unwrap(), original);
     file::close_document(state.clone(), redacted.doc_id).unwrap();
     file::close_document(state.clone(), input.doc_id).unwrap();
+    preserve::run(dir, validator_available);
     run_searchable(state, dir, validator_available);
 }
 

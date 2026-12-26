@@ -31,14 +31,21 @@ The expected SHA-256 is `f00c4d2a18dd3af7e9450bc9ac6688726fc4acf1a9d97d52e3e9920
 
 ## Save a new copy
 
-If the original fails validation, choose either option below. If it already passes, you can still choose the searchable option. For example, reopen an image-only archive to add search.
+Choose a copy type after validation.
 
-- **Image only** is the default. Choose this for pages that do not need text search.
-- **Make searchable with English OCR** runs [local recognition](OCR.md) on the visible page images, including any printed text. The copy gets an invisible text layer for search and selection. Hidden text in the source and text outside the visible crop are excluded.
+- **Preserve original selectable text** keeps the verified words and numbers on supported digital pages. It requires no OCR engine. Choose **Create copy with original text** after reviewing the warning.
+- **Make searchable with English OCR** runs [local recognition](OCR.md) on the visible page images. It can add search to a scan or an existing image-only PDF/A file. Choose **Create searchable PDF/A copy**.
+- **Image-only copy** leaves out selectable text. Choose **Create image-only copy** when the original fails validation and you only need the page appearance.
 
-Review the warning, select the acknowledgement and choose **Create image-only copy** or **Create searchable PDF/A copy**. Pick a new PDF filename. Changing the option clears the acknowledgement. You can cancel at the file picker. After you choose a filename, wait for the copy to finish. Recognition runs on every page and can take time. 900PDF checks the proposed file with veraPDF before saving it.
+Acknowledge the changes, choose a new PDF filename and wait for conversion. You can cancel at the file picker. Switching methods clears the acknowledgement. The app runs veraPDF on the proposed file before saving it.
 
-**Both modes turn each page into a 150 dpi image.** The original text layer, reading order, accessibility tags, links, outlines and interactive features are lost. Fine detail may change. Apply redactions before converting. Keep the original and inspect the copy page by page.
+**All three methods render each page as a 150 dpi image.** A searchable copy adds a new selection layer over that image. Original fonts, vector artwork, tags, links, outlines and interactive features are lost. Fine details may change. Apply redactions first. Keep the original and inspect the copy before sharing it.
+
+### When original text can be preserved
+
+This first version accepts a narrow set of digital PDFs. Look for unrotated, text-only pages with clearly separated lines of dark text in standard Helvetica using WinAnsi encoding. It can handle accents and numbers. Pages with images, embedded fonts, unusual spacing or very dense text may need a different method. 900PDF checks the source characters, positions and visible ink. It then reopens the proposed copy and compares the text and placement before validation. Check an identifier, an accented word and a number with punctuation in your PDF reader.
+
+If a page has hidden text, clipped words, uncertain character mappings or unsupported artwork, this method can stop the whole conversion. No copy is saved. To proceed, select a different method and confirm the warning again. The app never starts OCR automatically.
 
 ### Check the search results
 
