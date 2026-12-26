@@ -678,7 +678,11 @@ export const PDF_COMMAND_SCHEMAS = {
   ),
   export_pdf_to_docx: schemaFor<'export_pdf_to_docx'>(
     (value): value is ApiCommandArgs<'export_pdf_to_docx'> =>
-      hasStrictShape(value, { docId: isString, outputPath: isString }),
+      hasStrictShape(
+        value,
+        { docId: isString, outputPath: isString },
+        { includeHiddenText: isBoolean }
+      ),
     isPdfDocxExportResult
   ),
   inspect_pdf_signatures: schemaFor<'inspect_pdf_signatures'>(

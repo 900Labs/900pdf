@@ -107,8 +107,8 @@ async function installPdfFixture(
               }
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 13,
-                  pdfContractVersion: 14,
+                  commandContractVersion: 14,
+                  pdfContractVersion: 15,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_page_dimensions':

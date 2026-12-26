@@ -15,7 +15,9 @@ use super::{DocxExportResult, ExportStaging};
 use crate::commands::annotation_export::{page_rotation, visible_page_box};
 use crate::commands::file::get_open_document;
 use crate::commands::output_safety::{guard_outputs, publish_no_clobber};
-use crate::commands::pdf_write::{has_pdf_encryption, reject_pending_redactions};
+use crate::commands::pdf_write::{
+    guard_against_pending_redactions, has_pdf_encryption, reject_pending_redactions,
+};
 use crate::commands::policy::{enforce_path_allowed, enforce_resolved_path_allowed};
 use crate::pdf_engine::{
     metadata,
@@ -39,6 +41,7 @@ pub(super) fn export(
     state: &tauri::State<'_, AppState>,
     doc_id: &str,
     output_path: String,
+    include_hidden_text: bool,
 ) -> AppResult<DocxExportResult> {
     let requested = PathBuf::from(&output_path);
     if !requested
@@ -91,6 +94,7 @@ pub(super) fn export(
     let file = options.open(&staged)?;
     let mut package = DocxPackage::new(file)?;
     let mut pages_without_text = 0;
+    let mut excluded_hidden_text = false;
     let mut picture_count = 0;
     let mut picture_budget = PictureBudget::default();
     let mut budget = TextBudget {
@@ -101,7 +105,8 @@ pub(super) fn export(
         if index != 0 {
             package.write_page_break()?;
         }
-        let layout = layout::extract(&handle, index as u16, page)?;
+        let layout = layout::extract(&handle, index as u16, page, include_hidden_text)?;
+        excluded_hidden_text |= layout.excluded_hidden_text();
         if layout.is_empty() {
             pages_without_text += 1;
             package.write_paragraph("", ParagraphStyle::Body)?;
@@ -143,10 +148,15 @@ pub(super) fn export(
         }
     }
     if pages_without_text == page_count {
+        let reason = if excluded_hidden_text {
+            "No selectable text was found with invisible layers excluded. To include an existing layer, select Include existing invisible text layers and try again."
+        } else {
+            "No selectable text was found inside the visible pages."
+        };
         return Ok(DocxExportResult {
             output_path: None,
             supported: false,
-            reason: "No selectable text was found inside the visible pages.".into(),
+            reason: reason.into(),
             page_count,
             pages_without_text,
             picture_count: 0,
@@ -173,8 +183,8 @@ pub(super) fn export(
     {
         return Err(source_changed());
     }
-    reject_pending_redactions(state, &handle, None)?;
     check_paths(state, &handle, &destination)?;
+    let _local_annotations = guard_against_pending_redactions(&state.db, handle.content_id)?;
     publish_no_clobber(&staged, &destination)?;
 
     Ok(DocxExportResult {

@@ -21,6 +21,7 @@
   let error = $state('')
   let pagesWithoutText = $state(0)
   let pictureCount = $state(0)
+  let includeHiddenText = $state(false)
   let errorAlert = $state<HTMLElement | undefined>()
 
   async function showError(message: string): Promise<void> {
@@ -40,6 +41,13 @@
     trigger?.focus({ preventScroll: true })
   }
 
+  function sourceChanged(): void {
+    const message =
+      phase === 'saving' ? t('toolbar.pdfa.copyUnknown') : t('toolbar.export.docxSourceChanged')
+    close()
+    toastStore.toastError(message)
+  }
+
   function current(): boolean {
     if (closed) return false
     const active = documentStore.activeDocument
@@ -49,8 +57,7 @@
       documentStore.pageCount === source.pageCount
     )
       return true
-    close()
-    toastStore.toastError(t('toolbar.export.docxSourceChanged'))
+    sourceChanged()
     return false
   }
 
@@ -58,8 +65,7 @@
     dialog.showModal()
     const dispose = documentStore.subscribeActiveDocument(next => {
       if (!closed && next !== source.docId) {
-        close()
-        toastStore.toastError(t('toolbar.export.docxSourceChanged'))
+        sourceChanged()
       }
     })
     current()
@@ -71,6 +77,7 @@
 
   async function saveCopy(): Promise<void> {
     if (phase !== 'ready' || !current()) return
+    const useHiddenText = includeHiddenText
     error = ''
     phase = 'choosing'
     onBusyChange(true)
@@ -86,7 +93,11 @@
         return
       }
       phase = 'saving'
-      const result = await exportPdfToDocx({ docId: source.docId, outputPath })
+      const result = await exportPdfToDocx({
+        docId: source.docId,
+        outputPath,
+        ...(useHiddenText ? { includeHiddenText: true } : {}),
+      })
       if (!current()) return
       if (!Number.isSafeInteger(result.pictureCount) || result.pictureCount < 0) {
         await showError(t('toolbar.export.docxFailed'))
@@ -101,7 +112,9 @@
         result.pictureCount === 0 &&
         result.pagesWithoutText === result.pageCount
       ) {
-        await showError(t('toolbar.export.docxNoText'))
+        await showError(
+          t(useHiddenText ? 'toolbar.export.docxNoText' : 'toolbar.export.docxNoTextExcluded')
+        )
         return
       }
       if (
@@ -124,7 +137,10 @@
       if (!closed) await showError(t('toolbar.export.docxFailed'))
     } finally {
       onBusyChange(false)
-      if (!closed && phase !== 'complete') phase = 'ready'
+      if (!closed && phase !== 'complete') {
+        includeHiddenText = false
+        phase = 'ready'
+      }
     }
   }
 </script>
@@ -151,6 +167,22 @@
       </div>
     {:else}
       <p id="word-export-summary">{t('toolbar.export.docxSummary')}</p>
+      <div class="hidden-option">
+        <label for="docx-include-hidden">
+          <input
+            id="docx-include-hidden"
+            type="checkbox"
+            bind:checked={includeHiddenText}
+            aria-describedby="docx-include-hidden-help"
+            disabled={phase !== 'ready'}
+            onchange={() => (error = '')}
+          />
+          {t('toolbar.export.docxIncludeHidden')}
+        </label>
+        <p id="docx-include-hidden-help" class="hint">
+          {t('toolbar.export.docxIncludeHiddenHelp')}
+        </p>
+      </div>
       <p class="hint">{t('toolbar.export.docxNewFile')}</p>
     {/if}
     {#if error}<p role="alert" class="problem" tabindex="-1" bind:this={errorAlert}>{error}</p>{/if}
@@ -195,6 +227,15 @@
   }
   .hint {
     color: var(--text-secondary);
+  }
+  .hidden-option {
+    display: grid;
+    gap: var(--space-2);
+  }
+  .hidden-option label {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
   }
   .problem {
     color: var(--text-danger);

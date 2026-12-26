@@ -1,5 +1,5 @@
 //! Visible text extraction with conservative column and table recognition.
-use pdfium_render::prelude::{PdfPageTextChar, PdfPageTextRenderMode, PdfRect};
+use pdfium_render::prelude::{PdfPageTextRenderMode, PdfRect};
 
 mod columns;
 mod positioned;
@@ -63,11 +63,16 @@ struct PictureSlot {
 pub(super) struct Layout {
     blocks: Vec<Block>,
     picture_slots: Vec<PictureSlot>,
+    excluded_hidden_text: bool,
 }
 
 impl Layout {
     pub(super) fn is_empty(&self) -> bool {
         self.blocks.is_empty()
+    }
+
+    pub(super) fn excluded_hidden_text(&self) -> bool {
+        self.excluded_hidden_text
     }
 
     pub(super) fn picture_gaps(&self) -> Vec<[f64; 2]> {
@@ -152,8 +157,9 @@ pub(super) fn extract(
     handle: &DocumentHandle,
     index: u16,
     source: SourcePage,
+    include_hidden_text: bool,
 ) -> AppResult<Layout> {
-    let (lines, positioned, visible) = handle.with_document(move |document| {
+    let (lines, positioned, visible, omitted) = handle.with_document(move |document| {
         let page = document.pages().get(index)?;
         let geometry = PageGeometry::from_page(&page)?;
         if source.rotation != geometry.rotation {
@@ -185,6 +191,7 @@ pub(super) fn extract(
             ));
         }
         let mut lines = PageLines::default();
+        let mut excluded_hidden_text = false;
         let mut positioned =
             (source.rotation == 0 && count <= positioned::MAX_GLYPHS).then(PositionedPage::default);
         let chars = text.chars();
@@ -197,17 +204,33 @@ pub(super) fn extract(
                 }
                 continue;
             };
+            let generated = item.is_generated()?;
+            let eligible = |mode| {
+                eligible_mode(
+                    mode,
+                    include_hidden_text,
+                    || Ok(item.fill_color()?.alpha()),
+                    || Ok(item.stroke_color()?.alpha()),
+                )
+            };
             if ch.is_whitespace() {
-                lines.whitespace(ch);
-                if let Some(positioned) = &mut positioned {
-                    positioned.whitespace(ch);
+                // Literal spaces may have no ink box. Their origin must be
+                // inside the crop, while generated separators have no origin.
+                if generated
+                    || (item
+                        .origin()
+                        .ok()
+                        .is_some_and(|(x, y)| origin_in_crop([x.value, y.value], visible))
+                        && eligible(item.render_mode()?)?)
+                {
+                    lines.whitespace(ch);
+                    if let Some(positioned) = &mut positioned {
+                        positioned.whitespace(ch);
+                    }
                 }
                 continue;
             }
-            if positioned.is_some() && positioned::bidi_control(ch) {
-                positioned = None;
-            }
-            if ch.is_control() || matches!(ch, '\u{fffe}' | '\u{ffff}') || item.is_generated()? {
+            if ch.is_control() || matches!(ch, '\u{fffe}' | '\u{ffff}') || generated {
                 lines.skip_glyph();
                 if let Some(positioned) = &mut positioned {
                     positioned.skip_glyph();
@@ -220,12 +243,16 @@ pub(super) fn extract(
             } else {
                 PdfPageTextRenderMode::Unknown
             };
-            if !eligible_mode(&item, mode)? {
+            if !eligible(mode)? {
+                excluded_hidden_text |= mode == PdfPageTextRenderMode::Invisible;
                 lines.skip_glyph();
                 if let Some(positioned) = &mut positioned {
                     positioned.skip_glyph();
                 }
                 continue;
+            }
+            if positioned.is_some() && positioned::bidi_control(ch) {
+                positioned = None;
             }
             let size = item.scaled_font_size().value;
             let (origin, angle) = (item.origin().ok(), item.angle_radians().ok());
@@ -248,7 +275,7 @@ pub(super) fn extract(
                 }
             }
         }
-        Ok((lines.finish(), positioned, visible))
+        Ok((lines.finish(), positioned, visible, excluded_hidden_text))
     })?;
 
     let positioned = positioned.and_then(PositionedPage::rows);
@@ -256,8 +283,8 @@ pub(super) fn extract(
         .as_ref()
         .and_then(|page| geometric_layout(&page.rows, &page.source_order, visible[2] - visible[0]));
     let (located, picture_flow) = geometric.unwrap_or_else(|| {
-        // PDFium's fallback text is left untouched. Accept picture placement
-        // only if each positioned row confirms the same single-column line.
+        // Keep the filtered fallback text in its original reading order.
+        // Accept picture placement only if the positioned rows confirm it.
         let picture_flow = positioned.as_ref().is_some_and(|page| {
             page.rows.len() == lines.len()
                 && page
@@ -281,6 +308,7 @@ pub(super) fn extract(
     Ok(Layout {
         blocks: located.into_iter().map(|item| item.block).collect(),
         picture_slots,
+        excluded_hidden_text: omitted,
     })
 }
 
@@ -439,6 +467,10 @@ fn inside_crop(bounds: PdfRect, visible: [f32; 4]) -> AppResult<bool> {
         && top <= visible[3])
 }
 
+fn origin_in_crop([x, y]: [f32; 2], [left, bottom, right, top]: [f32; 4]) -> bool {
+    x.is_finite() && y.is_finite() && (left..=right).contains(&x) && (bottom..=top).contains(&y)
+}
+
 fn bounds_as_edges(bounds: PdfRect) -> [f32; 4] {
     [
         bounds.left().value,
@@ -448,20 +480,21 @@ fn bounds_as_edges(bounds: PdfRect) -> [f32; 4] {
     ]
 }
 
-fn eligible_mode(item: &PdfPageTextChar<'_>, mode: PdfPageTextRenderMode) -> AppResult<bool> {
+fn eligible_mode(
+    mode: PdfPageTextRenderMode,
+    include_hidden_text: bool,
+    fill_alpha: impl FnOnce() -> AppResult<u8>,
+    stroke_alpha: impl FnOnce() -> AppResult<u8>,
+) -> AppResult<bool> {
     use PdfPageTextRenderMode::*;
 
-    let eligible = match mode {
-        // Invisible selectable OCR is useful when it is on a visible part of a page.
-        Invisible => true,
+    Ok(match mode {
+        Invisible => include_hidden_text,
         Unknown | InvisibleClipping => false,
-        FilledUnstroked | FilledUnstrokedClipping => item.fill_color()?.alpha() > 0,
-        StrokedUnfilled | StrokedUnfilledClipping => item.stroke_color()?.alpha() > 0,
-        FilledThenStroked | FilledThenStrokedClipping => {
-            item.fill_color()?.alpha() > 0 || item.stroke_color()?.alpha() > 0
-        }
-    };
-    Ok(eligible)
+        FilledUnstroked | FilledUnstrokedClipping => fill_alpha()? > 0,
+        StrokedUnfilled | StrokedUnfilledClipping => stroke_alpha()? > 0,
+        FilledThenStroked | FilledThenStrokedClipping => fill_alpha()? > 0 || stroke_alpha()? > 0,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -537,8 +570,7 @@ impl PageLines {
     ) {
         self.last_was_cr = false;
         if self.skipped_glyph {
-            // Avoid joining text across clipped content. The skipped text is
-            // never used to reconstruct spacing or paragraph structure.
+            // Avoid joining visible words across omitted glyphs.
             if !self.current.is_empty() {
                 self.current.push(' ');
             }
@@ -646,6 +678,87 @@ mod tests {
     }
 
     #[test]
+    fn literal_whitespace_uses_a_finite_origin_inside_the_crop() {
+        let crop = [10., 20., 100., 110.];
+        assert!(origin_in_crop([50., 70.], crop));
+        assert!(origin_in_crop([10., 20.], crop));
+        for origin in [
+            [9.99, 70.],
+            [100.01, 70.],
+            [50., 19.99],
+            [50., 110.01],
+            [f32::NAN, 70.],
+            [50., f32::INFINITY],
+        ] {
+            assert!(!origin_in_crop(origin, crop));
+        }
+    }
+
+    #[test]
+    fn opt_in_only_allows_invisible_text_and_preserves_paint_exclusions() {
+        use PdfPageTextRenderMode::*;
+
+        for include in [false, true] {
+            let unread = || panic!("unpainted text has no paint to inspect");
+            assert_eq!(
+                eligible_mode(Invisible, include, unread, unread).unwrap(),
+                include
+            );
+            for mode in [Unknown, InvisibleClipping] {
+                assert!(!eligible_mode(mode, include, unread, unread).unwrap());
+            }
+            for mode in [FilledUnstroked, FilledUnstrokedClipping] {
+                assert!(!eligible_mode(mode, include, || Ok(0), unread).unwrap());
+                assert!(eligible_mode(mode, include, || Ok(255), unread).unwrap());
+            }
+            assert!(!eligible_mode(StrokedUnfilled, include, unread, || Ok(0)).unwrap());
+            assert!(eligible_mode(FilledThenStroked, include, || Ok(0), || Ok(255)).unwrap());
+        }
+    }
+
+    #[test]
+    fn fallback_preserves_visible_word_separation_and_omits_hidden_marker() {
+        use PdfPageTextRenderMode::*;
+
+        for include in [false, true] {
+            let mut lines = PageLines::default();
+            for (text, mode) in [
+                ("Left", FilledUnstroked),
+                (" marker ", Invisible),
+                ("right", FilledUnstroked),
+            ] {
+                if !eligible_mode(mode, include, || Ok(255), || Ok(255)).unwrap() {
+                    lines.skip_glyph();
+                    continue;
+                }
+                for ch in text.chars() {
+                    if ch.is_whitespace() {
+                        lines.whitespace(ch);
+                    } else {
+                        lines.glyph(ch, 12., None, None);
+                    }
+                }
+            }
+            let blocks = paragraph_blocks(lines.finish()).collect::<Vec<_>>();
+            let [LocatedBlock {
+                block: Block::Paragraph(paragraph),
+                ..
+            }] = blocks.as_slice()
+            else {
+                panic!("expected one fallback paragraph")
+            };
+            assert_eq!(
+                paragraph.text,
+                if include {
+                    "Left marker right"
+                } else {
+                    "Left right"
+                }
+            );
+        }
+    }
+
+    #[test]
     fn keeps_spacing_and_logical_order_without_reusing_hidden_glyphs() {
         let mut lines = PageLines::default();
         lines.whitespace(' ');
@@ -708,6 +821,7 @@ mod tests {
         let layout = Layout {
             picture_slots: find_picture_slots(&blocks, visible),
             blocks: blocks.into_iter().map(|item| item.block).collect(),
+            excluded_hidden_text: false,
         };
         assert_eq!(
             layout.picture_gaps(),

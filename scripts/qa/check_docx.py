@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from zipfile import BadZipFile, ZipFile, ZIP_STORED
@@ -31,6 +32,20 @@ LAYOUT_PAGES = [
 ]
 LAYOUT_BEFORE = "Paper & ink"
 LAYOUT_AFTER = "Paper & ink UPDATED"
+PRIVATE_LAYER_MARKERS = ("HIDDENOCRALPHA", "HIDDENOCRBRAVO")
+INELIGIBLE_LAYER_MARKERS = (
+    "CROPVISIBLEMARKER", "CROPHIDDENMARKER", "CROSSCROPMARKER",
+    "TRANSPARENTMARKER", "CLIPMODEMARKER",
+)
+VISIBILITY_CASES = (
+    ("docx-visibility-default.docx",
+     ["Visible first paragraph. Visible final paragraph.", "", "Visible final page. Stroke remains visible."],
+     PRIVATE_LAYER_MARKERS),
+    ("docx-visibility-opt-in.docx",
+     ["Visible first paragraph. HIDDENOCRALPHA Visible final paragraph.",
+      "HIDDENOCRBRAVO", "Visible final page. Stroke remains visible."], ()),
+    ("docx-visibility-hidden-only.docx", ["HIDDENOCRBRAVO"], (PRIVATE_LAYER_MARKERS[0],)),
+)
 
 
 def require(condition, message):
@@ -75,9 +90,13 @@ def check_layout(document):
     print("DOCX columns, fallback text, editable table and four page boundaries verified")
 
 
-def check_package(path, ocr=False, layout=False):
+def check_package(path, ocr=False, layout=False, *, expected_pages=None, forbidden_markers=()):
     names = {"[Content_Types].xml", "_rels/.rels", "word/document.xml",
              "word/styles.xml", "word/_rels/document.xml.rels"}
+    encoded_markers = tuple(marker.encode("utf-8") for marker in forbidden_markers)
+    if encoded_markers:
+        raw = path.read_bytes()
+        require(not any(marker in raw for marker in encoded_markers), "Excluded synthetic text leaked into DOCX bytes")
     try:
         with ZipFile(path) as archive:
             require(set(archive.namelist()) == names and len(archive.infolist()) == len(names),
@@ -85,11 +104,14 @@ def check_package(path, ocr=False, layout=False):
             require(not archive.comment and archive.testzip() is None, "DOCX comment or damaged part")
             parts = {}
             for entry in archive.infolist():
-                require(entry.compress_type == ZIP_STORED and not entry.comment,
+                require(entry.compress_type == ZIP_STORED and not entry.comment and not entry.extra,
                         "Unexpected DOCX encoding or metadata")
                 data = archive.read(entry)
                 require(b"Hidden crop marker" not in data and b"Hidden layout marker" not in data,
                         "Cropped text leaked into DOCX")
+                for marker in encoded_markers:
+                    require(marker not in entry.filename.encode("utf-8") and marker not in data,
+                            f"Excluded synthetic text leaked into {entry.filename}")
                 parts[entry.filename] = ET.fromstring(data)
     except (BadZipFile, ET.ParseError) as error:
         raise ValueError("Malformed DOCX package") from error
@@ -119,6 +141,10 @@ def check_package(path, ocr=False, layout=False):
         style = p.find(f"{W}pPr/{W}pStyle")
         if style is not None and style.get(W + "val") == "Heading1":
             headings.append(text)
+    if expected_pages is not None:
+        actual = [" ".join(" ".join(page).split()) for page in pages]
+        require(actual == expected_pages, "DOCX visible or opted-in text, order, or page breaks changed")
+        return
     if ocr:
         actual = [" ".join(" ".join(page).split()) for page in pages]
         require(actual == ["ON FILE", *(["OFFLINE READING TEST"] * 4), ""],
@@ -365,6 +391,8 @@ def check_docx(directory, raster):
     layout = (directory / "docx-layout.docx").resolve(strict=True)
     check_package(layout, layout=True)
     if (directory / "ocr-searchable.pdf").is_file() or os.environ.get("NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR"):
+        check_package(directory / "docx-ocr-default.docx", expected_pages=["ON FILE", "", "", "", "", ""],
+                      forbidden_markers=("OFFLINE", "READING TEST"))
         check_package(directory / "docx-ocr.docx", ocr=True)
     reader = shutil.which("libreoffice") or shutil.which("soffice")
     if reader:
@@ -375,3 +403,42 @@ def check_docx(directory, raster):
         require(os.environ.get("NINEHUNDREDPDF_REQUIRE_DOCX_READER") != "1",
                 "LibreOffice is required to verify DOCX rendering")
         print("LibreOffice not available, DOCX reader check skipped")
+
+
+def check_visibility(directory):
+    reader = shutil.which("libreoffice") or shutil.which("soffice")
+    require(reader or os.environ.get("NINEHUNDREDPDF_REQUIRE_DOCX_READER") != "1",
+            "LibreOffice is required to verify the Word visibility options")
+    for name, pages, excluded in VISIBILITY_CASES:
+        path = (directory / name).resolve(strict=True)
+        check_package(path, expected_pages=pages, forbidden_markers=excluded + INELIGIBLE_LAYER_MARKERS)
+        if reader:
+            with tempfile.TemporaryDirectory(prefix="docx-visibility-") as temporary:
+                work = Path(temporary)
+                verify_visibility_render(convert(reader, path, "pdf", work), pages)
+                if len(pages) > 1:
+                    saved = convert(reader, path, "docx", work)
+                    reopened = work / "reopened"
+                    reopened.mkdir()
+                    verify_visibility_render(convert(reader, saved, "pdf", reopened), pages)
+    print("Checked all Word package parts for hidden and ineligible synthetic text")
+    if reader:
+        print("LibreOffice and Poppler agreed on default and opt-in Word copies after reopening and saving")
+
+
+def verify_visibility_render(pdf, expected):
+    result = subprocess.run(["pdftotext", "-layout", "-enc", "UTF-8", pdf, "-"],
+                            capture_output=True, timeout=30)
+    require(result.returncode == 0, "Could not read the Writer visibility PDF")
+    extracted = result.stdout.decode("utf-8").split("\f")
+    require(extracted[-1] == "" and [" ".join(page.split()) for page in extracted[:-1]] == expected,
+            "Writer changed visibility choices, text, or page boundaries")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3 or sys.argv[1] != "--visibility-only":
+        sys.exit("Usage: check_docx.py --visibility-only OUTPUT_DIRECTORY")
+    try:
+        check_visibility(Path(sys.argv[2]))
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        sys.exit(f"Word visibility outputs: {error}")

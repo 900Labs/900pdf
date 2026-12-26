@@ -1779,6 +1779,7 @@ describe('Toolbar Word export', () => {
 
   it('saves a new Word file and reports success only for the chosen output', async () => {
     const component = await editor()
+    expect(document.querySelector<HTMLInputElement>('#docx-include-hidden')?.checked).toBe(false)
     findButton('toolbar.export.docxSave').click()
     await flushPromises()
     expect(saveDialogMock).toHaveBeenCalledWith(
@@ -1827,6 +1828,80 @@ describe('Toolbar Word export', () => {
     findButton('actions.close').click()
     await tick()
     expect(document.querySelector('dialog')).toBeNull()
+    await unmount(component)
+  })
+
+  it('only includes hidden text when explicitly selected and resets after closing', async () => {
+    const component = await editor()
+    const checkbox = document.querySelector<HTMLInputElement>('#docx-include-hidden')!
+    expect(checkbox.checked).toBe(false)
+    expect(checkbox.getAttribute('aria-describedby')).toBe('docx-include-hidden-help')
+    checkbox.click()
+    await tick()
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    expect(pdfApiMocks.exportPdfToDocx).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      outputPath: 'copy.docx',
+      includeHiddenText: true,
+    })
+    findButton('actions.close').click()
+    await tick()
+    findButton('toolbar.export.docx').click()
+    await tick()
+    expect(document.querySelector<HTMLInputElement>('#docx-include-hidden')?.checked).toBe(false)
+    await unmount(component)
+  })
+
+  it('resets the option after picker cancellation and failed attempts', async () => {
+    const component = await editor()
+    const checkbox = document.querySelector<HTMLInputElement>('#docx-include-hidden')!
+    saveDialogMock.mockResolvedValueOnce(null)
+    checkbox.click()
+    await tick()
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    expect(checkbox.checked).toBe(false)
+    expect(pdfApiMocks.exportPdfToDocx).not.toHaveBeenCalled()
+    checkbox.click()
+    await tick()
+    pdfApiMocks.exportPdfToDocx.mockResolvedValueOnce({
+      supported: false,
+      outputPath: null,
+      reason: '',
+      pageCount: 3,
+      pagesWithoutText: 3,
+      pictureCount: 0,
+    })
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.export.docxNoText')
+    expect(checkbox.checked).toBe(false)
+    checkbox.click()
+    await tick()
+    expect(document.querySelector('[role=alert]')).toBeNull()
+    await unmount(component)
+  })
+
+  it('snapshots the chosen hidden-text policy while the picker is pending', async () => {
+    let finish!: (value: string | null) => void
+    saveDialogMock.mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+    const component = await editor()
+    const checkbox = document.querySelector<HTMLInputElement>('#docx-include-hidden')!
+    checkbox.click()
+    await tick()
+    findButton('toolbar.export.docxSave').click()
+    await tick()
+    expect(checkbox.disabled).toBe(true)
+    checkbox.checked = false
+    checkbox.dispatchEvent(new Event('change', { bubbles: true }))
+    finish('copy.docx')
+    await flushPromises()
+    expect(pdfApiMocks.exportPdfToDocx).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      outputPath: 'copy.docx',
+      includeHiddenText: true,
+    })
     await unmount(component)
   })
 
@@ -1890,7 +1965,9 @@ describe('Toolbar Word export', () => {
     })
     saveCopy.click()
     await flushPromises()
-    expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.export.docxNoText')
+    expect(document.querySelector('[role=alert]')?.textContent).toBe(
+      'toolbar.export.docxNoTextExcluded'
+    )
     pdfApiMocks.exportPdfToDocx.mockResolvedValueOnce({
       supported: true,
       outputPath: 'other.docx',
@@ -1916,6 +1993,8 @@ describe('Toolbar Word export', () => {
     let finish!: (value: unknown) => void
     pdfApiMocks.exportPdfToDocx.mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
     const component = await editor()
+    document.querySelector<HTMLInputElement>('#docx-include-hidden')!.click()
+    await tick()
     const saveCopy = findButton('toolbar.export.docxSave')
     saveCopy.click()
     saveCopy.click()
@@ -1926,6 +2005,7 @@ describe('Toolbar Word export', () => {
     notify('doc-1')
     await flushPromises()
     expect(document.querySelector('dialog')).toBeNull()
+    expect(toastStoreMock.toastError).toHaveBeenCalledWith('toolbar.pdfa.copyUnknown')
     expect(findButton('toolbar.export.docx').disabled).toBe(true)
     finish({
       supported: true,
@@ -1938,6 +2018,9 @@ describe('Toolbar Word export', () => {
     await flushPromises()
     expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
     expect(findButton('toolbar.export.docx').disabled).toBe(false)
+    findButton('toolbar.export.docx').click()
+    await tick()
+    expect(document.querySelector<HTMLInputElement>('#docx-include-hidden')?.checked).toBe(false)
     await unmount(component)
   })
 

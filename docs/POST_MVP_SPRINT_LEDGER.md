@@ -1155,9 +1155,13 @@ test command with `TMPDIR="$PWD/.tmp"`.
 
 ### Editable Word copies
 
+- Exclude invisible text by default. Offer a separate choice for each
+  export to include an existing hidden layer, including OCR. Test the
+  entire package and the text reopened in LibreOffice.
+
 - Retain paragraphs, headings, simple tables and isolated pictures on
   supported pages. Report the included picture count and pages without
-  selectable text. Review the [export limits](../README.md#exporting-an-editable-word-document).
+  exported text. Review the [export limits](../README.md#exporting-an-editable-word-document).
 - Embed only freshly rendered, opaque PNGs from fully visible regions.
   Skip uncertain layouts. Limit the document to 128 pictures, each up to
   8 MiB, with up to 32 MiB of pictures in total.
