@@ -274,7 +274,7 @@
       "markdownToPdf": "Markdown para PDF",
       "htmlToPdf": "HTML para PDF",
       "docx": "Documento do Word (.docx)",
-      "docxSummary": "Exporta o texto selecionável como parágrafos editáveis e mantém as quebras de página. Omite imagens e simplifica tabelas e layouts complexos. Execute o OCR nas páginas digitalizadas primeiro. Camadas de texto ocultas também podem ser exportadas.",
+      "docxSummary": "Exporta texto selecionável editável e mantém as quebras de página. Com texto claro da esquerda para a direita, tenta ler primeiro a coluna esquerda em páginas de duas colunas e criar tabelas editáveis a partir de linhas simples alinhadas. Imagens são omitidas e layouts complexos podem ser simplificados. Camadas de texto ocultas podem ser incluídas. Execute o OCR nas páginas digitalizadas primeiro. Revise o resultado.",
       "docxSourceChanged": "O documento mudou. Abra novamente a janela de exportação para Word.",
       "docxSave": "Salvar cópia do Word",
       "docxSaved": "Cópia do Word salva.",

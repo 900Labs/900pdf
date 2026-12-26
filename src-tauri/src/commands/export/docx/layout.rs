@@ -1,11 +1,21 @@
-//! Simple text layout in PDFium's reading order, with conservative crop checks.
+//! Visible text extraction with conservative column and table recognition.
 use pdfium_render::prelude::{PdfPageTextChar, PdfPageTextRenderMode, PdfRect};
+
+mod columns;
+mod positioned;
+mod table;
+
+use std::ops::Range;
+
+use positioned::{Glyph, PositionedPage};
 
 use super::invalid_geometry;
 use crate::pdf_engine::{geometry::PageGeometry, DocumentHandle};
 use crate::utils::error::{AppError, AppResult};
 
 const MAX_PAGE_CHARACTERS: i32 = 200_000;
+pub(super) const MAX_TABLE_ROWS: usize = 128;
+pub(super) const MAX_TABLE_COLUMNS: usize = 12;
 
 #[derive(Clone, Copy)]
 pub(super) struct SourcePage {
@@ -18,12 +28,36 @@ pub(super) struct Paragraph {
     pub heading: bool,
 }
 
+pub(super) enum Block {
+    Paragraph(Paragraph),
+    Table(Vec<Vec<String>>),
+}
+
+struct Run {
+    text: String,
+    left: f32,
+    right: f32,
+    size: f32,
+}
+
+struct Row {
+    runs: Vec<Run>,
+    top: f32,
+    bottom: f32,
+    baseline: f32,
+}
+
+struct TableMatch {
+    range: Range<usize>,
+    cells: Vec<Vec<String>>,
+}
+
 pub(super) fn extract(
     handle: &DocumentHandle,
     index: u16,
     source: SourcePage,
-) -> AppResult<Vec<Paragraph>> {
-    handle.with_document(move |document| {
+) -> AppResult<Vec<Block>> {
+    let (lines, positioned, page_width) = handle.with_document(move |document| {
         let page = document.pages().get(index)?;
         let geometry = PageGeometry::from_page(&page)?;
         if source.rotation != geometry.rotation {
@@ -55,24 +89,46 @@ pub(super) fn extract(
             ));
         }
         let mut lines = PageLines::default();
+        let mut positioned =
+            (source.rotation == 0 && count <= positioned::MAX_GLYPHS).then(PositionedPage::default);
         let chars = text.chars();
         for index in 0..chars.len() {
             let item = chars.get(index)?;
             let Some(ch) = item.unicode_char() else {
                 lines.skip_glyph();
+                if let Some(positioned) = &mut positioned {
+                    positioned.skip_glyph();
+                }
                 continue;
             };
             if ch.is_whitespace() {
                 lines.whitespace(ch);
+                if let Some(positioned) = &mut positioned {
+                    positioned.whitespace(ch);
+                }
                 continue;
+            }
+            if positioned.is_some() && positioned::bidi_control(ch) {
+                positioned = None;
             }
             if ch.is_control() || matches!(ch, '\u{fffe}' | '\u{ffff}') || item.is_generated()? {
                 lines.skip_glyph();
+                if let Some(positioned) = &mut positioned {
+                    positioned.skip_glyph();
+                }
                 continue;
             }
             let bounds = item.tight_bounds().map_err(|_| invalid_geometry())?;
-            if !inside_crop(bounds, visible)? || !eligible_mode(&item)? {
+            let mode = if inside_crop(bounds, visible)? {
+                item.render_mode()?
+            } else {
+                PdfPageTextRenderMode::Unknown
+            };
+            if !eligible_mode(&item, mode)? {
                 lines.skip_glyph();
+                if let Some(positioned) = &mut positioned {
+                    positioned.skip_glyph();
+                }
                 continue;
             }
             let size = item.scaled_font_size().value;
@@ -81,9 +137,113 @@ pub(super) fn extract(
                 .zip(angle)
                 .and_then(|((x, y), angle)| Baseline::new(x.value, y.value, angle));
             lines.glyph(ch, size, baseline);
+            if let Some(candidate) = &mut positioned {
+                let glyph = baseline
+                    .filter(|_| mode != PdfPageTextRenderMode::Invisible)
+                    .and_then(|baseline| {
+                        Glyph::new(ch, bounds_as_edges(bounds), size, baseline, visible)
+                    });
+                if !glyph.is_some_and(|glyph| candidate.glyph(glyph)) {
+                    positioned = None;
+                }
+            }
         }
-        Ok(paragraphs(lines.finish()))
-    })
+        Ok((lines, positioned, visible[2] - visible[0]))
+    })?;
+
+    if let Some(layout) = positioned
+        .and_then(PositionedPage::rows)
+        .and_then(|page| geometric_layout(&page.rows, &page.source_order, page_width))
+    {
+        return Ok(layout);
+    }
+    Ok(paragraphs(lines.finish())
+        .into_iter()
+        .map(Block::Paragraph)
+        .collect())
+}
+
+fn geometric_layout(
+    rows: &[Row],
+    source_order: &[Option<usize>],
+    page_width: f32,
+) -> Option<Vec<Block>> {
+    let tables = table::detect(rows, page_width);
+    if tables.is_empty() {
+        return Some(
+            columns::order(rows, page_width)?
+                .into_iter()
+                .flat_map(paragraph_blocks)
+                .collect(),
+        );
+    }
+
+    let mut blocks = Vec::new();
+    let mut next_row = 0;
+    for TableMatch { range, cells } in tables {
+        append_paragraph_rows(
+            rows,
+            source_order,
+            next_row..range.start,
+            page_width,
+            &mut blocks,
+        )?;
+        blocks.push(Block::Table(cells));
+        next_row = range.end;
+    }
+    append_paragraph_rows(
+        rows,
+        source_order,
+        next_row..rows.len(),
+        page_width,
+        &mut blocks,
+    )?;
+    Some(blocks)
+}
+
+/// A flow starts a fresh paragraph, even when it shares baselines with its neighbors.
+fn append_paragraph_rows(
+    rows: &[Row],
+    source_order: &[Option<usize>],
+    range: Range<usize>,
+    page_width: f32,
+    blocks: &mut Vec<Block>,
+) -> Option<()> {
+    let segment = rows.get(range.clone())?;
+    if let Some(flows) = columns::order(segment, page_width) {
+        blocks.extend(flows.into_iter().flat_map(paragraph_blocks));
+        return Some(());
+    }
+
+    // Converting another region to a table must not reorder ambiguous prose.
+    // If its runs disagree with PDFium's line order, use the page fallback.
+    let mut prior = None;
+    for &ordinal in source_order.get(range)? {
+        let ordinal = ordinal?;
+        if prior.is_some_and(|previous| ordinal != previous + 1) {
+            return None;
+        }
+        prior = Some(ordinal);
+    }
+    blocks.extend(paragraph_blocks(segment.iter().map(row_line).collect()));
+    Some(())
+}
+
+fn paragraph_blocks(lines: Vec<Line>) -> impl Iterator<Item = Block> {
+    paragraphs(lines).into_iter().map(Block::Paragraph)
+}
+
+fn row_line(row: &Row) -> Line {
+    run_line(row, &row.runs[0])
+}
+
+fn run_line(row: &Row, run: &Run) -> Line {
+    Line {
+        text: run.text.clone(),
+        size: run.size,
+        baseline: Baseline::new(0., row.baseline, 0.),
+        gap_before: false,
+    }
 }
 
 fn inside_crop(bounds: PdfRect, visible: [f32; 4]) -> AppResult<bool> {
@@ -108,10 +268,10 @@ fn bounds_as_edges(bounds: PdfRect) -> [f32; 4] {
     ]
 }
 
-fn eligible_mode(item: &PdfPageTextChar<'_>) -> AppResult<bool> {
+fn eligible_mode(item: &PdfPageTextChar<'_>, mode: PdfPageTextRenderMode) -> AppResult<bool> {
     use PdfPageTextRenderMode::*;
 
-    let eligible = match item.render_mode()? {
+    let eligible = match mode {
         // Invisible selectable OCR is useful when it is on a visible part of a page.
         Invisible => true,
         Unknown | InvisibleClipping => false,
@@ -319,5 +479,49 @@ mod tests {
         assert!(paragraphs[0].heading);
         assert_eq!(paragraphs[1].text, "First line\nContinuation");
         assert_eq!(paragraphs[2].text, "New paragraph");
+    }
+    #[test]
+    fn ambiguous_prose_next_to_a_table_uses_the_original_page_fallback() {
+        let run = |text: &str, left| Run {
+            text: text.into(),
+            left,
+            right: left + 40.,
+            size: 12.,
+        };
+        let row = |runs, top| Row {
+            runs,
+            top,
+            bottom: top + 9.,
+            baseline: top + 8.,
+        };
+        let mut rows = vec![
+            row(
+                vec![run("North", 40.), run("Blue", 160.), run("Large", 280.)],
+                10.,
+            ),
+            row(
+                vec![run("South", 40.), run("Green", 160.), run("Small", 280.)],
+                29.,
+            ),
+            row(
+                vec![run("West", 40.), run("Red", 160.), run("Medium", 280.)],
+                48.,
+            ),
+            row(vec![run("Later  prose", 40.)], 100.),
+        ];
+        let source_order = [None, None, None, Some(9)];
+        let blocks = geometric_layout(&rows, &source_order, 500.).unwrap();
+        assert_eq!(blocks.len(), 2);
+        let Block::Table(cells) = &blocks[0] else {
+            panic!("expected an editable table")
+        };
+        assert_eq!(cells[2], ["West", "Red", "Medium"]);
+        let Block::Paragraph(tail) = &blocks[1] else {
+            panic!("expected a prose paragraph")
+        };
+        assert_eq!(tail.text, "Later  prose");
+
+        rows[3].runs.push(run("side note", 300.));
+        assert!(geometric_layout(&rows, &[None, None, None, None], 500.).is_none());
     }
 }

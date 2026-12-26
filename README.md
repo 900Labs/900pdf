@@ -32,7 +32,12 @@ Watch the page counter while the copy is prepared. Choose **Cancel** to stop bef
 
 ### Exporting an editable Word document
 
-Choose **Export → Word document (.docx)** and save to a new file. The export works best on simple, single-column documents. It turns selectable text into editable paragraphs, estimates headings and inserts page breaks. Word may reflow the text. Images, table structure and complex layouts are omitted.
+Choose **Export → Word document (.docx)** and save to a new file. 900PDF turns selectable text into editable paragraphs, estimates headings and inserts page breaks. Column and table detection works on horizontal, left-to-right text in Latin, Greek and Cyrillic scripts.
+
+- Two clear columns become a single flow of text, left column first.
+- Regularly aligned rows can become a table with editable cells. Detection covers 3 to 128 rows and 2 to 12 columns. In a two-column table, the right column needs numbers below the first row.
+
+Check the reading order and cell values against the original. Word may reflow the text. Rotated pages, right-to-left text and OCR-only pages use the simpler paragraph export. Uneven rows, merged cells and complex layouts can become ordinary paragraphs. Images are omitted.
 
 Use an unencrypted PDF with at most 1,000 pages and a file size of up to 256 MiB. For scans, save a searchable PDF first and open that copy. Pages without selectable text stay blank. A document with no extractable text produces no Word file. Hidden text layers can be included. Review the exported file before sharing it and apply redactions to the PDF first.
 

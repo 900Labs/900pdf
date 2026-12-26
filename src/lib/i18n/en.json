@@ -274,7 +274,7 @@
       "markdownToPdf": "Markdown to PDF",
       "htmlToPdf": "HTML to PDF",
       "docx": "Word document (.docx)",
-      "docxSummary": "Exports selectable text as editable paragraphs and keeps page breaks. It omits images and simplifies tables and complex layouts. Run OCR on scans first. Hidden text layers can be included.",
+      "docxSummary": "Exports selectable text in an editable document and keeps page breaks. With clear left-to-right text, it tries to read two-column pages left column first and create editable tables from simple aligned rows. Images are omitted and complex layouts may be simplified. Hidden text layers can be included. Run OCR on scans first. Review the result.",
       "docxSourceChanged": "The document changed. Open Word export again.",
       "docxSave": "Save Word copy",
       "docxSaved": "Word copy saved.",

@@ -1,4 +1,4 @@
-//! Export selectable PDF text to a new Word document.
+//! Export selectable PDF text and simple tables to a new Word document.
 mod layout;
 mod package;
 
@@ -24,7 +24,7 @@ use crate::pdf_engine::{
 use crate::utils::error::{AppError, AppResult};
 use crate::AppState;
 
-use layout::SourcePage;
+use layout::{Block, SourcePage};
 use package::{DocxPackage, ParagraphStyle};
 
 static DOCX_EXPORT_LOCK: Mutex<()> = Mutex::new(());
@@ -89,31 +89,32 @@ pub(super) fn export(
     let file = options.open(&staged)?;
     let mut package = DocxPackage::new(file)?;
     let mut pages_without_text = 0;
-    let mut text_bytes = 0;
-    let mut paragraph_count = 0;
+    let mut budget = TextBudget {
+        bytes: MAX_TEXT_BYTES,
+        paragraphs: MAX_PARAGRAPHS,
+    };
     for (index, page) in pages.into_iter().enumerate() {
         if index != 0 {
             package.write_page_break()?;
         }
-        let paragraphs = layout::extract(&handle, index as u16, page)?;
-        if paragraphs.is_empty() {
+        let blocks = layout::extract(&handle, index as u16, page)?;
+        if blocks.is_empty() {
             pages_without_text += 1;
             package.write_paragraph("", ParagraphStyle::Body)?;
         }
-        paragraph_count += paragraphs.len();
-        for paragraph in paragraphs {
-            text_bytes += paragraph.text.len();
-            if text_bytes > MAX_TEXT_BYTES || paragraph_count > MAX_PARAGRAPHS {
-                return Err(AppError::InvalidInput("This PDF contains too much text for one editable DOCX. Split it into smaller PDFs and try again.".into()));
+        for block in blocks {
+            budget.record(&block)?;
+            match block {
+                Block::Paragraph(paragraph) => package.write_paragraph(
+                    &paragraph.text,
+                    if paragraph.heading {
+                        ParagraphStyle::Heading
+                    } else {
+                        ParagraphStyle::Body
+                    },
+                )?,
+                Block::Table(rows) => package.write_table(&rows)?,
             }
-            package.write_paragraph(
-                &paragraph.text,
-                if paragraph.heading {
-                    ParagraphStyle::Heading
-                } else {
-                    ParagraphStyle::Body
-                },
-            )?;
         }
     }
     if pages_without_text == page_count {
@@ -157,6 +158,29 @@ pub(super) fn export(
         page_count,
         pages_without_text,
     })
+}
+
+struct TextBudget {
+    bytes: usize,
+    paragraphs: usize,
+}
+
+impl TextBudget {
+    fn record(&mut self, block: &Block) -> AppResult<()> {
+        let (bytes, paragraphs) = match block {
+            Block::Paragraph(paragraph) => (paragraph.text.len(), 1),
+            Block::Table(rows) => (
+                rows.iter().flatten().map(String::len).sum(),
+                rows.iter().map(Vec::len).sum(),
+            ),
+        };
+        if bytes > self.bytes || paragraphs > self.paragraphs {
+            return Err(AppError::InvalidInput("This PDF contains too much text for one editable DOCX. Split it into smaller PDFs and try again.".into()));
+        }
+        self.bytes -= bytes;
+        self.paragraphs -= paragraphs;
+        Ok(())
+    }
 }
 
 fn source_pages(
@@ -242,4 +266,28 @@ fn source_size_error() -> AppError {
 
 fn invalid_geometry() -> AppError {
     AppError::PdfEngine("Could not determine which text is inside the visible PDF page.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_all_table_cells_and_their_utf8_bytes_against_existing_limits() {
+        let table = Block::Table(vec![
+            vec!["é".into(), "".into()],
+            vec!["".into(), "£".into()],
+        ]);
+        for (bytes, paragraphs) in [(3, 4), (4, 3)] {
+            let mut budget = TextBudget { bytes, paragraphs };
+            assert!(budget.record(&table).is_err());
+        }
+
+        let mut budget = TextBudget {
+            bytes: 4,
+            paragraphs: 4,
+        };
+        budget.record(&table).unwrap();
+        assert_eq!((budget.bytes, budget.paragraphs), (0, 0));
+    }
 }

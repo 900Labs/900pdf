@@ -18,7 +18,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   PDFs with explicit confirmation and independent validation before saving.
   Optional English OCR reads only the visible page images.
 - Export selectable PDF text to an editable Word document with headings,
-  paragraphs and page breaks. Show the number of pages without text.
+  paragraphs and page breaks. Read simple two-column layouts in sequence
+  and export regularly aligned rows as editable table cells. Show the
+  number of pages without text.
   The direct Rust dependency budget increases from 18 to 19 for the
   DOCX container writer, `zip` with default features disabled.
 - Queue changes to supported objects across pages, undo or redo them and
