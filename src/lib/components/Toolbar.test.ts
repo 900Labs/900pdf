@@ -2553,6 +2553,257 @@ describe('Toolbar page editor', () => {
     await unmount(component)
   })
 
+  it.each([
+    { rotation: 90, width: 240, height: 360, x: 12, y: 18 },
+    { rotation: 180, width: 360, height: 240, x: 33, y: 41 },
+    { rotation: 270, width: 240, height: 360, x: 57, y: 65 },
+  ])(
+    'uses the inspected display coordinates unchanged at $rotation degrees',
+    async ({ width, height, x, y }) => {
+      const initial = { x, y, width: 40, height: 30 }
+      pdfApiMocks.inspectDirectPageObjects.mockResolvedValueOnce({
+        pageIndex: 1,
+        pageWidth: width,
+        pageHeight: height,
+        warnings: [],
+        objects: [
+          { ...item, pageIndex: 1, bounds: initial, kind: 'shape', objectId: 'rotated-shape' },
+        ],
+      })
+      const { component, save } = await editor('inspectObjects')
+      const inputs = [...document.querySelectorAll<HTMLInputElement>('.bounds input')]
+      expect(inputs.map(input => Number(input.value))).toEqual([x, y, 40, 30])
+      setInputValue('.bounds label:nth-child(1) input', String(width - 40))
+      setInputValue('.bounds label:nth-child(2) input', String(height - 30))
+      await tick()
+      expect(save.disabled).toBe(false)
+      setInputValue('.bounds label:nth-child(1) input', String(width - 39))
+      await tick()
+      expect(save.disabled).toBe(true)
+      setInputValue('.bounds label:nth-child(1) input', String(width - 40))
+      setInputValue('.bounds label:nth-child(2) input', String(height - 29))
+      await tick()
+      expect(save.disabled).toBe(true)
+      setInputValue('.bounds label:nth-child(2) input', String(height - 30))
+      setInputValue('.bounds label:nth-child(3) input', '41')
+      await tick()
+      expect(save.disabled).toBe(true)
+      setInputValue('.bounds label:nth-child(3) input', '40')
+      setInputValue('.bounds label:nth-child(4) input', '31')
+      await tick()
+      expect(save.disabled).toBe(true)
+      setInputValue('.bounds label:nth-child(4) input', '30')
+      setInputValue('.bounds label:nth-child(1) input', '-1')
+      await tick()
+      expect(save.disabled).toBe(true)
+      setInputValue('.bounds label:nth-child(1) input', String(width - 40))
+      setInputValue('.bounds label:nth-child(2) input', '-1')
+      await tick()
+      expect(save.disabled).toBe(true)
+      setInputValue('.bounds label:nth-child(2) input', String(height - 30))
+      setInputValue('.bounds label:nth-child(3) input', '0')
+      await tick()
+      expect(save.disabled).toBe(true)
+      setInputValue('.bounds label:nth-child(3) input', '40')
+      setInputValue('.bounds label:nth-child(4) input', '0')
+      await tick()
+      expect(save.disabled).toBe(true)
+      setInputValue('.bounds label:nth-child(4) input', '30')
+      await tick()
+      expect(save.disabled).toBe(false)
+      save.click()
+      await flushPromises()
+      expect(pdfApiMocks.applyDirectObjectEdits).toHaveBeenCalledWith({
+        docId: 'doc-1',
+        outputPath,
+        edits: [
+          {
+            pageIndex: 1,
+            objectId: 'rotated-shape',
+            action: 'transform',
+            bounds: { x: width - 40, y: height - 30, width: 40, height: 30 },
+          },
+        ],
+      })
+      await unmount(component)
+    }
+  )
+
+  it('queues a rotated move and another rotated page replacement through undo and redo', async () => {
+    const initial = { x: 11, y: 17, width: 50, height: 25 }
+    pdfApiMocks.inspectDirectPageObjects.mockResolvedValueOnce({
+      pageIndex: 1,
+      pageWidth: 240,
+      pageHeight: 360,
+      warnings: [],
+      objects: [
+        { ...item, pageIndex: 1, bounds: initial, kind: 'shape', objectId: 'rotated-shape' },
+      ],
+    })
+    const { component, save } = await editor('inspectObjects')
+    setInputValue('.bounds label:nth-child(1) input', '37')
+    setInputValue('.bounds label:nth-child(2) input', '62')
+    await tick()
+    findButton('toolbar.insert.addChange').click()
+    await tick()
+    pdfApiMocks.inspectDirectPageObjects.mockResolvedValueOnce({
+      pageIndex: 2,
+      pageWidth: 360,
+      pageHeight: 240,
+      warnings: [],
+      objects: [
+        {
+          ...item,
+          pageIndex: 2,
+          bounds: { x: 45, y: 55, width: 90, height: 20 },
+          kind: 'text',
+          objectId: 'rotated-text',
+          label: 'Original',
+          fontSize: 12,
+        },
+      ],
+    })
+    setInputValue('#edit-page', '3')
+    document.querySelector('#edit-page')!.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushPromises()
+    setSelectValue('#edit-action', 'replace')
+    await tick()
+    setInputValue('#replacement', 'Updated')
+    await tick()
+    findButton('toolbar.insert.addChange').click()
+    await tick()
+    expect(document.querySelectorAll('.change-list li')).toHaveLength(2)
+    findButton('toolbar.insert.undoChange').click()
+    await tick()
+    expect(document.querySelectorAll('.change-list li')).toHaveLength(1)
+    findButton('toolbar.insert.redoChange').click()
+    await tick()
+    expect(document.querySelectorAll('.change-list li')).toHaveLength(2)
+    save.click()
+    await flushPromises()
+    expect(pdfApiMocks.applyDirectObjectEdits).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      outputPath,
+      edits: [
+        {
+          pageIndex: 1,
+          objectId: 'rotated-shape',
+          action: 'transform',
+          bounds: { ...initial, x: 37, y: 62 },
+        },
+        {
+          pageIndex: 2,
+          objectId: 'rotated-text',
+          action: 'replace',
+          searchText: 'Original',
+          replacementText: 'Updated',
+        },
+      ],
+    })
+    await unmount(component)
+  })
+
+  it('keeps unsupported objects read-only even when a rotated page has dimensions', async () => {
+    pdfApiMocks.inspectDirectPageObjects.mockResolvedValueOnce({
+      pageIndex: 1,
+      pageWidth: 240,
+      pageHeight: 360,
+      warnings: [],
+      objects: [
+        {
+          ...item,
+          pageIndex: 1,
+          kind: 'shape',
+          objectId: null,
+          bounds: { x: 20, y: 30, width: 40, height: 50 },
+        },
+      ],
+    })
+    const { component, save } = await editor('inspectObjects')
+    expect(document.querySelector('#edit-action')).toBeNull()
+    expect(document.querySelector('dialog [role=status]')?.textContent).toBe(
+      'toolbar.insert.readOnly'
+    )
+    expect(save.disabled).toBe(true)
+    expect(pdfApiMocks.applyDirectObjectEdits).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it.each([0, -1, Number.NaN])('rejects invalid inspected display dimensions: %s', async width => {
+    pdfApiMocks.inspectDirectPageObjects.mockResolvedValueOnce({
+      pageIndex: 1,
+      pageWidth: width,
+      pageHeight: 360,
+      warnings: [],
+      objects: [
+        {
+          ...item,
+          pageIndex: 1,
+          kind: 'shape',
+          objectId: 'rotated-shape',
+          bounds: { x: 20, y: 30, width: 40, height: 50 },
+        },
+      ],
+    })
+    const { component, save } = await editor('inspectObjects')
+    expect(document.querySelector('dialog [role=alert]')?.textContent).toBe(
+      'toolbar.insert.loadFailed'
+    )
+    expect(document.querySelector('#edit-action')).toBeNull()
+    expect(save.disabled).toBe(true)
+    expect(pdfApiMocks.applyDirectObjectEdits).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('keeps queued work blocked on an unsupported page until a valid page is loaded', async () => {
+    const initial = { x: 12, y: 18, width: 40, height: 30 }
+    const validPage = {
+      pageIndex: 1,
+      pageWidth: 240,
+      pageHeight: 360,
+      warnings: [],
+      objects: [
+        { ...item, pageIndex: 1, bounds: initial, kind: 'shape', objectId: 'rotated-shape' },
+      ],
+    }
+    pdfApiMocks.inspectDirectPageObjects.mockResolvedValueOnce(validPage)
+    const { component, save } = await editor('inspectObjects')
+    setInputValue('.bounds label:nth-child(1) input', '42')
+    await tick()
+    findButton('toolbar.insert.addChange').click()
+    await tick()
+    pdfApiMocks.inspectDirectPageObjects.mockRejectedValueOnce(new Error('unsupported geometry'))
+    setInputValue('#edit-page', '3')
+    document.querySelector('#edit-page')!.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushPromises()
+    expect(document.querySelector('dialog [role=alert]')?.textContent).toBe(
+      'toolbar.insert.loadFailed'
+    )
+    expect(document.querySelectorAll('.change-list li')).toHaveLength(1)
+    expect(save.disabled).toBe(true)
+    expect(pdfApiMocks.applyDirectObjectEdits).not.toHaveBeenCalled()
+    pdfApiMocks.inspectDirectPageObjects.mockResolvedValueOnce(validPage)
+    setInputValue('#edit-page', '2')
+    document.querySelector('#edit-page')!.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushPromises()
+    expect(save.disabled).toBe(false)
+    save.click()
+    await flushPromises()
+    expect(pdfApiMocks.applyDirectObjectEdits).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      outputPath,
+      edits: [
+        {
+          pageIndex: 1,
+          objectId: 'rotated-shape',
+          action: 'transform',
+          bounds: { ...initial, x: 42 },
+        },
+      ],
+    })
+    await unmount(component)
+  })
+
   it('requires a new destination for deletion and leaves the original open', async () => {
     const { component, save } = await editor('inspectObjects')
     setSelectValue('#edit-action', 'delete')

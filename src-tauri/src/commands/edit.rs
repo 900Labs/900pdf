@@ -1732,7 +1732,7 @@ fn apply_direct_content_edits_to_copy(
             .any(|deletion| deletion.page_index == page_index);
 
         if page_has_direct_edits {
-            validate_direct_edit_unrotated_page(&document, page_id, page_number)?;
+            validate_direct_additions_page_rotation(&document, page_id, page_number)?;
         }
 
         if page_has_content_additions {
@@ -2143,7 +2143,7 @@ fn page_box_for_direct_edit(
     Ok(visible_page_box(document, page_id)?.map(f64::from))
 }
 
-fn validate_direct_edit_unrotated_page(
+fn validate_direct_additions_page_rotation(
     document: &LopdfDocument,
     page_id: LopdfObjectId,
     page_number: u32,
@@ -2151,7 +2151,7 @@ fn validate_direct_edit_unrotated_page(
     let rotation = page_rotation(document, page_id)?;
     if rotation != 0 {
         return Err(AppError::InvalidInput(format!(
-            "Direct content editing rotated page {} is not supported yet; rotate it back to 0 degrees before editing",
+            "Adding content or changing links on rotated page {} requires rotating it back to 0 degrees.",
             page_number
         )));
     }
@@ -2661,11 +2661,12 @@ fn inspect_lopdf_page_objects(
     let page_id = pages.get(&page_number).copied().ok_or_else(|| {
         AppError::InvalidInput(format!("Page index {page_index} is out of range"))
     })?;
-    let page_box = page_box_for_direct_edit(&document, page_id, page_number)?;
+    let space = objects::PageSpace::for_page(&document, page_id)?;
+    let (page_width, page_height) = space.displayed_size();
     let mut warnings = Vec::new();
 
     let mut objects =
-        match inspect_content_stream_objects(&document, page_id, page_index, page_box, revision) {
+        match inspect_content_stream_objects(&document, page_id, page_index, space, revision) {
             Ok(objects) => objects,
             Err(error) => {
                 warnings.push(format!(
@@ -2676,9 +2677,17 @@ fn inspect_lopdf_page_objects(
             }
         };
     objects.extend(inspect_link_annotation_objects(
-        &document, page_id, page_index, page_box,
+        &document, page_id, page_index, space,
     )?);
 
+    if pages.values().filter(|&&id| id == page_id).take(2).count() != 1 {
+        for object in &mut objects {
+            object.object_id = None;
+        }
+        warnings.push(
+            "Objects on this page are read-only because the PDF repeats its page reference.".into(),
+        );
+    }
     if objects.is_empty() {
         warnings.push(
             "No inspectable text, image, shape, or link objects were found on this page."
@@ -2688,8 +2697,8 @@ fn inspect_lopdf_page_objects(
 
     Ok(DirectPageObjectInspection {
         page_index,
-        page_width: page_box[2] - page_box[0],
-        page_height: page_box[3] - page_box[1],
+        page_width,
+        page_height,
         objects,
         warnings,
     })
@@ -2699,10 +2708,10 @@ fn inspect_content_stream_objects(
     document: &LopdfDocument,
     page_id: LopdfObjectId,
     page_index: u32,
-    page_box: [f64; 4],
+    space: objects::PageSpace,
     revision: uuid::Uuid,
 ) -> AppResult<Vec<DirectPageObject>> {
-    let mut content = objects::read(document, page_id, page_index, page_box, revision)?;
+    let mut content = objects::read(document, page_id, page_index, space, revision)?;
     let mut objects = Vec::new();
     let mut fill_color: Option<String> = None;
     let mut stroke_color: Option<String> = None;
@@ -2749,15 +2758,14 @@ fn inspect_content_stream_objects(
                         object_id: None,
                         kind: DirectPageObjectKind::Text,
                         page_index,
-                        bounds: Some(local_bounds_from_page_space(
-                            DirectEditBounds {
+                        bounds: space
+                            .bounds_to_display(&DirectEditBounds {
                                 x,
                                 y,
                                 width,
                                 height: size,
-                            },
-                            page_box,
-                        )),
+                            })
+                            .ok(),
                         label: Some(text),
                         font_name: font_name.clone(),
                         font_size: Some(size),
@@ -2778,15 +2786,14 @@ fn inspect_content_stream_objects(
                         object_id: None,
                         kind: DirectPageObjectKind::Image,
                         page_index,
-                        bounds: Some(local_bounds_from_page_space(
-                            DirectEditBounds {
+                        bounds: space
+                            .bounds_to_display(&DirectEditBounds {
                                 x: matrix[4],
                                 y: matrix[5],
                                 width: matrix[0].abs(),
                                 height: matrix[3].abs(),
-                            },
-                            page_box,
-                        )),
+                            })
+                            .ok(),
                         label: Some(resource_name),
                         font_name: None,
                         font_size: None,
@@ -2818,15 +2825,14 @@ fn inspect_content_stream_objects(
                         object_id: None,
                         kind: DirectPageObjectKind::Shape,
                         page_index,
-                        bounds: Some(local_bounds_from_page_space(
-                            DirectEditBounds {
+                        bounds: space
+                            .bounds_to_display(&DirectEditBounds {
                                 x: bounds[0],
                                 y: bounds[1],
                                 width: (bounds[2] - bounds[0]).abs(),
                                 height: (bounds[3] - bounds[1]).abs(),
-                            },
-                            page_box,
-                        )),
+                            })
+                            .ok(),
                         label: Some(
                             match operation.operator.as_str() {
                                 "S" => "stroked path",
@@ -2854,7 +2860,7 @@ fn inspect_link_annotation_objects(
     document: &LopdfDocument,
     page_id: LopdfObjectId,
     page_index: u32,
-    page_box: [f64; 4],
+    space: objects::PageSpace,
 ) -> AppResult<Vec<DirectPageObject>> {
     let mut objects = Vec::new();
     for annotation_ref in page_annotations(document, page_id)? {
@@ -2874,16 +2880,15 @@ fn inspect_link_annotation_objects(
             .get(b"Rect")
             .ok()
             .and_then(pdf_box_from_object)
-            .map(|rect| {
-                local_bounds_from_page_space(
-                    DirectEditBounds {
-                        x: rect[0],
-                        y: rect[1],
-                        width: rect[2] - rect[0],
-                        height: rect[3] - rect[1],
-                    },
-                    page_box,
-                )
+            .and_then(|[x0, y0, x1, y1]| {
+                space
+                    .bounds_to_display(&DirectEditBounds {
+                        x: x0.min(x1),
+                        y: y0.min(y1),
+                        width: (x1 - x0).abs(),
+                        height: (y1 - y0).abs(),
+                    })
+                    .ok()
             });
         objects.push(DirectPageObject {
             object_id: None,
@@ -2993,15 +2998,6 @@ fn pdf_object_text(object: &LopdfObject) -> Option<String> {
         .and_then(|bytes| std::str::from_utf8(bytes).ok())
         .filter(|text| !text.chars().any(char::is_control))
         .map(ToOwned::to_owned)
-}
-
-fn local_bounds_from_page_space(bounds: DirectEditBounds, page_box: [f64; 4]) -> DirectEditBounds {
-    DirectEditBounds {
-        x: bounds.x - page_box[0],
-        y: bounds.y - page_box[1],
-        width: bounds.width,
-        height: bounds.height,
-    }
 }
 
 fn error_message(error: &AppError) -> String {

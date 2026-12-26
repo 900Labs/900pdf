@@ -51,6 +51,8 @@ mod pdfium_worker;
 mod redaction;
 #[path = "native_pdf_smoke/revisions.rs"]
 mod revisions;
+#[path = "native_pdf_smoke/rotated_objects.rs"]
+mod rotated_objects;
 #[path = "native_pdf_smoke/searchable_ocr.rs"]
 mod searchable_ocr;
 #[path = "native_pdf_smoke/unicode_boxes.rs"]
@@ -858,6 +860,7 @@ fn native_pdf_command_smoke_opens_renders_searches_and_exports_real_pdf() {
     run_edit_smoke(state.clone(), &temp_dir, &edit_source, &edit_appendix);
     unicode_boxes::run(state.clone(), &temp_dir);
     direct_objects::run(state.clone(), &temp_dir);
+    rotated_objects::run(state.clone(), &temp_dir);
     unicode_direct::run(state.clone(), &temp_dir);
     output_safety::run(state.clone(), &temp_dir);
     run_freehand_roundtrip(state.clone(), &temp_dir);

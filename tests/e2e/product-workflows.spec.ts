@@ -175,6 +175,11 @@ async function openSample(
                   pdfVersion: '1.7',
                 }
               case 'get_page_dimensions':
+                if (results.workflowPageDimensions) {
+                  return (results.workflowPageDimensions as Record<string, unknown>)[
+                    String(args.pageIndex)
+                  ]
+                }
                 return { width: 612, height: 792 }
               case 'render_thumbnail':
                 return preview
@@ -1289,4 +1294,133 @@ test('binds distinct fonts to queued accented replacements and retains them on a
     ])
   await expect(dialog).toHaveCount(0)
   await expect(page.getByText('Edited PDF copy saved.', { exact: true })).toBeVisible()
+})
+
+// A source rectangle on an asymmetric crop [30, 20, 190, 115], expressed
+// as the visible display coordinates returned for each intrinsic rotation.
+const rotatedPages = [
+  { width: 160, height: 95, bounds: { x: 20, y: 25, width: 18, height: 12 } },
+  { width: 95, height: 160, bounds: { x: 25, y: 122, width: 12, height: 18 } },
+  { width: 160, height: 95, bounds: { x: 122, y: 58, width: 18, height: 12 } },
+  { width: 95, height: 160, bounds: { x: 58, y: 20, width: 12, height: 18 } },
+]
+
+function rotatedObjectFixture(outputPath = 'rotated-copy.pdf') {
+  const workflowPageObjects = Object.fromEntries(
+    rotatedPages.map((geometry, pageIndex) => [
+      pageIndex,
+      {
+        pageIndex,
+        pageWidth: geometry.width,
+        pageHeight: geometry.height,
+        warnings: [],
+        objects: [
+          {
+            kind: 'text',
+            objectId: `text-${pageIndex}`,
+            pageIndex,
+            bounds: geometry.bounds,
+            label: `Original ${pageIndex}`,
+            fontName: 'Helvetica',
+            fontSize: 12,
+            color: null,
+            target: null,
+          },
+        ],
+      },
+    ])
+  )
+  return {
+    workflowPageCount: rotatedPages.length,
+    workflowPageObjects,
+    workflowPageDimensions: Object.fromEntries(
+      rotatedPages.map(({ width, height }, pageIndex) => [pageIndex, { width, height }])
+    ),
+    apply_direct_object_edits: { outputPath, supported: true, reason: '' },
+  }
+}
+
+test('queues visible-coordinate object edits across cropped pages at all four rotations', async ({
+  page,
+}) => {
+  const outputPath = 'rotated-copy.pdf'
+  await page.setViewportSize({ width: 800, height: 500 })
+  await openSample(page, outputPath, rotatedObjectFixture(outputPath))
+  const dialog = await openEditor(page, 'Inspect objects')
+  const pageInput = dialog.getByLabel('Page', { exact: true })
+  const action = dialog.getByLabel('Action', { exact: true })
+  const add = dialog.getByRole('button', { name: 'Add change' })
+  const bounds = ['X', 'Y', 'Width', 'Height'].map(name => dialog.getByLabel(name, { exact: true }))
+  const expectGeometry = async (index: number) => {
+    const geometry = rotatedPages[index]
+    await expect(dialog).toContainText(`${geometry.width} × ${geometry.height} pt`)
+    for (const [field, value] of bounds.map(
+      (field, i) => [field, Object.values(geometry.bounds)[i]] as const
+    )) {
+      await expect(field).toHaveValue(String(value))
+    }
+  }
+  const goToPage = async (index: number) => {
+    await pageInput.fill(String(index + 1))
+    await pageInput.press('Tab')
+    await expect
+      .poll(() => calls(page, 'inspect_direct_page_objects'))
+      .toContainEqual({ docId: id, pageIndex: index })
+    await expectGeometry(index)
+  }
+  await expectGeometry(0)
+  await bounds[0].fill('22')
+  await bounds[2].fill('20')
+  await add.click()
+  await goToPage(1)
+  await bounds[0].fill('90')
+  await expect(add).toBeDisabled()
+  await bounds[0].fill('25')
+  await action.selectOption('replace')
+  await dialog.getByLabel('Replacement text').fill('Revised 90')
+  await add.click()
+  await goToPage(2)
+  await action.selectOption('delete')
+  await add.click()
+  await goToPage(3)
+  await bounds[0].fill('60')
+  await bounds[2].fill('14')
+  await add.click()
+  await expect(dialog.getByRole('heading', { name: 'Pending changes: 4' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Undo change' }).click()
+  await expect(dialog.getByRole('heading', { name: 'Pending changes: 3' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Redo change' }).click()
+  await expect(dialog.getByRole('heading', { name: 'Pending changes: 4' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Save copy' }).click()
+  await expect
+    .poll(() => calls(page, 'apply_direct_object_edits'))
+    .toEqual([
+      {
+        docId: id,
+        outputPath,
+        edits: [
+          {
+            pageIndex: 0,
+            objectId: 'text-0',
+            action: 'transform',
+            bounds: { x: 22, y: 25, width: 20, height: 12 },
+          },
+          {
+            pageIndex: 1,
+            objectId: 'text-1',
+            action: 'replace',
+            searchText: 'Original 1',
+            replacementText: 'Revised 90',
+          },
+          { pageIndex: 2, objectId: 'text-2', action: 'delete' },
+          {
+            pageIndex: 3,
+            objectId: 'text-3',
+            action: 'transform',
+            bounds: { x: 60, y: 20, width: 14, height: 18 },
+          },
+        ],
+      },
+    ])
+  await expect(dialog).toHaveCount(0)
 })

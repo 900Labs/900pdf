@@ -262,6 +262,102 @@ def check_object_batch(directory):
     print("Poppler verified a multi-page copy with shared artwork, two deletions and new text")
 
 
+def check_rotated_objects(directory):
+    source = directory / "rotated-objects-source.pdf"
+    direct = directory / "rotated-objects-direct.pdf"
+    queued = directory / "rotated-objects-queued.pdf"
+    font = directory / "rotated-objects-font.pdf"
+    originals = [raster(source, page) for page in range(1, 5)]
+
+    # Undo the display rotation on pixel centers to check absolute PDF positions
+    # against the fixture, independent of the editor's coordinate conversion.
+    def pdf_pixel(page, col, row):
+        if page == 1:
+            return 40 + col, 264 - row
+        if page == 2:
+            return 40 + row, 55 + col
+        if page == 3:
+            return 349 - col, 55 + row
+        return 349 - row, 264 - col
+
+    def artwork(image, page, moved, deleted, accented=False):
+        width, height, rgb = image
+        expected = (310, 210) if page in (1, 3) else (210, 310)
+        require((width, height) == expected, "Unexpected rotated crop size")
+        green, picture, text = [], {}, {}
+        for index, color in enumerate(zip(rgb[0::3], rgb[1::3], rgb[2::3])):
+            if min(color) > 245:
+                continue
+            point = pdf_pixel(page, index % width, index // width)
+            r, g, b = color
+            if g > 200 and max(r, b) < 45:
+                green.append(point)
+            elif max(color) - min(color) > 180:
+                picture[point] = color
+            elif max(color) < 120:
+                text[point] = color
+
+        def check_edges(points, target, label):
+            require(points, f"Missing {label} on page {page}")
+            actual = bounds(points)
+            require(all(abs(a - b) <= 1 for a, b in zip(actual, target)),
+                    f"Page {page} {label} at {actual}, expected {target}")
+
+        if deleted:
+            require(not green, "Deleted rectangle is still visible on a rotated page")
+        else:
+            check_edges(green, (90, 130, 133, 156) if moved else (200, 125, 235, 148), "shape")
+        x, y, w, h = (240, 90, 64, 36) if moved else (70, 80, 48, 30)
+        check_edges(picture, (x, y, x + w - 1, y + h - 1), "image")
+        for dx, dy, color in ((1, 3, (255, 0, 0)), (3, 3, (255, 255, 0)),
+                              (1, 1, (0, 0, 255)), (3, 1, (0, 255, 255))):
+            require(picture.get((x + w * dx // 4, y + h * dy // 4)) == color,
+                    "The image was reflected or rotated within its bounds")
+        neighbor = {p: ink for p, ink in text.items() if p[1] < 198}
+        line = {p: ink for p, ink in text.items() if p[1] >= 198}
+        require(neighbor and line, "Missing visible text on a rotated page")
+        left, bottom, right, top = bounds(line)
+        # Expected right edges from the two Helvetica advances and DejaVu Sans.
+        edge = 215 if accented else 279 if moved else 318
+        require(114 <= left <= 118 and 205 <= bottom <= 211 and abs(right - edge) <= 5
+                and 220 <= top <= 229, "Incorrect rotated text width, baseline or position")
+        return neighbor, line
+
+    originals_ink = [artwork(image, page, False, False) for page, image in enumerate(originals, 1)]
+    outputs = [direct, queued]
+    if "NINEHUNDREDPDF_TEST_FONT" in os.environ:
+        outputs.append(font)
+    for path in outputs:
+        pages = page_text(path, "-cropbox", "-raw")
+        require(len(pages) == 4, "Rotated object edits changed the page count")
+        for page, text in enumerate(pages, 1):
+            moved = path == queued or (path == direct and page == 2)
+            accented = path == font and page == 4
+            label = "Revised rotation text" if moved else "Wide original rotation test"
+            if accented:
+                label = "ÅÄÖ café ü"
+            require(" ".join(text.split()) == f"{label} KEEP ROTATED",
+                    f"Incorrect text in {path.name} on page {page}")
+            image = raster(path, page)
+            if not (moved or accented):
+                require(image == originals[page - 1], "A shared untouched page changed")
+                continue
+            before, original = originals_ink[page - 1]
+            after, replacement = artwork(image, page, moved, moved and page >= 3, accented)
+            require(before == after and original != replacement, "Incorrect rotated text change")
+    require(raster(direct, 2) == raster(queued, 2), "Direct and queued rotation results disagree")
+    resized = raster(directory / "rotated-objects-text-resized.pdf", 2)
+    require(resized[:2] == (210, 310), "Text resize changed page dimensions")
+    ink = color_positions(resized, lambda r, g, b: max(r, g, b) < 120)
+    points = (pdf_pixel(2, col, row) for col, row in ink)
+    line = [(x, y) for x, y in points if y >= 198]
+    require(line, "Missing resized text")
+    left, bottom, right, top = bounds(line)
+    require(124 <= left <= 128 and 228 <= bottom <= 235 and 250 <= right <= 257
+            and 249 <= top <= 256, "The resized text moved or stretched on the wrong axis")
+    print("Poppler verified rotated crops, image orientation, deletions, text and unchanged neighbors")
+
+
 def check_unicode_replacements(directory):
     if "NINEHUNDREDPDF_TEST_FONT" not in os.environ:
         return
@@ -696,7 +792,7 @@ if __name__ == "__main__":
         else:
             for check in (
                 check_office_workflow, check_password_copies, check_direct_objects, check_object_batch, check_unicode_boxes,
-                check_unicode_replacements,
+                check_unicode_replacements, check_rotated_objects,
                 check_searchable_ocr, check_annotation, check_form, check_redaction, check_docx, check_pdfa,
             ):
                 check(directory)

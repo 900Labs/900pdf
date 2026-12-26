@@ -51,13 +51,15 @@ Both options lose links, accessibility tags and the original text layer. The app
 
 Open **Insert → Inspect objects** to select a text run, picture or shape. When the editor recognizes the object, you can move it, resize it or delete it. For one edit, choose **Save copy**.
 
+You can edit supported objects on cropped pages and pages rotated by 90°, 180° or 270°. Measure from the lower left of the page as you see it. X increases to the right and Y increases upward, in PDF points. To move an object 12 points to the right, add 12 to X and leave Y unchanged. Leave some space at the edges for thick strokes and letters that extend below the baseline.
+
 Use **Insert → Replace text** to replace one complete, unique run of printable ASCII in standard Helvetica or Courier. For accented text such as **Ångström** or **café**, choose a local static TrueType font that covers the new text. Use one script per replacement, either Latin, Greek or Cyrillic. A selected font requires an unscaled text run of 6 to 240 points. The app keeps the original baseline, size and color. A missing glyph or text extending beyond the visible page stops the save. Longer replacements can overlap nearby objects because the surrounding text stays in place. Check the result before sharing. After you reopen the copy, the new embedded text no longer qualifies for standard-font replacement.
 
 For several edits, choose **Add change** after each one. Switch pages inside the editor to continue. You can undo and redo changes before saving. Changing the same object again replaces its previous entry. Review the list and choose **Save copy** with a new file name. This also includes a valid change you are still editing. The editor saves up to 512 objects in one copy. If the original has changed or any edit cannot be applied, the app leaves the files untouched.
 
 For new text in other scripts, choose **Insert → Text box** and select a local static TrueType font that covers the characters. Use one line and one writing direction per box. Text boxes and replacements embed the full selected fonts, up to 16 MiB each and 32 MiB in total. Check the font licenses before sharing the PDF.
 
-Complex content and rotated pages have editing limits. **Deleting an object is not secure redaction.** Use the [redaction workflow](#redaction-limits) to remove sensitive information.
+Adding a new text box, image, shape or link still requires an unrotated page. **Deleting an object is not secure redaction.** Use the [redaction workflow](#redaction-limits) to remove sensitive information.
 
 ### Passwords and permissions
 
@@ -129,7 +131,7 @@ The app refuses redaction on encrypted or tagged PDFs, interactive forms, files 
 - Simple text, choice and checkbox fields in flat forms can be duplicated independently. Nested fields and signature widgets can prevent duplication. Check non-ASCII values in the recipient’s reader and re-enter garbled values from older builds.
 - A visible signature is a graphic or text. 900PDF cannot create cryptographic PDF signatures or validate certificates. For lettering outside WinAnsi, use **Signatures → Source → Image** with a PNG or JPEG. Text-to-PDF conversion also requires WinAnsi characters.
 - If the app cannot protect unsaved changes on close, form and page object editing stay disabled. You can still read and search.
-- New text and images are overlays. Editing existing content is limited to simple objects on unrotated pages. You can flatten ink on rotated pages, but some combinations with other overlays are unsupported. Early alpha drawings stored only as rectangles retain that appearance.
+- New text and images are overlays. Editing existing content is limited to [simple objects](#editing-a-page). Objects with complex transformations can remain read-only. You can flatten ink on rotated pages, but some combinations with other overlays are unsupported. Early alpha drawings stored only as rectangles retain that appearance.
 - Use Undo and Redo for annotations in the active tab. Switching documents clears the undo history. On Windows and Linux use Ctrl+Z and Ctrl+Shift+Z. On macOS use Command+Z and Command+Shift+Z.
 - Open password-protected PDFs with the document password. When you enter a password, the renderer holds the file in memory until you close it. **Save As** preserves encryption when copying without local annotations. Other operations that rewrite encrypted PDFs, including merging, optimizing and filling forms, remain blocked even if the file opens with an empty password.
 

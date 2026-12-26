@@ -23,6 +23,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   number of pages without text.
   The direct Rust dependency budget increases from 18 to 19 for the
   DOCX container writer, `zip` with default features disabled.
+- Edit supported existing objects on cropped pages at 90°, 180° and 270°.
+  Positions and sizes follow the visible page after rotation.
 - Replace supported text runs with accented text using a local embeddable
   TrueType font. Each queued replacement keeps its own font selection.
 - Queue changes to supported objects across pages, undo or redo them and

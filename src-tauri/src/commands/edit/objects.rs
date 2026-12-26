@@ -1,5 +1,9 @@
 //! Conservative editing of independent PDF painting operations. Inspection
 //! and writing parse the same revision and expose IDs only for supported runs.
+
+mod geometry;
+
+pub(super) use geometry::PageSpace;
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
@@ -11,11 +15,9 @@ use pdfium_render::prelude::PdfRect;
 
 use super::fonts::{EmbeddedFont, FontSet};
 use super::{
-    direct_bounds_in_page_space, include_path_point, local_bounds_from_page_space,
-    lock_page_edit_destination, matrix_operands, open_document_with_page_count,
-    page_box_for_direct_edit, page_rotation, pdf_name_string, pdf_number, point_operands,
-    publish_staged_direct_copy, rect_operands, resolve_page_resources, stage_direct_copy,
-    validate_direct_bounds, validate_direct_edit_output_path, validate_direct_edit_unrotated_page,
+    include_path_point, lock_page_edit_destination, matrix_operands, open_document_with_page_count,
+    pdf_name_string, pdf_number, point_operands, publish_staged_direct_copy, rect_operands,
+    resolve_page_resources, stage_direct_copy, validate_direct_edit_output_path,
     validate_page_indices, DirectEditBounds as Bounds, DirectObjectEdit, DirectPageObject,
     DirectPageObjectKind as Kind, DirectTextEditResult, LopdfSource, DIRECT_EDIT_MAX_ITEMS,
     DIRECT_EDIT_MAX_TEXT_BYTES,
@@ -44,11 +46,13 @@ type ResolvedEdits<'a> = BTreeMap<usize, Edit<'a>>;
 pub(super) struct Page {
     pub operations: Vec<Operation>,
     pub hits: BTreeMap<usize, Hit>,
+    space: PageSpace,
     streams: Vec<(ObjectId, Range<usize>)>,
 }
 
 pub(super) struct Hit {
     pub object: DirectPageObject,
+    raw_bounds: Bounds,
     first: usize,
     courier: bool,
     font_origin: Option<FontOrigin>,
@@ -103,17 +107,19 @@ pub(super) fn write_copy(
     let mut document = source.load_for_write()?;
     let mut fonts = FontSet::new(source);
     let pages = document.get_pages();
-    let (id, page_box, page) =
-        read_editable_page(&document, &pages, count, page_index, handle.content_id)?;
+    let (id, page) = read_editable_page(&document, &pages, count, page_index, handle.content_id)?;
     if let Edit::Replace { search, .. } = edit {
         // PDFium can see text in forms and composite runs that aren't editable.
         if !printable(search)
-            || !unique_text(&visible_page_text(&handle, page_index, page_box)?, search)
+            || !unique_text(
+                &visible_page_text(&handle, page_index, page.space.raw_crop())?,
+                search,
+            )
         {
             return Ok(not_found());
         }
     }
-    if !page.apply(&mut document, id, page_box, edit, &mut fonts)? {
+    if !page.apply(&mut document, id, edit, &mut fonts)? {
         return Ok(not_found());
     }
     finish_copy(
@@ -148,21 +154,20 @@ pub(super) fn write_batch(
     let pages = document.get_pages();
     for (page_index, requests) in grouped {
         validate_page_indices(&[page_index], count, "direct object edit")?;
-        let (id, page_box, page) =
+        let (id, page) =
             read_editable_page(&document, &pages, count, page_index, handle.content_id)?;
         let visible_text = requests
             .iter()
             .any(|request| matches!(request, DirectObjectEdit::Replace { .. }))
-            .then(|| visible_page_text(&handle, page_index, page_box))
+            .then(|| visible_page_text(&handle, page_index, page.space.raw_crop()))
             .transpose()?;
-        let Some(resolved) = page.resolve_batch(&requests, page_box, visible_text.as_deref())?
-        else {
+        let Some(resolved) = page.resolve_batch(&requests, visible_text.as_deref())? else {
             return Ok(DirectTextEditResult {
                 reason: format!("{AMBIGUOUS_TEXT} Check page {}.", page_index + 1),
                 ..not_found()
             });
         };
-        page.apply_resolved(&mut document, id, page_box, &resolved, &mut fonts)?;
+        page.apply_resolved(&mut document, id, &resolved, &mut fonts)?;
     }
     document.prune_objects();
     finish_copy(
@@ -245,7 +250,7 @@ fn read_editable_page(
     count: u32,
     page_index: u32,
     revision: uuid::Uuid,
-) -> AppResult<(ObjectId, [f64; 4], Page)> {
+) -> AppResult<(ObjectId, Page)> {
     let page_number = page_index + 1;
     let id = *pages.get(&page_number).ok_or_else(unsupported)?;
     if pages.len() != count as usize
@@ -253,10 +258,9 @@ fn read_editable_page(
     {
         return Err(unsupported());
     }
-    validate_direct_edit_unrotated_page(document, id, page_number)?;
-    let page_box = page_box_for_direct_edit(document, id, page_number)?;
-    let page = read(document, id, page_index, page_box, revision)?;
-    Ok((id, page_box, page))
+    let space = PageSpace::for_page(document, id)?;
+    let page = read(document, id, page_index, space, revision)?;
+    Ok((id, page))
 }
 
 fn saved_copy(output_path: String) -> DirectTextEditResult {
@@ -275,13 +279,14 @@ pub(super) fn read(
     document: &Document,
     id: ObjectId,
     index: u32,
-    page_box: [f64; 4],
+    space: PageSpace,
     revision: uuid::Uuid,
 ) -> AppResult<Page> {
     let page = document.get_dictionary(id).map_err(|_| unsupported())?;
     let mut parsed = Page {
         operations: vec![],
         hits: BTreeMap::new(),
+        space,
         streams: vec![],
     };
     if !page.has(b"Contents") {
@@ -297,8 +302,7 @@ pub(super) fn read(
         _ => return Err(unsupported()),
     }
     let resources = resolve_page_resources(document, id)?;
-    let mut safe = page_rotation(document, id)? == 0
-        && !crate::commands::pdf_write::has_pdf_encryption(document);
+    let mut safe = !crate::commands::pdf_write::has_pdf_encryption(document);
     let mut isolated = Vec::new();
     let mut remaining = 8 * 1024 * 1024;
     for stream_id in ids {
@@ -328,7 +332,7 @@ pub(super) fn read(
                 return Err(unsupported());
             }
             if safe {
-                if let Some(hits) = scan(document, &resources, ops, index, page_box) {
+                if let Some(hits) = scan(document, &resources, ops, index, space) {
                     for (offset, mut hit) in hits {
                         let end = start + offset;
                         hit.first += start;
@@ -368,18 +372,6 @@ fn balanced(ops: &[Operation]) -> bool {
     depth == 0 && !text
 }
 
-fn fits(bounds: &Bounds, page_box: [f64; 4]) -> bool {
-    let left = page_box[0] + bounds.x;
-    let bottom = page_box[1] + bounds.y;
-    validate_direct_bounds(bounds, "object").is_ok()
-        && (left + bounds.width) as f32 > left as f32
-        && (bottom + bounds.height) as f32 > bottom as f32
-        && bounds.x >= 0.
-        && bounds.y >= 0.
-        && bounds.x + bounds.width <= page_box[2] - page_box[0]
-        && bounds.y + bounds.height <= page_box[3] - page_box[1]
-}
-
 fn resource<'a>(
     document: &'a Document,
     resources: &'a Dictionary,
@@ -402,7 +394,7 @@ fn scan(
     resources: &Dictionary,
     ops: &[Operation],
     page_index: u32,
-    page_box: [f64; 4],
+    space: PageSpace,
 ) -> Option<Vec<(usize, Hit)>> {
     let mut hits = vec![];
     let mut depth = 0usize;
@@ -422,7 +414,7 @@ fn scan(
         let mut courier = false;
         let mut font_origin = None;
         let first = i;
-        let bounds = match ops[i].operator.as_str() {
+        let raw_bounds = match ops[i].operator.as_str() {
             "cm" if i > 0
                 && ops[i - 1].operator == "q"
                 && ops.get(i + 1)?.operator == "Do"
@@ -547,14 +539,18 @@ fn scan(
         {
             return None;
         }
-        let bounds = local_bounds_from_page_space(bounds, page_box);
         let text = object.kind == Kind::Text;
-        if fits(&bounds, page_box) {
-            object.bounds = Some(bounds);
+        let display_bounds = space
+            .fits_raw(&raw_bounds)
+            .then(|| space.bounds_to_display(&raw_bounds))
+            .and_then(Result::ok);
+        if let Some(display_bounds) = display_bounds {
+            object.bounds = Some(display_bounds);
             hits.push((
                 i,
                 Hit {
                     object,
+                    raw_bounds,
                     first,
                     courier,
                     font_origin,
@@ -716,14 +712,13 @@ impl Page {
         self,
         doc: &mut Document,
         id: ObjectId,
-        page_box: [f64; 4],
         edit: Edit<'_>,
         fonts: &mut FontSet<'_>,
     ) -> AppResult<bool> {
-        let Some(end) = self.resolve(page_box, edit)? else {
+        let Some(end) = self.resolve(edit)? else {
             return Ok(false);
         };
-        self.apply_resolved(doc, id, page_box, &BTreeMap::from([(end, edit)]), fonts)?;
+        self.apply_resolved(doc, id, &BTreeMap::from([(end, edit)]), fonts)?;
         doc.prune_objects();
         Ok(true)
     }
@@ -743,7 +738,7 @@ impl Page {
             })
     }
 
-    fn resolve(&self, page_box: [f64; 4], edit: Edit<'_>) -> AppResult<Option<usize>> {
+    fn resolve(&self, edit: Edit<'_>) -> AppResult<Option<usize>> {
         match edit {
             Edit::Transform(key, _) | Edit::Delete(key) => self.index_for_id(key).map(Some),
             Edit::Replace {
@@ -784,7 +779,7 @@ impl Page {
                 }
                 if let Some(selected) = selection {
                     let actual = hit.object.bounds.as_ref().ok_or_else(unsupported)?;
-                    if !fits(selected, page_box)
+                    if !self.space.fits_display(selected)
                         || [
                             actual.x - selected.x,
                             actual.y - selected.y,
@@ -805,7 +800,6 @@ impl Page {
     fn resolve_batch<'a>(
         &self,
         requests: &[&'a DirectObjectEdit],
-        page_box: [f64; 4],
         visible_text: Option<&str>,
     ) -> AppResult<Option<ResolvedEdits<'a>>> {
         let mut edits = BTreeMap::new();
@@ -829,7 +823,7 @@ impl Page {
                     };
                     // PDFium also sees form and composite text the parser does not expose
                     // as editable objects. Both views must identify a unique source run.
-                    if self.resolve(page_box, edit)? != Some(index)
+                    if self.resolve(edit)? != Some(index)
                         || !visible_text.is_some_and(|text| unique_text(text, search_text))
                     {
                         return Ok(None);
@@ -846,7 +840,6 @@ impl Page {
         mut self,
         doc: &mut Document,
         id: ObjectId,
-        page_box: [f64; 4],
         edits: &ResolvedEdits<'_>,
         fonts: &mut FontSet<'_>,
     ) -> AppResult<()> {
@@ -871,7 +864,14 @@ impl Page {
                 {
                     let origin = hit.font_origin.ok_or_else(unsupported)?;
                     let font = fonts.load(doc, path)?;
-                    let ops = font_replacement(doc, id, font, replacement, origin, page_box)?;
+                    let ops = font_replacement(
+                        doc,
+                        id,
+                        font,
+                        replacement,
+                        origin,
+                        self.space.raw_crop(),
+                    )?;
                     let show = end - range.start;
                     insert_font_replacement(&mut stream_operations, show, ops);
                 } else {
@@ -880,7 +880,7 @@ impl Page {
                         hit.first - range.start,
                         end - range.start,
                         hit,
-                        page_box,
+                        self.space,
                         edit,
                     )?;
                 }
@@ -950,10 +950,10 @@ fn apply_operation(
     first: usize,
     last: usize,
     hit: &Hit,
-    page_box: [f64; 4],
+    space: PageSpace,
     edit: Edit<'_>,
 ) -> AppResult<()> {
-    let old = hit.object.bounds.as_ref().ok_or_else(unsupported)?;
+    let old = &hit.raw_bounds;
     match edit {
         Edit::Delete(_) => {
             // Keep the text state transitions for subsequent text objects.
@@ -971,13 +971,10 @@ fn apply_operation(
         } => {
             let width =
                 old.width * text_width(replacement, hit.courier) / text_width(search, hit.courier);
-            if !fits(
-                &Bounds {
-                    width,
-                    ..old.clone()
-                },
-                page_box,
-            ) {
+            if !space.fits_raw(&Bounds {
+                width,
+                ..old.clone()
+            }) {
                 return Err(AppError::InvalidInput(
                     "The replacement would extend beyond the page.".into(),
                 ));
@@ -985,13 +982,11 @@ fn apply_operation(
             operations[last].operands[0] = Object::string_literal(replacement);
         }
         Edit::Transform(_, bounds) => {
-            if !fits(bounds, page_box) {
-                return Err(AppError::InvalidInput(
-                    "The object must fit inside the visible page.".into(),
-                ));
-            }
-            let old = direct_bounds_in_page_space(old, page_box);
-            let new = direct_bounds_in_page_space(bounds, page_box);
+            let new = if hit.object.kind == Kind::Text {
+                space.bounds_to_raw(bounds)?
+            } else {
+                space.bounds_to_editable_raw(bounds)?
+            };
             let (sx, sy) = (new.width / old.width, new.height / old.height);
             let matrix = |name, width, height| {
                 Operation::new(
@@ -1007,7 +1002,25 @@ fn apply_operation(
                     let position = &mut operations[first + 2];
                     let previous =
                         matrix_operands(&position.operands).unwrap_or([1., 0., 0., 1., 0., 0.]);
-                    *position = matrix("Tm", previous[0] * sx, previous[3] * sy);
+                    let [_, _, right, top] = space.raw_crop();
+                    let x = f64::from(new.x as f32);
+                    let y = f64::from(new.y as f32);
+                    let base_width = old.width / previous[0];
+                    let base_height = old.height / previous[3];
+                    let a = fitted_text_scale(previous[0] * sx, base_width, right - x);
+                    let d = fitted_text_scale(previous[3] * sy, base_height, top - y);
+                    let actual = Bounds {
+                        x,
+                        y,
+                        width: base_width * a,
+                        height: base_height * d,
+                    };
+                    if !space.fits_raw(&actual) {
+                        return Err(AppError::InvalidInput(
+                            "The object must fit inside the visible page.".into(),
+                        ));
+                    }
+                    *position = matrix("Tm", a, d);
                 }
                 Kind::Shape if operations[first].operator == "re" => {
                     operations[first].operands = [new.x, new.y, new.width, new.height]
@@ -1030,14 +1043,27 @@ fn apply_operation(
     Ok(())
 }
 
+fn fitted_text_scale(scale: f64, base_extent: f64, available: f64) -> f64 {
+    let nearest = f64::from(scale as f32);
+    if base_extent * nearest <= available {
+        return nearest;
+    }
+    // The requested bounds already fit. Round a matrix operand inward only
+    // when its serialized value would put the text beyond the crop.
+    let limit = (available / base_extent) as f32;
+    if base_extent * f64::from(limit) > available {
+        f64::from(limit.next_down())
+    } else {
+        f64::from(limit)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{append_direct_content, DirectEditAddition};
     use super::*;
     use lopdf::dictionary;
     use serde_json::json;
-
-    const BOX: [f64; 4] = [0., 0., 300., 250.];
 
     fn fixture(content: &[u8]) -> (Document, ObjectId, ObjectId) {
         let mut doc = Document::new();
@@ -1064,7 +1090,14 @@ mod tests {
     }
 
     fn inspect(doc: &Document, id: ObjectId) -> Page {
-        read(doc, id, 0, BOX, uuid::Uuid::new_v4()).unwrap()
+        read(
+            doc,
+            id,
+            0,
+            PageSpace::for_page(doc, id).unwrap(),
+            uuid::Uuid::new_v4(),
+        )
+        .unwrap()
     }
 
     fn unused_fonts() -> FontSet<'static> {
@@ -1157,25 +1190,21 @@ mod tests {
             font_path: None,
         };
         assert!(page
-            .resolve_batch(&[&edit(0, "Second", "Next")], BOX, Some("First Second"))
+            .resolve_batch(&[&edit(0, "Second", "Next")], Some("First Second"))
             .unwrap()
             .is_none());
         assert!(page
-            .resolve_batch(
-                &[&edit(0, "First", "Next")],
-                BOX,
-                Some("First Second First")
-            )
+            .resolve_batch(&[&edit(0, "First", "Next")], Some("First Second First"))
             .unwrap()
             .is_none());
 
         let first = edit(0, "First", "Second");
         let second = edit(1, "Second", "First");
         let resolved = page
-            .resolve_batch(&[&first, &second], BOX, Some("First Second"))
+            .resolve_batch(&[&first, &second], Some("First Second"))
             .unwrap()
             .unwrap();
-        page.apply_resolved(&mut doc, id, BOX, &resolved, &mut unused_fonts())
+        page.apply_resolved(&mut doc, id, &resolved, &mut unused_fonts())
             .unwrap();
         let doc = reopen(doc);
         assert_eq!(doc.get_page_content(other).trim_ascii(), original);
@@ -1217,7 +1246,6 @@ mod tests {
             .apply(
                 &mut doc,
                 id,
-                BOX,
                 Edit::Transform(&key, &target),
                 &mut unused_fonts()
             )
@@ -1229,7 +1257,7 @@ mod tests {
         assert_eq!(hit.bounds.as_ref().unwrap().height, 42.);
         let key = hit.object_id.clone().unwrap();
         assert!(page
-            .apply(&mut doc, id, BOX, Edit::Delete(&key), &mut unused_fonts())
+            .apply(&mut doc, id, Edit::Delete(&key), &mut unused_fonts())
             .unwrap());
         let doc = reopen(doc);
         assert!(inspect(&doc, id).hits.is_empty());
@@ -1249,7 +1277,6 @@ mod tests {
             .apply(
                 &mut doc,
                 id,
-                BOX,
                 plain_replacement("First", "Next"),
                 &mut unused_fonts()
             )
@@ -1278,7 +1305,6 @@ mod tests {
                 .apply(
                     &mut doc,
                     id,
-                    BOX,
                     plain_replacement("Same", "Next"),
                     &mut unused_fonts()
                 )
@@ -1303,10 +1329,8 @@ mod tests {
                 selection: None,
                 font_path: Some("selected.ttf"),
             };
-            assert_eq!(page.resolve(BOX, edit).unwrap().is_some(), supported);
-            assert!(page
-                .resolve(BOX, plain_replacement("Source", "Étage"))
-                .is_err());
+            assert_eq!(page.resolve(edit).unwrap().is_some(), supported);
+            assert!(page.resolve(plain_replacement("Source", "Étage")).is_err());
         }
     }
 
@@ -1347,8 +1371,79 @@ mod tests {
             encode(&original[original_show + 2..])
         );
         let resources = resolve_page_resources(&doc, id).unwrap();
-        let hits = scan(&doc, &resources, &operations, 0, BOX).unwrap();
+        let hits = scan(
+            &doc,
+            &resources,
+            &operations,
+            0,
+            PageSpace::for_page(&doc, id).unwrap(),
+        )
+        .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].1.object.label.as_deref(), Some("Neighbor"));
+    }
+    #[test]
+    fn rotated_text_resize_at_crop_edge_rounds_matrix_inward() {
+        let original = b"BT /F1 12 Tf 60 70 Td (Hello) Tj ET";
+        let (mut doc, id, other) = fixture(original);
+        let page_dict = doc.get_dictionary_mut(id).unwrap();
+        page_dict.set("Rotate", 90);
+        page_dict.set(
+            "CropBox",
+            vec![40.into(), 30.into(), 270.into(), 220.into()],
+        );
+        let page = inspect(&doc, id);
+        let hit = page.hits.values().next().unwrap();
+        let key = hit.object.object_id.clone().unwrap();
+        let target = Bounds {
+            x: 166.,
+            y: 0.,
+            width: 24.,
+            height: 90.,
+        };
+        let beyond = Bounds {
+            y: -0.001,
+            ..target.clone()
+        };
+        let invalid = inspect(&doc, id);
+        let invalid_key = invalid
+            .hits
+            .values()
+            .next()
+            .unwrap()
+            .object
+            .object_id
+            .clone()
+            .unwrap();
+        assert!(invalid
+            .apply(
+                &mut doc,
+                id,
+                Edit::Transform(&invalid_key, &beyond),
+                &mut unused_fonts()
+            )
+            .is_err());
+        assert_eq!(doc.get_page_content(id).trim_ascii(), original);
+        let unclamped_scale = f64::from((target.height / hit.raw_bounds.width) as f32);
+        assert!(hit.raw_bounds.width * unclamped_scale > target.height);
+        assert!(page
+            .apply(
+                &mut doc,
+                id,
+                Edit::Transform(&key, &target),
+                &mut unused_fonts()
+            )
+            .unwrap());
+
+        let doc = reopen(doc);
+        let page = inspect(&doc, id);
+        let hit = page.hits.values().next().unwrap();
+        assert_eq!(hit.raw_bounds.x, 180.);
+        assert!(hit.raw_bounds.x + hit.raw_bounds.width <= 270.);
+        assert!((hit.raw_bounds.width - 90.).abs() < 0.0001);
+        let displayed = hit.object.bounds.as_ref().unwrap();
+        assert_eq!((displayed.x, displayed.width), (166., 24.));
+        assert!((0. ..0.0001).contains(&displayed.y));
+        assert_eq!(doc.get_page_content(other).trim_ascii(), original);
     }
 }

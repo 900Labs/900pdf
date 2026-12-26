@@ -359,11 +359,18 @@
       }
       const result = await inspectDirectPageObjects({ docId: source.docId, pageIndex })
       if (!current()) return
-      if (result.pageIndex !== pageIndex) {
+      if (
+        result.pageIndex !== pageIndex ||
+        !Number.isFinite(result.pageWidth) ||
+        !Number.isFinite(result.pageHeight) ||
+        result.pageWidth <= 0 ||
+        result.pageHeight <= 0
+      ) {
         inspectionFailed = true
         error = t('toolbar.insert.loadFailed')
         return
       }
+      // Inspection already reports visible-page coordinates in display orientation.
       page = { width: result.pageWidth, height: result.pageHeight }
       objects =
         mode === 'replace' ? result.objects.filter(item => item.kind === 'text') : result.objects
