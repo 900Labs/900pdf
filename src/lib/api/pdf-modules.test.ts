@@ -239,6 +239,7 @@ describe('pdf split API modules', () => {
         reason: 'Saved the editable DOCX copy.',
         pageCount: 1,
         pagesWithoutText: 0,
+        pictureCount: 0,
       })
       .mockResolvedValueOnce('/tmp/doc.txt')
       .mockResolvedValueOnce('/tmp/ocr.txt')

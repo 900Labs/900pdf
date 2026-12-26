@@ -92,7 +92,7 @@
 ## Conversion and import/export breadth
 
 - Treat conversion labels as contracts. Page image batch export, selectable-text TXT/RTF/HTML/XML export, image-to-PDF, text-like-to-PDF, CSV table extraction, and lossless PDF optimization are local deterministic workflows; high-fidelity PDF-to-DOCX/XLSX/PPTX reconstruction is not.
-- Export simple selectable text as editable DOCX paragraphs with page breaks. Explain omitted images, simplified layouts and possible hidden text before saving. Without extractable text, leave the destination untouched and suggest OCR.
+- Export simple selectable text as editable DOCX paragraphs with page breaks. Use opaque, freshly rendered pixels for clearly isolated pictures. Skip uncertain placements and explain omissions, simplified layouts and possible hidden text before saving. Without extractable text, leave the destination untouched and suggest OCR.
 - Table extraction from PDF text is best effort unless the PDF contains real table structure. The current CSV export only promotes selectable text lines with pipe, tab, or repeated-space delimiters, and includes page/table/row metadata so users can audit the heuristic.
 - HTML and Markdown imports are converted to simple text PDFs. CSS, images, links, and layout are intentionally stripped until a safe local renderer is added and covered by native smoke tests.
 - Lossless optimization must save a separate copy and reject overwriting the open PDF path. It can prune, renumber, and compress PDF objects, but it must not imply visual-quality changes, image downsampling, or guaranteed size reduction.

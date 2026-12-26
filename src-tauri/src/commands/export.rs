@@ -128,6 +128,7 @@ pub struct DocxExportResult {
     pub reason: String,
     pub page_count: u32,
     pub pages_without_text: u32,
+    pub picture_count: u32,
 }
 
 #[derive(Debug, Clone)]

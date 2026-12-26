@@ -267,6 +267,7 @@ describe('PDF command schemas', () => {
         reason: 'No selectable text.',
         pageCount: 2,
         pagesWithoutText: 2,
+        pictureCount: 0,
       })
     ).toBe(true)
   })

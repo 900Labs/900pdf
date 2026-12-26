@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import { save } from '@tauri-apps/plugin-dialog'
   import { exportPdfToDocx } from '$lib/api/pdf/index.js'
   import type { OpenDocument } from '$lib/domain/document/contracts.js'
@@ -20,6 +20,16 @@
   let phase = $state<'ready' | 'choosing' | 'saving' | 'complete'>('ready')
   let error = $state('')
   let pagesWithoutText = $state(0)
+  let pictureCount = $state(0)
+  let errorAlert = $state<HTMLElement | undefined>()
+
+  async function showError(message: string): Promise<void> {
+    error = message
+    await tick()
+    if (closed) return
+    errorAlert?.focus({ preventScroll: true })
+    errorAlert?.scrollIntoView?.({ block: 'nearest' })
+  }
 
   function close(): void {
     if (closed) return
@@ -72,19 +82,26 @@
       })
       if (!outputPath || !current()) return
       if (!/\.docx$/i.test(outputPath) || outputPath === source.filePath) {
-        error = t('toolbar.export.docxNewFile')
+        await showError(t('toolbar.export.docxNewFile'))
         return
       }
       phase = 'saving'
       const result = await exportPdfToDocx({ docId: source.docId, outputPath })
       if (!current()) return
+      if (!Number.isSafeInteger(result.pictureCount) || result.pictureCount < 0) {
+        await showError(t('toolbar.export.docxFailed'))
+        return
+      }
       if (
         !result.supported &&
         result.outputPath === null &&
+        result.pageCount === source.pageCount &&
+        Number.isSafeInteger(result.pageCount) &&
         result.pageCount > 0 &&
+        result.pictureCount === 0 &&
         result.pagesWithoutText === result.pageCount
       ) {
-        error = t('toolbar.export.docxNoText')
+        await showError(t('toolbar.export.docxNoText'))
         return
       }
       if (
@@ -97,17 +114,14 @@
         result.pagesWithoutText < 0 ||
         result.pagesWithoutText >= result.pageCount
       ) {
-        error = t('toolbar.export.docxFailed')
+        await showError(t('toolbar.export.docxFailed'))
         return
       }
       pagesWithoutText = result.pagesWithoutText
-      if (pagesWithoutText) phase = 'complete'
-      else {
-        close()
-        toastStore.toastSuccess(t('toolbar.export.docxSaved'))
-      }
+      pictureCount = result.pictureCount
+      phase = 'complete'
     } catch {
-      if (!closed) error = t('toolbar.export.docxFailed')
+      if (!closed) await showError(t('toolbar.export.docxFailed'))
     } finally {
       onBusyChange(false)
       if (!closed && phase !== 'complete') phase = 'ready'
@@ -130,12 +144,18 @@
     <h2 class="modal-title" id="word-export-title">{t('toolbar.export.docx')}</h2>
   </div>
   <div class="modal-body">
-    <p id="word-export-summary">{t('toolbar.export.docxSummary')}</p>
-    {#if phase !== 'complete'}<p class="hint">{t('toolbar.export.docxNewFile')}</p>{/if}
-    {#if error}<p role="alert" class="problem">{error}</p>{/if}
-    {#if phase === 'saving'}<p role="status">{t('security.saving')}</p>{/if}
     {#if phase === 'complete'}
-      <p role="status">{t('toolbar.export.docxSaved')}</p>
+      <div id="word-export-summary" role="status">
+        <p>{t('toolbar.export.docxSaved')}</p>
+        <p>{t('toolbar.export.docxPictures', { count: pictureCount })}</p>
+      </div>
+    {:else}
+      <p id="word-export-summary">{t('toolbar.export.docxSummary')}</p>
+      <p class="hint">{t('toolbar.export.docxNewFile')}</p>
+    {/if}
+    {#if error}<p role="alert" class="problem" tabindex="-1" bind:this={errorAlert}>{error}</p>{/if}
+    {#if phase === 'saving'}<p role="status">{t('security.saving')}</p>{/if}
+    {#if phase === 'complete' && pagesWithoutText > 0}
       <p role="alert" class="warning">
         {t('toolbar.export.docxMissingText', { count: pagesWithoutText })}
       </p>

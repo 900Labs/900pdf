@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use positioned::{Glyph, PositionedPage};
 
-use super::invalid_geometry;
+use super::{invalid_geometry, pictures::Picture};
 use crate::pdf_engine::{geometry::PageGeometry, DocumentHandle};
 use crate::utils::error::{AppError, AppResult};
 
@@ -26,11 +26,107 @@ pub(super) struct SourcePage {
 pub(super) struct Paragraph {
     pub text: String,
     pub heading: bool,
+    position: Option<VerticalSpan>,
 }
 
 pub(super) enum Block {
     Paragraph(Paragraph),
     Table(Vec<Vec<String>>),
+    Picture(Picture),
+}
+
+#[derive(Clone, Copy)]
+struct VerticalSpan {
+    top: f32,
+    bottom: f32,
+}
+
+impl VerticalSpan {
+    fn union(self, other: Self) -> Self {
+        Self {
+            top: self.top.min(other.top),
+            bottom: self.bottom.max(other.bottom),
+        }
+    }
+}
+
+struct LocatedBlock {
+    block: Block,
+    position: Option<VerticalSpan>,
+}
+
+struct PictureSlot {
+    before: usize,
+    raw_y: [f64; 2],
+}
+
+pub(super) struct Layout {
+    blocks: Vec<Block>,
+    picture_slots: Vec<PictureSlot>,
+}
+
+impl Layout {
+    pub(super) fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
+    }
+
+    pub(super) fn picture_gaps(&self) -> Vec<[f64; 2]> {
+        self.picture_slots.iter().map(|slot| slot.raw_y).collect()
+    }
+
+    pub(super) fn with_pictures(self, pictures: Vec<Picture>) -> Vec<Block> {
+        if pictures.is_empty() {
+            return self.blocks;
+        }
+        let mut placements = pictures
+            .into_iter()
+            .filter_map(|picture| {
+                let [left, bottom, right, top] = picture.bounds;
+                if !picture.bounds.into_iter().all(f64::is_finite) || left >= right || bottom >= top
+                {
+                    return None;
+                }
+                let slot = self
+                    .picture_slots
+                    .iter()
+                    .find(|slot| bottom >= slot.raw_y[0] && top <= slot.raw_y[1])?;
+                Some((slot.before, picture))
+            })
+            .collect::<Vec<_>>();
+        placements.sort_by(|(slot_a, a), (slot_b, b)| {
+            slot_a
+                .cmp(slot_b)
+                .then_with(|| b.bounds[3].total_cmp(&a.bounds[3]))
+        });
+        // A shared vertical band would require choosing between side-by-side
+        // figures. Preserve the existing reading order by omitting both.
+        let isolated = placements
+            .iter()
+            .enumerate()
+            .map(|(index, (_, picture))| {
+                let [_, bottom, _, top] = picture.bounds;
+                !placements
+                    .iter()
+                    .enumerate()
+                    .any(|(other_index, (_, other))| {
+                        index != other_index && bottom < other.bounds[3] && other.bounds[1] < top
+                    })
+            })
+            .collect::<Vec<_>>();
+
+        let mut blocks = self.blocks.into_iter();
+        let mut included = Vec::new();
+        let mut next = 0;
+        for ((before, picture), isolated) in placements.into_iter().zip(isolated) {
+            if isolated {
+                included.extend(blocks.by_ref().take(before - next));
+                included.push(Block::Picture(picture));
+                next = before;
+            }
+        }
+        included.extend(blocks);
+        included
+    }
 }
 
 struct Run {
@@ -56,8 +152,8 @@ pub(super) fn extract(
     handle: &DocumentHandle,
     index: u16,
     source: SourcePage,
-) -> AppResult<Vec<Block>> {
-    let (lines, positioned, page_width) = handle.with_document(move |document| {
+) -> AppResult<Layout> {
+    let (lines, positioned, visible) = handle.with_document(move |document| {
         let page = document.pages().get(index)?;
         let geometry = PageGeometry::from_page(&page)?;
         if source.rotation != geometry.rotation {
@@ -136,7 +232,11 @@ pub(super) fn extract(
             let baseline = origin
                 .zip(angle)
                 .and_then(|((x, y), angle)| Baseline::new(x.value, y.value, angle));
-            lines.glyph(ch, size, baseline);
+            let position = VerticalSpan {
+                top: visible[3] - bounds.top().value,
+                bottom: visible[3] - bounds.bottom().value,
+            };
+            lines.glyph(ch, size, baseline, Some(position));
             if let Some(candidate) = &mut positioned {
                 let glyph = baseline
                     .filter(|_| mode != PdfPageTextRenderMode::Invisible)
@@ -148,57 +248,130 @@ pub(super) fn extract(
                 }
             }
         }
-        Ok((lines, positioned, visible[2] - visible[0]))
+        Ok((lines.finish(), positioned, visible))
     })?;
 
-    if let Some(layout) = positioned
-        .and_then(PositionedPage::rows)
-        .and_then(|page| geometric_layout(&page.rows, &page.source_order, page_width))
-    {
-        return Ok(layout);
+    let positioned = positioned.and_then(PositionedPage::rows);
+    let geometric = positioned
+        .as_ref()
+        .and_then(|page| geometric_layout(&page.rows, &page.source_order, visible[2] - visible[0]));
+    let (located, picture_flow) = geometric.unwrap_or_else(|| {
+        // PDFium's fallback text is left untouched. Accept picture placement
+        // only if each positioned row confirms the same single-column line.
+        let picture_flow = positioned.as_ref().is_some_and(|page| {
+            page.rows.len() == lines.len()
+                && page
+                    .rows
+                    .iter()
+                    .zip(&lines)
+                    .zip(&page.source_order)
+                    .enumerate()
+                    .all(|(index, ((row, line), order))| {
+                        *order == Some(index)
+                            && matches!(row.runs.as_slice(), [run] if run.text == line.text)
+                    })
+        });
+        (paragraph_blocks(lines).collect(), picture_flow)
+    });
+    let picture_slots = if picture_flow {
+        find_picture_slots(&located, visible)
+    } else {
+        Vec::new()
+    };
+    Ok(Layout {
+        blocks: located.into_iter().map(|item| item.block).collect(),
+        picture_slots,
+    })
+}
+
+fn find_picture_slots(blocks: &[LocatedBlock], visible: [f32; 4]) -> Vec<PictureSlot> {
+    if blocks.is_empty() {
+        return Vec::new();
     }
-    Ok(paragraphs(lines.finish())
-        .into_iter()
-        .map(Block::Paragraph)
-        .collect())
+    const TEXT_CLEARANCE: f64 = 2.;
+    let crop_top = f64::from(visible[3]);
+    let height = crop_top - f64::from(visible[1]);
+    let mut slots = Vec::new();
+    let mut previous_bottom = 0.;
+    let mut gap_start = 0.;
+    let mut add_gap = |before, start, end| {
+        if start < end {
+            slots.push(PictureSlot {
+                before,
+                raw_y: [crop_top - end, crop_top - start],
+            });
+        }
+    };
+    for (index, item) in blocks.iter().enumerate() {
+        let Some(position) = item.position else {
+            return Vec::new();
+        };
+        let (top, bottom) = (f64::from(position.top), f64::from(position.bottom));
+        if !top.is_finite()
+            || !bottom.is_finite()
+            || top < previous_bottom
+            || top >= bottom
+            || bottom > height
+        {
+            return Vec::new();
+        }
+        add_gap(index, gap_start, top - TEXT_CLEARANCE);
+        previous_bottom = bottom;
+        gap_start = bottom + TEXT_CLEARANCE;
+    }
+    add_gap(blocks.len(), gap_start, height);
+    slots
 }
 
 fn geometric_layout(
     rows: &[Row],
     source_order: &[Option<usize>],
     page_width: f32,
-) -> Option<Vec<Block>> {
+) -> Option<(Vec<LocatedBlock>, bool)> {
     let tables = table::detect(rows, page_width);
     if tables.is_empty() {
-        return Some(
+        return Some((
             columns::order(rows, page_width)?
                 .into_iter()
                 .flat_map(paragraph_blocks)
                 .collect(),
-        );
+            false,
+        ));
     }
 
     let mut blocks = Vec::new();
     let mut next_row = 0;
+    let mut picture_flow = true;
     for TableMatch { range, cells } in tables {
-        append_paragraph_rows(
+        picture_flow &= append_paragraph_rows(
             rows,
             source_order,
             next_row..range.start,
             page_width,
             &mut blocks,
         )?;
-        blocks.push(Block::Table(cells));
+        let position = rows
+            .get(range.clone())?
+            .iter()
+            .map(|row| VerticalSpan {
+                top: row.top,
+                bottom: row.bottom,
+            })
+            .reduce(VerticalSpan::union)?;
+        blocks.push(LocatedBlock {
+            block: Block::Table(cells),
+            position: Some(position),
+        });
         next_row = range.end;
     }
-    append_paragraph_rows(
+    picture_flow &= append_paragraph_rows(
         rows,
         source_order,
         next_row..rows.len(),
         page_width,
         &mut blocks,
     )?;
-    Some(blocks)
+    Some((blocks, picture_flow))
 }
 
 /// A flow starts a fresh paragraph, even when it shares baselines with its neighbors.
@@ -207,12 +380,12 @@ fn append_paragraph_rows(
     source_order: &[Option<usize>],
     range: Range<usize>,
     page_width: f32,
-    blocks: &mut Vec<Block>,
-) -> Option<()> {
+    blocks: &mut Vec<LocatedBlock>,
+) -> Option<bool> {
     let segment = rows.get(range.clone())?;
     if let Some(flows) = columns::order(segment, page_width) {
         blocks.extend(flows.into_iter().flat_map(paragraph_blocks));
-        return Some(());
+        return Some(false);
     }
 
     // Converting another region to a table must not reorder ambiguous prose.
@@ -226,11 +399,14 @@ fn append_paragraph_rows(
         prior = Some(ordinal);
     }
     blocks.extend(paragraph_blocks(segment.iter().map(row_line).collect()));
-    Some(())
+    Some(true)
 }
 
-fn paragraph_blocks(lines: Vec<Line>) -> impl Iterator<Item = Block> {
-    paragraphs(lines).into_iter().map(Block::Paragraph)
+fn paragraph_blocks(lines: Vec<Line>) -> impl Iterator<Item = LocatedBlock> {
+    paragraphs(lines).into_iter().map(|paragraph| LocatedBlock {
+        position: paragraph.position,
+        block: Block::Paragraph(paragraph),
+    })
 }
 
 fn row_line(row: &Row) -> Line {
@@ -242,6 +418,10 @@ fn run_line(row: &Row, run: &Run) -> Line {
         text: run.text.clone(),
         size: run.size,
         baseline: Baseline::new(0., row.baseline, 0.),
+        position: Some(VerticalSpan {
+            top: row.top,
+            bottom: row.bottom,
+        }),
         gap_before: false,
     }
 }
@@ -312,6 +492,7 @@ struct Line {
     text: String,
     size: f32,
     baseline: Option<Baseline>,
+    position: Option<VerticalSpan>,
     gap_before: bool,
 }
 
@@ -322,6 +503,7 @@ struct PageLines {
     pending_whitespace: String,
     sizes: Vec<f32>,
     baseline: Option<Baseline>,
+    position: Option<VerticalSpan>,
     gap_before: bool,
     skipped_glyph: bool,
     last_was_cr: bool,
@@ -346,7 +528,13 @@ impl PageLines {
         self.pending_whitespace.clear();
     }
 
-    fn glyph(&mut self, ch: char, size: f32, baseline: Option<Baseline>) {
+    fn glyph(
+        &mut self,
+        ch: char,
+        size: f32,
+        baseline: Option<Baseline>,
+        position: Option<VerticalSpan>,
+    ) {
         self.last_was_cr = false;
         if self.skipped_glyph {
             // Avoid joining text across clipped content. The skipped text is
@@ -364,6 +552,12 @@ impl PageLines {
             self.sizes.push(size);
         }
         self.baseline = self.baseline.or(baseline);
+        if let Some(position) = position {
+            self.position = Some(
+                self.position
+                    .map_or(position, |previous| previous.union(position)),
+            );
+        }
     }
 
     fn end_line(&mut self) {
@@ -377,12 +571,14 @@ impl PageLines {
                 text: std::mem::take(&mut self.current),
                 size: lower_median(&mut self.sizes).unwrap_or(12.),
                 baseline: self.baseline,
+                position: self.position,
                 gap_before: self.gap_before,
             });
             self.gap_before = false;
         }
         self.sizes.clear();
         self.baseline = None;
+        self.position = None;
         self.skipped_glyph = false;
     }
 
@@ -421,10 +617,15 @@ fn paragraphs(lines: Vec<Line>) -> Vec<Paragraph> {
         {
             paragraph.text.push('\n');
             paragraph.text.push_str(&line.text);
+            paragraph.position = paragraph
+                .position
+                .zip(line.position)
+                .map(|(a, b)| a.union(b));
         } else {
             paragraphs.push(Paragraph {
                 text: line.text,
                 heading,
+                position: line.position,
             });
         }
         prior = Some((line.baseline, line.size));
@@ -448,15 +649,15 @@ mod tests {
     fn keeps_spacing_and_logical_order_without_reusing_hidden_glyphs() {
         let mut lines = PageLines::default();
         lines.whitespace(' ');
-        lines.glyph('Å', 14., None);
+        lines.glyph('Å', 14., None, None);
         lines.whitespace(' ');
         lines.whitespace(' ');
-        lines.glyph('ä', 14., None);
+        lines.glyph('ä', 14., None, None);
         lines.skip_glyph();
-        lines.glyph('ö', 14., None);
+        lines.glyph('ö', 14., None, None);
         lines.whitespace('\r');
         lines.whitespace('\n');
-        lines.glyph('é', 14., None);
+        lines.glyph('é', 14., None, None);
         let paragraphs = paragraphs(lines.finish());
         assert_eq!(paragraphs.len(), 1);
         assert_eq!(paragraphs[0].text, " Å  ä ö\né");
@@ -468,6 +669,7 @@ mod tests {
             text: text.into(),
             size,
             baseline: Baseline::new(0., y, 0.),
+            position: None,
             gap_before: false,
         };
         let paragraphs = paragraphs(vec![
@@ -480,6 +682,86 @@ mod tests {
         assert_eq!(paragraphs[1].text, "First line\nContinuation");
         assert_eq!(paragraphs[2].text, "New paragraph");
     }
+    #[test]
+    fn pictures_follow_vertical_gaps_and_keep_paragraphs_and_tables_whole() {
+        let blocks = vec![
+            LocatedBlock {
+                block: Block::Paragraph(Paragraph {
+                    text: "Two lines\nOne paragraph".into(),
+                    heading: false,
+                    position: None,
+                }),
+                position: Some(VerticalSpan {
+                    top: 30.,
+                    bottom: 60.,
+                }),
+            },
+            LocatedBlock {
+                block: Block::Table(vec![vec!["Cell".into()]]),
+                position: Some(VerticalSpan {
+                    top: 110.,
+                    bottom: 130.,
+                }),
+            },
+        ];
+        let visible = [50., 100., 350., 300.];
+        let layout = Layout {
+            picture_slots: find_picture_slots(&blocks, visible),
+            blocks: blocks.into_iter().map(|item| item.block).collect(),
+        };
+        assert_eq!(
+            layout.picture_gaps(),
+            [[272., 300.], [192., 238.], [100., 168.]]
+        );
+        let picture = |left, bottom, top| Picture {
+            bounds: [left, bottom, left + 10., top],
+            width: 10,
+            height: 10,
+            png: Vec::new(),
+        };
+        let merged = layout.with_pictures(vec![
+            // Same vertical band, horizontal separation.
+            picture(55., 112., 132.),
+            picture(100., 120., 140.),
+            // Two independent pictures share the gap above the table.
+            picture(55., 195., 210.),
+            picture(55., 220., 235.),
+            // A figure would split the existing multi-line paragraph.
+            picture(55., 245., 260.),
+            // A figure intrudes into the required clearance near that paragraph.
+            picture(55., 230., 239.),
+            picture(55., 280., 295.),
+        ]);
+        assert!(matches!(&merged[0], Block::Picture(pic) if pic.bounds[1] == 280.));
+        assert!(
+            matches!(&merged[1], Block::Paragraph(text) if text.text == "Two lines\nOne paragraph")
+        );
+        assert!(matches!(&merged[2], Block::Picture(pic) if pic.bounds[1] == 220.));
+        assert!(matches!(&merged[3], Block::Picture(pic) if pic.bounds[1] == 195.));
+        assert!(matches!(&merged[4], Block::Table(rows) if rows[0] == ["Cell"]));
+        assert_eq!(merged.len(), 5);
+    }
+
+    #[test]
+    fn pictures_require_ordered_nonempty_text_block_positions() {
+        let text_block = |top, bottom| LocatedBlock {
+            block: Block::Paragraph(Paragraph {
+                text: "Text".into(),
+                heading: false,
+                position: None,
+            }),
+            position: Some(VerticalSpan { top, bottom }),
+        };
+        let visible = [0., 0., 300., 200.];
+        assert!(find_picture_slots(&[], visible).is_empty());
+        assert!(
+            find_picture_slots(&[text_block(60., 80.), text_block(18., 31.)], visible).is_empty()
+        );
+        assert!(
+            find_picture_slots(&[text_block(25., 41.), text_block(40., 65.)], visible).is_empty()
+        );
+    }
+
     #[test]
     fn ambiguous_prose_next_to_a_table_uses_the_original_page_fallback() {
         let run = |text: &str, left| Run {
@@ -510,13 +792,13 @@ mod tests {
             row(vec![run("Later  prose", 40.)], 100.),
         ];
         let source_order = [None, None, None, Some(9)];
-        let blocks = geometric_layout(&rows, &source_order, 500.).unwrap();
+        let (blocks, _) = geometric_layout(&rows, &source_order, 500.).unwrap();
         assert_eq!(blocks.len(), 2);
-        let Block::Table(cells) = &blocks[0] else {
+        let Block::Table(cells) = &blocks[0].block else {
             panic!("expected an editable table")
         };
         assert_eq!(cells[2], ["West", "Red", "Medium"]);
-        let Block::Paragraph(tail) = &blocks[1] else {
+        let Block::Paragraph(tail) = &blocks[1].block else {
             panic!("expected a prose paragraph")
         };
         assert_eq!(tail.text, "Later  prose");

@@ -876,6 +876,7 @@ export function isPdfDocxExportResult(value: unknown): value is PdfDocxExportRes
       reason: isString,
       pageCount: isCount,
       pagesWithoutText: isCount,
+      pictureCount: isCount,
     })
   )
     return false
@@ -885,7 +886,7 @@ export function isPdfDocxExportResult(value: unknown): value is PdfDocxExportRes
     ? typeof result.outputPath === 'string' &&
         /\.docx$/i.test(result.outputPath) &&
         result.pageCount > result.pagesWithoutText
-    : result.outputPath === null
+    : result.outputPath === null && result.pictureCount === 0
 }
 
 function isNullableArrayOfNumbers(value: unknown): value is number[] | null {

@@ -3,6 +3,9 @@ use lopdf::content::{Content, Operation};
 use lopdf::{dictionary, Dictionary, Object, Stream};
 use std::io::Read;
 
+#[path = "docx/pictures.rs"]
+mod pictures;
+
 const HIDDEN: &[u8] = b"Hidden crop marker.";
 
 pub(super) fn run(state: tauri::State<'_, AppState>, dir: &Path, image_only: &Path) {
@@ -42,6 +45,7 @@ pub(super) fn run(state: tauri::State<'_, AppState>, dir: &Path, image_only: &Pa
     assert_eq!(result.output_path, Some(path_string(&output)));
     assert_eq!(result.page_count, 3);
     assert_eq!(result.pages_without_text, 1);
+    assert_eq!(result.picture_count, 0);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -74,6 +78,7 @@ pub(super) fn run(state: tauri::State<'_, AppState>, dir: &Path, image_only: &Pa
         assert!(result.reason.contains("No selectable text"));
         assert_eq!(result.page_count, count);
         assert_eq!(result.pages_without_text, count);
+        assert_eq!(result.picture_count, 0);
         assert!(!refused.exists());
         file::close_document(state.clone(), empty.doc_id).unwrap();
     }
@@ -135,6 +140,7 @@ pub(super) fn run(state: tauri::State<'_, AppState>, dir: &Path, image_only: &Pa
     file::close_document(state.clone(), embedded.doc_id).unwrap();
     file::close_document(state.clone(), opened.doc_id).unwrap();
     check_layout(state.clone(), dir);
+    pictures::run(state.clone(), dir);
     check_searchable_ocr(state, dir);
 }
 
@@ -197,6 +203,7 @@ fn check_layout(state: tauri::State<'_, AppState>, dir: &Path) {
     assert_eq!(result.output_path, Some(path_string(&output)));
     assert_eq!(result.page_count, 4);
     assert_eq!(result.pages_without_text, 1);
+    assert_eq!(result.picture_count, 0);
 
     let xml = docx_document_xml(&fs::read(&output).unwrap());
     let tables = regex::Regex::new(r"(?s)<w:tbl>(.*?)</w:tbl>").unwrap();
@@ -267,6 +274,7 @@ fn check_searchable_ocr(state: tauri::State<'_, AppState>, dir: &Path) {
     assert_eq!(result.output_path, Some(path_string(&output)));
     assert_eq!(result.page_count, 6);
     assert_eq!(result.pages_without_text, 1);
+    assert_eq!(result.picture_count, 0);
     let mut pages = vec![Vec::new()];
     for (_, page_break, text) in docx_paragraphs(&fs::read(&output).unwrap()) {
         if page_break {

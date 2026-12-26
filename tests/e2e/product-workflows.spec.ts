@@ -139,8 +139,8 @@ async function openSample(
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 9,
-                  pdfContractVersion: 10,
+                  commandContractVersion: 10,
+                  pdfContractVersion: 11,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
@@ -1008,7 +1008,9 @@ async function openWordExport(page: Page) {
   await expect(dialog).toContainText(
     'With clear left-to-right text, it tries to read two-column pages left column first and create editable tables from simple aligned rows.'
   )
-  await expect(dialog).toContainText('Images are omitted and complex layouts may be simplified.')
+  await expect(dialog).toContainText(
+    'On simple pages with selectable text and no rotation, separate pictures may be included. Other images are skipped. Complex layouts may change.'
+  )
   await expect(dialog).toContainText(
     'Hidden text layers can be included. Run OCR on scans first. Review the result.'
   )
@@ -1025,13 +1027,16 @@ test('exports a selectable-text PDF to a Word copy', async ({ page }) => {
       reason: '',
       pageCount: 2,
       pagesWithoutText: 0,
+      pictureCount: 2,
     },
   })
   const dialog = await openWordExport(page)
   await dialog.getByRole('button', { name: 'Save Word copy' }).click()
   await expect.poll(() => calls(page, 'export_pdf_to_docx')).toEqual([{ docId: id, outputPath }])
+  await expect(dialog.getByRole('status')).toContainText('Word copy saved.')
+  await expect(dialog).toContainText('Pictures included: 2.')
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(dialog).toHaveCount(0)
-  await expect(page.getByText('Word copy saved.', { exact: true })).toBeVisible()
   await expect
     .poll(() => calls(page, 'plugin:dialog|save'))
     .toMatchObject([{ options: { filters: [{ extensions: ['docx'] }] } }])
@@ -1047,11 +1052,13 @@ test('warns when a Word copy omits textless pages', async ({ page }) => {
       reason: '',
       pageCount: 3,
       pagesWithoutText: 1,
+      pictureCount: 0,
     },
   })
   const dialog = await openWordExport(page)
   await dialog.getByRole('button', { name: 'Save Word copy' }).click()
   await expect(dialog.getByRole('status')).toContainText('Word copy saved.')
+  await expect(dialog).toContainText('Pictures included: 0.')
   await expect(dialog.getByRole('alert')).toContainText('Pages without selectable text: 1.')
   await expect(dialog.getByRole('alert')).toContainText('Run OCR')
   await expect(dialog.getByRole('button', { name: 'Save Word copy' })).toHaveCount(0)
@@ -1068,6 +1075,7 @@ test('reports a scanned PDF as unsupported without claiming a saved copy', async
       reason: 'No selectable text.',
       pageCount: 2,
       pagesWithoutText: 2,
+      pictureCount: 0,
     },
   })
   const dialog = await openWordExport(page)
@@ -1079,12 +1087,28 @@ test('reports a scanned PDF as unsupported without claiming a saved copy', async
 test('a canceled, invalid or failed Word save does not claim success and can be retried', async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 800, height: 400 })
   const outputPath = 'saved.docx'
   await openSample(page, outputPath, {
-    workflowSavePaths: [null, 'not-a-word-file.txt', 'failed.docx', outputPath],
+    workflowSavePaths: [null, 'not-a-word-file.txt', 'failed.docx', 'invalid.docx', outputPath],
     workflowDocxOutcomes: [
       'reject',
-      { supported: true, outputPath, reason: '', pageCount: 1, pagesWithoutText: 0 },
+      {
+        supported: true,
+        outputPath: 'invalid.docx',
+        reason: '',
+        pageCount: 1,
+        pagesWithoutText: 0,
+        pictureCount: -1,
+      },
+      {
+        supported: true,
+        outputPath,
+        reason: '',
+        pageCount: 1,
+        pagesWithoutText: 0,
+        pictureCount: 0,
+      },
     ],
   })
   const dialog = await openWordExport(page)
@@ -1097,12 +1121,25 @@ test('a canceled, invalid or failed Word save does not claim success and can be 
   expect(await calls(page, 'export_pdf_to_docx')).toHaveLength(0)
   await save.click()
   await expect(dialog.getByRole('alert')).toContainText('Could not save the Word copy.')
+  await expect(dialog.getByRole('alert')).toBeFocused()
+  await expect
+    .poll(() =>
+      dialog.getByRole('alert').evaluate(node => {
+        const alert = node.getBoundingClientRect()
+        const body = node.closest('.modal-body')!.getBoundingClientRect()
+        return alert.top >= body.top && alert.bottom <= body.bottom
+      })
+    )
+    .toBe(true)
   await expect(page.getByText('Word copy saved.', { exact: true })).toHaveCount(0)
+  await save.click()
+  await expect(dialog.getByRole('alert')).toContainText('Could not save the Word copy.')
   await save.click()
   await expect
     .poll(() => calls(page, 'export_pdf_to_docx'))
     .toEqual([
       { docId: id, outputPath: 'failed.docx' },
+      { docId: id, outputPath: 'invalid.docx' },
       { docId: id, outputPath },
     ])
   await expect(page.getByText('Word copy saved.', { exact: true })).toBeVisible()
