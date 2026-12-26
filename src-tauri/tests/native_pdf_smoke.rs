@@ -59,6 +59,8 @@ mod rotated_objects;
 mod rotated_overlays;
 #[path = "native_pdf_smoke/searchable_ocr.rs"]
 mod searchable_ocr;
+#[path = "native_pdf_smoke/signature_check.rs"]
+mod signature_check;
 #[path = "native_pdf_smoke/unicode_boxes.rs"]
 mod unicode_boxes;
 #[path = "native_pdf_smoke/unicode_direct.rs"]

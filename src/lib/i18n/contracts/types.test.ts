@@ -67,12 +67,12 @@ describe('i18n types', () => {
   })
 
   it('publishes and enforces i18n contract version compatibility', () => {
-    expect(I18N_CONTRACT_VERSION).toBe(13)
-    expect(() => assertI18nContractVersion(13)).not.toThrow()
-    expect(() => assertI18nContractVersion(12)).toThrow('Boundary contract version mismatch.')
+    expect(I18N_CONTRACT_VERSION).toBe(14)
+    expect(() => assertI18nContractVersion(14)).not.toThrow()
+    expect(() => assertI18nContractVersion(13)).toThrow('Boundary contract version mismatch.')
 
     try {
-      assertI18nContractVersion(12)
+      assertI18nContractVersion(13)
       throw new Error('expected i18n contract assertion to fail')
     } catch (error) {
       expect(error).toMatchObject({
@@ -82,7 +82,7 @@ describe('i18n types', () => {
           sourceCode: 'I18N_CONTRACT_VERSION_MISMATCH',
           boundary: 'i18n',
           expected: I18N_CONTRACT_VERSION,
-          actual: 12,
+          actual: 13,
         },
       })
     }

@@ -75,12 +75,14 @@ import type {
   PdfTagTreeNode,
   PdfTableCsvExportResult,
   PdfDocxExportResult,
+  PdfSignatureInspectionResult,
   RecentFile,
   SearchResult,
   TextBounds,
 } from '../../../../contracts/pdf/types.js'
 import {
   hasShape,
+  hasStrictShape,
   isArrayOf,
   isBoolean,
   isNullableString,
@@ -864,6 +866,38 @@ export function isPdfOptimizationResult(value: unknown): value is PdfOptimizatio
     supported: isBoolean,
     warnings: candidate => isArrayOf(candidate, isString),
   })
+}
+
+export function isPdfSignatureInspectionResult(
+  value: unknown
+): value is PdfSignatureInspectionResult {
+  if (
+    !hasStrictShape(value, {
+      status: isOneOf('unsigned', 'unsupported', 'unavailable', 'failed', 'checked'),
+      signatures: (candidate): candidate is PdfSignatureInspectionResult['signatures'] =>
+        Array.isArray(candidate) &&
+        candidate.length <= 8 &&
+        isArrayOf(candidate, entry =>
+          hasStrictShape(entry, {
+            integrity: isOneOf('valid', 'invalid', 'unsupported'),
+            coverage: isOneOf('entireFile', 'earlierRevision', 'unknown'),
+            certificate: isOneOf('current', 'expired', 'notYetValid', 'unknown'),
+            trust: isOneOf('pinned', 'untrusted', 'notChecked'),
+          })
+        ),
+    })
+  )
+    return false
+  const result = value as unknown as PdfSignatureInspectionResult
+  return result.status === 'checked'
+    ? result.signatures.length >= 1 &&
+        result.signatures.every(entry => {
+          if (entry.integrity === 'valid')
+            return entry.coverage !== 'unknown' && entry.certificate !== 'unknown'
+          if (entry.integrity === 'invalid') return entry.trust === 'notChecked'
+          return entry.certificate === 'unknown' && entry.trust === 'notChecked'
+        })
+    : result.signatures.length === 0
 }
 
 export function isPdfDocxExportResult(value: unknown): value is PdfDocxExportResult {

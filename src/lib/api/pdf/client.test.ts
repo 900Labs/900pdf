@@ -22,6 +22,24 @@ describe('pdf API command client', () => {
     })
   })
 
+  it('inspects signatures with only the requested document ID', async () => {
+    const result = {
+      status: 'checked',
+      signatures: [
+        {
+          integrity: 'valid',
+          coverage: 'earlierRevision',
+          certificate: 'expired',
+          trust: 'untrusted',
+        },
+      ],
+    }
+    const runner = vi.fn(async () => result)
+    const client = createPdfApiClient(runner as ApiCommandRunner)
+    await expect(client.inspectPdfSignatures({ docId: 'doc-1' })).resolves.toEqual(result)
+    expect(runner).toHaveBeenCalledExactlyOnceWith('inspect_pdf_signatures', { docId: 'doc-1' })
+  })
+
   it('passes searchable PDF/A opt-in only when requested', async () => {
     const result = { status: 'compliant', findings: [], outputPath: 'archive.pdf', pageCount: 2 }
     const runner = vi.fn(async (_command: string, _args: unknown) => result)

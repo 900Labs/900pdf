@@ -10,6 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Check supported digital PDF signatures offline with an optional local
+  verifier. Inspect signed bytes, later changes, certificate dates and a
+  configured certificate fingerprint separately.
 - Keep verified visible text selectable in eligible PDF/A-2b copies
   without running OCR. Page artwork stays rasterized.
 - Include isolated logos and figures from supported PDF pages in editable

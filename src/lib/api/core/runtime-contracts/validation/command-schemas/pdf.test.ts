@@ -870,6 +870,92 @@ describe('PDF command schemas', () => {
   })
 })
 
+it('validates bounded signature inspection results without private metadata', () => {
+  const entry = {
+    integrity: 'valid',
+    coverage: 'entireFile',
+    certificate: 'current',
+    trust: 'pinned',
+  }
+  const result = { status: 'checked', signatures: [entry] }
+  expect(PDF_COMMAND_SCHEMAS.inspect_pdf_signatures.args({ docId: 'd1' })).toBe(true)
+  expect(PDF_COMMAND_SCHEMAS.inspect_pdf_signatures.args({ docId: 'd1', path: 'input.pdf' })).toBe(
+    false
+  )
+  expect(PDF_COMMAND_SCHEMAS.inspect_pdf_signatures.args({})).toBe(false)
+  expect(PDF_COMMAND_SCHEMAS.inspect_pdf_signatures.result(result)).toBe(true)
+  expect(
+    PDF_COMMAND_SCHEMAS.inspect_pdf_signatures.result({
+      ...result,
+      signatures: Array(8).fill(entry),
+    })
+  ).toBe(true)
+  expect(
+    PDF_COMMAND_SCHEMAS.inspect_pdf_signatures.result({
+      ...result,
+      signatures: Array(9).fill(entry),
+    })
+  ).toBe(false)
+  expect(PDF_COMMAND_SCHEMAS.inspect_pdf_signatures.result({ ...result, signatures: [] })).toBe(
+    false
+  )
+  for (const status of ['unsigned', 'unsupported', 'unavailable', 'failed']) {
+    expect(PDF_COMMAND_SCHEMAS.inspect_pdf_signatures.result({ status, signatures: [] })).toBe(true)
+    expect(PDF_COMMAND_SCHEMAS.inspect_pdf_signatures.result({ status, signatures: [entry] })).toBe(
+      false
+    )
+  }
+  for (const [field, invalid] of Object.entries({
+    integrity: 'unknown',
+    coverage: 'valid',
+    certificate: 'trusted',
+    trust: 'valid',
+  })) {
+    expect(
+      PDF_COMMAND_SCHEMAS.inspect_pdf_signatures.result({
+        ...result,
+        signatures: [{ ...entry, [field]: invalid }],
+      })
+    ).toBe(false)
+  }
+  expect(
+    PDF_COMMAND_SCHEMAS.inspect_pdf_signatures.result({
+      ...result,
+      signatures: [{ ...entry, signer: 'name' }],
+    })
+  ).toBe(false)
+  expect(PDF_COMMAND_SCHEMAS.inspect_pdf_signatures.result({ ...result, details: 'message' })).toBe(
+    false
+  )
+  for (const inconsistent of [
+    { ...entry, certificate: 'unknown' },
+    { ...entry, coverage: 'unknown' },
+    { ...entry, integrity: 'invalid', trust: 'pinned' },
+    { ...entry, integrity: 'invalid', trust: 'untrusted' },
+    { ...entry, integrity: 'unsupported', certificate: 'unknown', trust: 'pinned' },
+    { ...entry, integrity: 'unsupported', certificate: 'current', trust: 'notChecked' },
+  ]) {
+    expect(
+      PDF_COMMAND_SCHEMAS.inspect_pdf_signatures.result({ ...result, signatures: [inconsistent] })
+    ).toBe(false)
+  }
+  for (const consistent of [
+    { ...entry, integrity: 'valid', trust: 'notChecked' },
+    { ...entry, integrity: 'invalid', trust: 'notChecked' },
+    { ...entry, integrity: 'unsupported', certificate: 'unknown', trust: 'notChecked' },
+  ]) {
+    expect(
+      PDF_COMMAND_SCHEMAS.inspect_pdf_signatures.result({ ...result, signatures: [consistent] })
+    ).toBe(true)
+  }
+  expect(PDF_COMMAND_SCHEMAS.inspect_pdf_signatures.result({ ...result, status: 'other' })).toBe(
+    false
+  )
+  expect(PDF_COMMAND_SCHEMAS.inspect_pdf_signatures.result({ ...result, signatures: null })).toBe(
+    false
+  )
+})
+
 it('validates PDF/A results at each command boundary', () => {
   const checked = { status: 'compliant', findings: [], outputPath: null, pageCount: 2 }
   const issue = { status: 'nonCompliant', findings: ['6.1.3-1'], outputPath: null, pageCount: 2 }

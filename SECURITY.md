@@ -59,11 +59,13 @@ SQLite can create journal files alongside the database. Saves and exports can cr
 
 The password dialogs pass entered text through the WebView and Tauri IPC to native code for opening or saving the PDF. 900PDF does not intentionally write these passwords to SQLite or diagnostic logs. The frontend and native libraries can hold transient copies in process memory, and erasure of those copies is not guaranteed.
 
-The Protect menu writes separate files. The original, local notes and bookmarks remain as they were. Save the intended edits, apply pending redactions and reopen the resulting PDF before protecting it. Removing protection creates a readable copy and can create an unencrypted temporary file in its destination folder. Choose a private destination.
+Password and permission changes in the Protect menu write separate files. The original, local notes and bookmarks remain as they were. Save the intended edits, apply pending redactions and reopen the resulting PDF before protecting it. Removing protection creates a readable copy and can create an unencrypted temporary file in its destination folder. Choose a private destination.
 
 Opening a protected copy requires a password. The owner password allows changes to protection. Printing, copying and modification flags rely on reader cooperation. They cannot prevent a reader from reproducing visible information.
 
-The [optional PDF/A check](docs/PDFA.md) passes a temporary snapshot to a local Java process. Keep Java current and set `JAVA_HOME` only to a trusted installation. The app checks the pinned veraPDF JAR before running it. The interface shows a verdict and rule identifiers. It does not display raw validator output. Both copy modes discard the original text layer and document structure. Optional English OCR can make any visible information searchable again. Apply redactions first and check the new copy before sharing it.
+The [optional PDF/A check](docs/PDFA.md) passes a temporary snapshot to a local Java process. Keep Java current and set `JAVA_HOME` only to a trusted installation. The app checks the pinned veraPDF JAR before running it. The interface shows a verdict and rule identifiers. It does not display raw validator output. All three copy modes rasterize the visible pages and discard the original document structure. Two can add a new text layer from verified text or English OCR. Apply redactions first and check the new copy before sharing it.
+
+The optional [digital signature check](docs/SIGNATURES.md) uses a local JDK and pinned Bouncy Castle libraries. It temporarily stores a snapshot of the saved PDF, signature data and any configured certificate fingerprint in a job folder under app data. A crash or interrupted cleanup can leave copies there. Keep this location private. The app returns status information only. It does not display names, fingerprints or raw verifier output. The check covers the indicated revision only. Certificate dates and an optional exact certificate match cannot establish signer identity, signing time or revocation status.
 
 ### Native access and parsing
 

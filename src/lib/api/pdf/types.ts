@@ -73,6 +73,8 @@ export type {
   PdfTableCsvExportResult,
   PdfDocxExportResult,
   PdfaResult,
+  PdfSignatureInspectionEntry,
+  PdfSignatureInspectionResult,
   PdfaCheckResult,
   PageRange,
   PageRender,

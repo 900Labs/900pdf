@@ -21,6 +21,7 @@ async function openSample(
       let finishOcr: ((value: unknown) => void) | undefined
       let finishSave: ((path: string | null) => void) | undefined
       let finishPdfaCheck: ((result: unknown) => void) | undefined
+      let finishSignatureCheck: ((result: unknown) => void) | undefined
       const savePaths = Array.isArray(results.workflowSavePaths)
         ? [...results.workflowSavePaths]
         : null
@@ -32,6 +33,9 @@ async function openSample(
         : null
       const docxOutcomes = Array.isArray(results.workflowDocxOutcomes)
         ? [...results.workflowDocxOutcomes]
+        : null
+      const signatureOutcomes = Array.isArray(results.workflowSignatureOutcomes)
+        ? [...results.workflowSignatureOutcomes]
         : null
       const pdfaOutcomes = Array.isArray(results.workflowPdfaOutcomes)
         ? [...results.workflowPdfaOutcomes]
@@ -48,6 +52,11 @@ async function openSample(
           if (!finishPdfaCheck) throw new Error('No PDF/A check is pending')
           finishPdfaCheck(result)
           finishPdfaCheck = undefined
+        },
+        workflowFinishSignatureCheck(result: unknown) {
+          if (!finishSignatureCheck) throw new Error('No signature check is pending')
+          finishSignatureCheck(result)
+          finishSignatureCheck = undefined
         },
         workflowNativeEvent(event: string, payload?: unknown) {
           const handler = listeners.get(event)
@@ -119,6 +128,16 @@ async function openSample(
               if (outcome === 'reject') throw new Error('Synthetic export failure')
               return outcome
             }
+            if (command === 'inspect_pdf_signatures' && results.workflowPendingSignatureCheck) {
+              return new Promise(resolve => {
+                finishSignatureCheck = resolve
+              })
+            }
+            if (command === 'inspect_pdf_signatures' && signatureOutcomes) {
+              const outcome = signatureOutcomes.shift()
+              if (outcome === 'reject') throw new Error('Synthetic inspection failure')
+              return outcome
+            }
             if (command === 'check_pdfa' && results.workflowPendingPdfaCheck) {
               return new Promise(resolve => {
                 finishPdfaCheck = resolve
@@ -139,8 +158,8 @@ async function openSample(
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 11,
-                  pdfContractVersion: 12,
+                  commandContractVersion: 12,
+                  pdfContractVersion: 13,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
@@ -1169,6 +1188,153 @@ test('does not export a stale document after switching tabs while the Word picke
     'true'
   )
   expect(await calls(page, 'export_pdf_to_docx')).toHaveLength(0)
+})
+
+async function openSignatureCheck(page: Page) {
+  await page.getByRole('button', { name: 'Protect', exact: true }).hover()
+  await page.getByRole('button', { name: 'Check digital PDF signatures', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Check digital PDF signatures' })
+  await expect(dialog).toBeVisible()
+  return dialog
+}
+
+test('reports signature integrity, later changes, certificate dates and trust independently', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 500 })
+  await openSample(page, null, {
+    inspect_pdf_signatures: {
+      status: 'checked',
+      signatures: [
+        {
+          integrity: 'valid',
+          coverage: 'earlierRevision',
+          certificate: 'expired',
+          trust: 'untrusted',
+        },
+        {
+          integrity: 'invalid',
+          coverage: 'entireFile',
+          certificate: 'notYetValid',
+          trust: 'notChecked',
+        },
+        {
+          integrity: 'unsupported',
+          coverage: 'unknown',
+          certificate: 'unknown',
+          trust: 'notChecked',
+        },
+        { integrity: 'valid', coverage: 'entireFile', certificate: 'current', trust: 'pinned' },
+      ],
+    },
+  })
+  const dialog = await openSignatureCheck(page)
+  await expect.poll(() => calls(page, 'inspect_pdf_signatures')).toEqual([{ docId: id }])
+  await expect(dialog).toContainText('It does not verify identity, revocation or timestamps.')
+  const cards = dialog.locator('ol.results > li')
+  await expect(cards).toHaveCount(4)
+  await expect(cards.nth(0)).toContainText('Signature 1')
+  await expect(cards.nth(0)).toContainText('Valid for the signed revision')
+  await expect(cards.nth(0).getByRole('alert')).toHaveText('The PDF changed after this signature.')
+  await expect(cards.nth(0)).toContainText('Earlier revision')
+  await expect(cards.nth(0)).toContainText('Expired')
+  await expect(cards.nth(0)).toContainText('Does not match the local certificate pin')
+  await expect(cards.nth(1)).toContainText('Invalid')
+  await expect(cards.nth(1)).toContainText('Entire saved file')
+  await expect(cards.nth(1)).toContainText('Not yet valid')
+  await expect(cards.nth(1)).toContainText('Not checked')
+  await expect(cards.nth(2)).toContainText('Unsupported')
+  await expect(cards.nth(2)).toContainText('Not checked')
+  await expect(cards.nth(3)).toContainText('Matches a local certificate pin')
+  await expect(cards.nth(2)).toContainText('Unknown')
+})
+
+for (const [status, message] of [
+  ['unsigned', 'No signed fields found in the saved PDF.'],
+  ['unsupported', 'Cannot check this PDF or signature format.'],
+  ['unavailable', 'Signature checker unavailable.'],
+  ['failed', 'Could not check the digital signatures.'],
+] as const) {
+  test(`reports ${status} signature inspection without a validity claim`, async ({ page }) => {
+    await openSample(page, null, { inspect_pdf_signatures: { status, signatures: [] } })
+    const dialog = await openSignatureCheck(page)
+    await expect(dialog).toContainText(message)
+    await expect(dialog.getByText('Valid for the signed revision')).toHaveCount(0)
+    await expect.poll(() => calls(page, 'inspect_pdf_signatures')).toEqual([{ docId: id }])
+  })
+}
+
+test('treats malformed signature results as a generic failure', async ({ page }) => {
+  await openSample(page, null, {
+    inspect_pdf_signatures: {
+      status: 'checked',
+      signatures: [
+        {
+          integrity: 'valid',
+          coverage: 'entireFile',
+          certificate: 'current',
+          trust: 'pinned',
+          extra: 'private-marker',
+        },
+      ],
+    },
+  })
+  const dialog = await openSignatureCheck(page)
+  await expect(dialog.getByRole('alert')).toHaveText('Could not check the digital signatures.')
+  await expect(dialog).not.toContainText('private-marker')
+  await expect(dialog.getByText('Valid for the signed revision')).toHaveCount(0)
+})
+
+test('rejects a signature result that falsely associates unsupported integrity with a pin', async ({
+  page,
+}) => {
+  await openSample(page, null, {
+    inspect_pdf_signatures: {
+      status: 'checked',
+      signatures: [
+        {
+          integrity: 'unsupported',
+          coverage: 'entireFile',
+          certificate: 'unknown',
+          trust: 'pinned',
+        },
+      ],
+    },
+  })
+  const dialog = await openSignatureCheck(page)
+  await expect(dialog.getByRole('alert')).toHaveText('Could not check the digital signatures.')
+  await expect(dialog.getByText('Matches a local certificate pin')).toHaveCount(0)
+})
+
+test('discards a signature inspection if the source tab changes', async ({ page }) => {
+  await openSample(page, null, { workflowPendingSignatureCheck: true })
+  const dialog = await openSignatureCheck(page)
+  await expect(dialog.getByRole('status')).toContainText('Checking signatures')
+  await expect.poll(() => calls(page, 'inspect_pdf_signatures')).toEqual([{ docId: id }])
+  await page.evaluate(() => {
+    ;(
+      window as Window & { workflowNativeEvent: (event: string, payload: string[]) => void }
+    ).workflowNativeEvent('desktop-open-paths', ['Second.pdf'])
+  })
+  await expect(dialog).toHaveCount(0)
+  await expect(
+    page.getByText('The document changed. Open the signature check again.')
+  ).toBeVisible()
+  await page.evaluate(() => {
+    ;(
+      window as Window & { workflowFinishSignatureCheck: (result: unknown) => void }
+    ).workflowFinishSignatureCheck({
+      status: 'checked',
+      signatures: [
+        { integrity: 'valid', coverage: 'entireFile', certificate: 'current', trust: 'pinned' },
+      ],
+    })
+  })
+  await expect(page.getByRole('tab', { name: 'Second.pdf' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  await expect(page.getByText('Valid for the signed revision')).toHaveCount(0)
 })
 
 async function openPdfa(page: Page) {

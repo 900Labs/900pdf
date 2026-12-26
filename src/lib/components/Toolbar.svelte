@@ -4,6 +4,7 @@
   import SearchablePdf from './toolbar/SearchablePdf.svelte'
   import WordExport from './toolbar/WordExport.svelte'
   import PdfaDialog from './toolbar/PdfaDialog.svelte'
+  import SignatureCheck from './toolbar/SignatureCheck.svelte'
   import PasswordCopy, { type PasswordMode } from './toolbar/PasswordCopy.svelte'
   import type { OpenDocument } from '$lib/domain/document/contracts.js'
   import { save as saveDialog } from '@tauri-apps/plugin-dialog'
@@ -167,7 +168,7 @@
   let pendingOverlayPlacements = $state(0)
   let isOcrRunning = $state<boolean>(false)
   let copyDialog = $state.raw<{
-    mode: 'ocr' | 'docx' | 'pdfa' | PasswordMode | PageEditorMode
+    mode: 'ocr' | 'docx' | 'pdfa' | 'signatureCheck' | PasswordMode | PageEditorMode
     source: Pick<OpenDocument, 'docId' | 'fileName' | 'filePath' | 'pageCount' | 'currentPage'>
     opener: HTMLButtonElement | null
   } | null>(null)
@@ -1082,7 +1083,7 @@
   }
 
   function isPageEditorMode(
-    mode: 'ocr' | 'docx' | 'pdfa' | PasswordMode | PageEditorMode
+    mode: 'ocr' | 'docx' | 'pdfa' | 'signatureCheck' | PasswordMode | PageEditorMode
   ): mode is PageEditorMode {
     return (
       mode === 'add' ||
@@ -1098,14 +1099,14 @@
 
   function openCopyDialog(
     event: MouseEvent,
-    mode: 'ocr' | 'docx' | 'pdfa' | PasswordMode | PageEditorMode
+    mode: 'ocr' | 'docx' | 'pdfa' | 'signatureCheck' | PasswordMode | PageEditorMode
   ): void {
     const active = documentStore.activeDocument
     if (
       !active ||
       isOcrRunning ||
       copyDialog ||
-      ((mode === 'docx' || mode === 'pdfa') && isExporting)
+      ((mode === 'docx' || mode === 'pdfa' || mode === 'signatureCheck') && isExporting)
     )
       return
     if (isPageEditorMode(mode)) {
@@ -1555,6 +1556,14 @@
           <button
             class="menu-action"
             aria-haspopup="dialog"
+            onclick={event => openCopyDialog(event, 'signatureCheck')}
+            disabled={!hasDoc || isOcrRunning || isExporting || !!copyDialog}
+          >
+            {t('toolbar.signatureCheck.title')}
+          </button>
+          <button
+            class="menu-action"
+            aria-haspopup="dialog"
             onclick={event => openCopyDialog(event, encrypted ? 'change' : 'protect')}
             disabled={!hasDoc || isOcrRunning || !!copyDialog}
           >
@@ -1902,6 +1911,13 @@
     opener={copyDialog.opener}
     parsePages={parseStrictPageList}
     onclose={() => (copyDialog = null)}
+  />
+{:else if copyDialog?.mode === 'signatureCheck'}
+  <SignatureCheck
+    source={copyDialog.source}
+    opener={copyDialog.opener}
+    onclose={() => (copyDialog = null)}
+    onBusyChange={busy => (isExporting = busy)}
   />
 {:else if copyDialog?.mode === 'pdfa'}
   <PdfaDialog
