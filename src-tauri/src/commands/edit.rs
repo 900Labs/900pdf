@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use image::DynamicImage;
+use lopdf::content::Content;
 use lopdf::{
     dictionary, Dictionary, Document as LopdfDocument, Object as LopdfObject,
     ObjectId as LopdfObjectId, Stream,
@@ -1295,6 +1296,7 @@ const DIRECT_EDIT_FONT_RESOURCE_BASE: &str = "F900PDFDirect";
 const DIRECT_EDIT_MAX_ITEMS: usize = 512;
 const DIRECT_EDIT_MAX_TEXT_BYTES: usize = 8_192;
 const DIRECT_EDIT_MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+const DIRECT_EDIT_MAX_PAGE_CONTENT_BYTES: usize = 8 * 1024 * 1024;
 const DIRECT_EDIT_BOUNDS_TOLERANCE: f64 = 0.5;
 
 #[derive(Clone, Copy)]
@@ -1686,155 +1688,94 @@ fn apply_direct_content_edits_to_copy(
     let mut added_link_annotation_count = 0_u32;
     let mut deleted_link_annotation_count = 0_u32;
 
-    for page_index in 0..page_count {
+    let edited_pages = additions
+        .iter()
+        .map(addition_page_index)
+        .chain(link_deletions.iter().map(|deletion| deletion.page_index))
+        .collect::<BTreeSet<_>>();
+    for page_index in edited_pages {
         let page_number = page_index + 1;
         let page_id = pages.get(&page_number).copied().ok_or_else(|| {
             AppError::PdfEngine(format!("Failed to resolve page {}", page_number))
         })?;
-        let page_box = page_box_for_direct_edit(&document, page_id, page_number)?;
-        for addition in additions
+        let space = objects::PageSpace::for_page(&document, page_id)?;
+        let additions = additions
             .iter()
-            .filter(|addition| addition_page_index(addition) == page_index)
-        {
+            .filter(|addition| addition_page_index(addition) == page_index);
+        let deletions = link_deletions
+            .iter()
+            .filter(|deletion| deletion.page_index == page_index);
+
+        let mut content = String::new();
+        let mut links = Vec::new();
+        for addition in additions {
             validate_direct_bounds_within_page(
                 addition_bounds(addition),
-                page_box,
+                space,
                 "direct edit addition",
             )?;
-        }
-        for deletion in link_deletions
-            .iter()
-            .filter(|deletion| deletion.page_index == page_index)
-        {
-            validate_direct_bounds_within_page(
-                &deletion.bounds,
-                page_box,
-                "direct edit link deletion",
-            )?;
-        }
-
-        let page_has_direct_edits = additions
-            .iter()
-            .any(|addition| addition_page_index(addition) == page_index)
-            || link_deletions
-                .iter()
-                .any(|deletion| deletion.page_index == page_index);
-        let page_has_content_additions = additions.iter().any(|addition| {
-            addition_page_index(addition) == page_index
-                && !matches!(addition, DirectEditAddition::Link { .. })
-        });
-        let page_has_link_additions = additions.iter().any(|addition| {
-            addition_page_index(addition) == page_index
-                && matches!(addition, DirectEditAddition::Link { .. })
-        });
-        let page_has_link_deletions = link_deletions
-            .iter()
-            .any(|deletion| deletion.page_index == page_index);
-
-        if page_has_direct_edits {
-            validate_direct_additions_page_rotation(&document, page_id, page_number)?;
-        }
-
-        if page_has_content_additions {
-            let mut content = String::new();
-
-            for addition in additions
-                .iter()
-                .filter(|addition| addition_page_index(addition) == page_index)
-            {
-                match addition {
-                    DirectEditAddition::TextBox {
-                        bounds,
+            let commands = match addition {
+                DirectEditAddition::TextBox {
+                    bounds,
+                    text,
+                    style,
+                    ..
+                } => match &style.font_path {
+                    Some(path) => embedded_fonts.load(&mut document, path)?.draw(
+                        &mut document,
+                        page_id,
                         text,
+                        bounds,
                         style,
-                        ..
-                    } => {
-                        let bounds = direct_bounds_in_page_space(bounds, page_box);
-                        let commands = match &style.font_path {
-                            Some(path) => embedded_fonts.load(&mut document, path)?.draw(
-                                &mut document,
-                                page_id,
-                                text,
-                                &bounds,
-                                style,
-                            )?,
-                            None => draw_direct_text_box(
-                                &mut document,
-                                page_id,
-                                font_id,
-                                text,
-                                &bounds,
-                                style,
-                            )?,
-                        };
-                        content.push_str(&commands);
-                        added_content_object_count += 1;
+                    )?,
+                    None => {
+                        draw_direct_text_box(&mut document, page_id, font_id, text, bounds, style)?
                     }
-                    DirectEditAddition::Image {
-                        bounds,
-                        image_data,
-                        image_path,
-                        ..
-                    } => {
-                        let bounds = direct_bounds_in_page_space(bounds, page_box);
-                        content.push_str(&draw_direct_image(
-                            &mut document,
-                            page_id,
-                            &mut image_counter,
-                            image_data.as_deref(),
-                            image_path.as_deref(),
-                            &bounds,
-                        )?);
-                        added_content_object_count += 1;
-                    }
-                    DirectEditAddition::Shape {
-                        bounds,
-                        shape,
-                        stroke_color,
-                        fill_color,
-                        line_width,
-                        ..
-                    } => {
-                        let bounds = direct_bounds_in_page_space(bounds, page_box);
-                        content.push_str(&draw_direct_shape(
-                            shape,
-                            &bounds,
-                            stroke_color,
-                            fill_color.as_deref(),
-                            *line_width,
-                        )?);
-                        added_content_object_count += 1;
-                    }
-                    DirectEditAddition::Link { .. } => {}
+                },
+                DirectEditAddition::Image {
+                    bounds,
+                    image_data,
+                    image_path,
+                    ..
+                } => draw_direct_image(
+                    &mut document,
+                    page_id,
+                    &mut image_counter,
+                    image_data.as_deref(),
+                    image_path.as_deref(),
+                    bounds,
+                )?,
+                DirectEditAddition::Shape {
+                    bounds,
+                    shape,
+                    stroke_color,
+                    fill_color,
+                    line_width,
+                    ..
+                } => draw_direct_shape(
+                    shape,
+                    bounds,
+                    stroke_color,
+                    fill_color.as_deref(),
+                    *line_width,
+                )?,
+                DirectEditAddition::Link { bounds, url, .. } => {
+                    links.push((direct_link_rect(space, bounds)?, url));
+                    continue;
                 }
-            }
-
-            if !content.is_empty() {
-                append_direct_content(&mut document, page_id, content.into_bytes())?;
-            }
+            };
+            content.push_str(&commands);
+            added_content_object_count += 1;
         }
-
-        if page_has_link_deletions {
-            deleted_link_annotation_count += delete_matching_link_annotations(
-                &mut document,
-                page_id,
-                page_box,
-                link_deletions
-                    .iter()
-                    .filter(|deletion| deletion.page_index == page_index),
-            )?;
+        if !content.is_empty() {
+            let raw_content = objects::map_insertion_content(space, content.as_bytes())?;
+            append_direct_content(&mut document, page_id, raw_content)?;
         }
-
-        if page_has_link_additions {
-            for addition in additions
-                .iter()
-                .filter(|addition| addition_page_index(addition) == page_index)
-            {
-                if let DirectEditAddition::Link { bounds, url, .. } = addition {
-                    add_link_annotation(&mut document, page_id, page_box, bounds, url)?;
-                    added_link_annotation_count += 1;
-                }
-            }
+        deleted_link_annotation_count +=
+            delete_matching_link_annotations(&mut document, page_id, space, deletions)?;
+        for (rect, url) in links {
+            add_link_annotation(&mut document, page_id, rect, url)?;
+            added_link_annotation_count += 1;
         }
     }
 
@@ -2052,21 +1993,16 @@ fn validate_direct_bounds(bounds: &DirectEditBounds, label: &str) -> AppResult<(
 
 fn validate_direct_bounds_within_page(
     bounds: &DirectEditBounds,
-    page_box: [f64; 4],
+    space: objects::PageSpace,
     label: &str,
 ) -> AppResult<()> {
-    let page_width = page_box[2] - page_box[0];
-    let page_height = page_box[3] - page_box[1];
-    if bounds.x < -DIRECT_EDIT_BOUNDS_TOLERANCE
-        || bounds.y < -DIRECT_EDIT_BOUNDS_TOLERANCE
-        || bounds.x + bounds.width > page_width + DIRECT_EDIT_BOUNDS_TOLERANCE
-        || bounds.y + bounds.height > page_height + DIRECT_EDIT_BOUNDS_TOLERANCE
-    {
+    if !space.fits_display(bounds) {
+        let (width, height) = space.displayed_size();
         return Err(AppError::InvalidInput(format!(
             "{} bounds must fit within page size {} x {}",
             label,
-            fmt(page_width),
-            fmt(page_height)
+            fmt(width),
+            fmt(height)
         )));
     }
     Ok(())
@@ -2135,40 +2071,8 @@ fn validate_direct_url(value: &str) -> AppResult<()> {
     Ok(())
 }
 
-fn page_box_for_direct_edit(
-    document: &LopdfDocument,
-    page_id: LopdfObjectId,
-    _page_number: u32,
-) -> AppResult<[f64; 4]> {
-    Ok(visible_page_box(document, page_id)?.map(f64::from))
-}
-
-fn validate_direct_additions_page_rotation(
-    document: &LopdfDocument,
-    page_id: LopdfObjectId,
-    page_number: u32,
-) -> AppResult<()> {
-    let rotation = page_rotation(document, page_id)?;
-    if rotation != 0 {
-        return Err(AppError::InvalidInput(format!(
-            "Adding content or changing links on rotated page {} requires rotating it back to 0 degrees.",
-            page_number
-        )));
-    }
-    Ok(())
-}
-
-fn direct_bounds_in_page_space(bounds: &DirectEditBounds, page_box: [f64; 4]) -> DirectEditBounds {
-    DirectEditBounds {
-        x: page_box[0] + bounds.x,
-        y: page_box[1] + bounds.y,
-        width: bounds.width,
-        height: bounds.height,
-    }
-}
-
-/// A page's streams execute as one program. Isolate the source graphics
-/// state and end any unfinished path before drawing in page coordinates.
+/// A page's streams execute as one program. Finish the source path while
+/// its saved graphics state is active before drawing in page coordinates.
 fn append_direct_content(
     document: &mut LopdfDocument,
     page_id: LopdfObjectId,
@@ -2188,12 +2092,7 @@ fn append_direct_content(
             _ => return Err(invalid()),
         }
     }
-    for id in &original {
-        document
-            .get_object(*id)
-            .and_then(LopdfObject::as_stream)
-            .map_err(|_| invalid())?;
-    }
+    validate_original_content_state(document, &original)?;
     let stream = |document: &mut LopdfDocument, bytes| {
         LopdfObject::Reference(document.add_object(Stream::new(Dictionary::new(), bytes)))
     };
@@ -2201,7 +2100,7 @@ fn append_direct_content(
     if !original.is_empty() {
         contents.push(stream(document, b"q\n".to_vec()));
         contents.extend(original.into_iter().map(LopdfObject::Reference));
-        contents.push(stream(document, b"\nQ\nn\n".to_vec()));
+        contents.push(stream(document, b"\nn\nQ\n".to_vec()));
     }
     contents.push(stream(document, content));
     document
@@ -2209,6 +2108,102 @@ fn append_direct_content(
         .map_err(|_| invalid())?
         .set("Contents", contents);
     Ok(())
+}
+
+fn validate_original_content_state(
+    document: &LopdfDocument,
+    streams: &[LopdfObjectId],
+) -> AppResult<()> {
+    let mut state = ContentState::default();
+    let mut joined = Vec::new();
+    let mut check_concat = false;
+    let line_break = |ch| matches!(ch, b'\r' | b'\n');
+    for &id in streams {
+        let stream = document
+            .get_object(id)
+            .and_then(LopdfObject::as_stream)
+            .map_err(|_| original_content_error())?;
+        if stream.dict.has(b"F") {
+            return Err(original_content_error());
+        }
+        let bytes = stream
+            .get_plain_content_with_limit(DIRECT_EDIT_MAX_PAGE_CONTENT_BYTES - joined.len())
+            .map_err(|_| original_content_error())?;
+        state.observe(&bytes)?;
+        if let (Some(&last), Some(&first)) = (joined.last(), bytes.first()) {
+            check_concat |= !line_break(last) && !line_break(first);
+        }
+        joined.extend_from_slice(&bytes);
+    }
+    state.require_closed()?;
+
+    // Reject a token or comment across a seam if exact concatenation would
+    // leave open state that per-stream parsing would miss.
+    if check_concat {
+        let mut concatenated = ContentState::default();
+        concatenated.observe(&joined)?;
+        concatenated.require_closed()?;
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct ContentState {
+    saved_graphics: usize,
+    marked_content: usize,
+    text: bool,
+}
+
+impl ContentState {
+    fn observe(&mut self, bytes: &[u8]) -> AppResult<()> {
+        let content = Content::decode_strict(bytes).map_err(|_| original_content_error())?;
+        for op in content.operations {
+            let operands = op.operands.as_slice();
+            match (op.operator.as_str(), operands) {
+                ("q", []) if !self.text => self.saved_graphics += 1,
+                ("Q", []) if !self.text => {
+                    self.saved_graphics = self
+                        .saved_graphics
+                        .checked_sub(1)
+                        .ok_or_else(original_content_error)?
+                }
+                ("BT", []) if !self.text => self.text = true,
+                ("ET", []) if self.text => self.text = false,
+                ("BMC", [LopdfObject::Name(_)])
+                | (
+                    "BDC",
+                    [LopdfObject::Name(_), LopdfObject::Dictionary(_) | LopdfObject::Name(_)],
+                ) => {
+                    self.marked_content += 1;
+                }
+                ("EMC", []) => {
+                    self.marked_content = self
+                        .marked_content
+                        .checked_sub(1)
+                        .ok_or_else(original_content_error)?
+                }
+                ("q" | "Q" | "BT" | "ET" | "BMC" | "BDC" | "EMC", _) => {
+                    return Err(original_content_error())
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn require_closed(self) -> AppResult<()> {
+        // q/Q restores graphics state only. The original source must also
+        // close text and marked content before the new drawing stream starts.
+        if self.saved_graphics == 0 && self.marked_content == 0 && !self.text {
+            Ok(())
+        } else {
+            Err(original_content_error())
+        }
+    }
+}
+
+fn original_content_error() -> AppError {
+    AppError::InvalidInput("Cannot preserve the original page contents.".into())
 }
 
 fn draw_direct_text_box(
@@ -2490,15 +2485,13 @@ fn fit_direct_image_in_bounds(
 fn add_link_annotation(
     document: &mut LopdfDocument,
     page_id: LopdfObjectId,
-    page_box: [f64; 4],
-    bounds: &DirectEditBounds,
+    rect: [f64; 4],
     url: &str,
 ) -> AppResult<()> {
-    let rect = direct_link_rect(bounds, page_box);
     let annotation_id = document.add_object(dictionary! {
         "Type" => "Annot",
         "Subtype" => "Link",
-        "Rect" => rect,
+        "Rect" => pdf_box_object(rect),
         "Border" => vec![0.into(), 0.into(), 0.into()],
         "A" => dictionary! {
             "S" => "URI",
@@ -2514,21 +2507,36 @@ fn add_link_annotation(
 fn delete_matching_link_annotations<'a>(
     document: &mut LopdfDocument,
     page_id: LopdfObjectId,
-    page_box: [f64; 4],
+    space: objects::PageSpace,
     deletions: impl Iterator<Item = &'a DirectEditLinkDeletion>,
 ) -> AppResult<u32> {
+    let deletion_specs = deletions
+        .map(|deletion| {
+            validate_direct_bounds_within_page(
+                &deletion.bounds,
+                space,
+                "direct edit link deletion",
+            )?;
+            Ok((
+                direct_link_rect(space, &deletion.bounds)?,
+                deletion.url.as_deref(),
+            ))
+        })
+        .collect::<AppResult<Vec<_>>>()?;
+    if deletion_specs.is_empty() {
+        return Ok(0);
+    }
     let existing = page_annotations(document, page_id)?;
     if existing.is_empty() {
         return Ok(0);
     }
 
-    let deletion_specs = deletions.collect::<Vec<_>>();
     let mut deleted = 0_u32;
     let mut retained = Vec::<LopdfObject>::with_capacity(existing.len());
 
     for annotation_ref in existing {
-        let should_delete = deletion_specs.iter().any(|deletion| {
-            annotation_matches_link_deletion(document, &annotation_ref, page_box, deletion)
+        let should_delete = deletion_specs.iter().any(|&(rect, url)| {
+            annotation_matches_link_deletion(document, &annotation_ref, rect, url)
         });
         if should_delete {
             deleted += 1;
@@ -2580,15 +2588,10 @@ fn set_page_annotations(
 fn annotation_matches_link_deletion(
     document: &LopdfDocument,
     annotation_ref: &LopdfObject,
-    page_box: [f64; 4],
-    deletion: &DirectEditLinkDeletion,
+    target_rect: [f64; 4],
+    url: Option<&str>,
 ) -> bool {
-    let annotation = match annotation_ref {
-        LopdfObject::Reference(id) => document.get_dictionary(*id).ok(),
-        LopdfObject::Dictionary(dictionary) => Some(dictionary),
-        _ => None,
-    };
-    let Some(annotation) = annotation else {
+    let Some(annotation) = annotation_dictionary(document, annotation_ref) else {
         return false;
     };
 
@@ -2602,24 +2605,25 @@ fn annotation_matches_link_deletion(
         return false;
     }
 
-    let target_rect = direct_link_rect(&deletion.bounds, page_box);
-    let rect_matches = annotation
-        .get(b"Rect")
-        .ok()
-        .and_then(pdf_box_from_object)
-        .map(|rect| rectangles_match(rect, pdf_box_from_object(&target_rect).unwrap()))
-        .unwrap_or(false);
-    if !rect_matches {
+    if !link_annotation_rect(document, annotation)
+        .is_some_and(|rect| rectangles_match(rect, target_rect))
+    {
         return false;
     }
 
-    if let Some(url) = deletion.url.as_deref() {
-        annotation_link_url(annotation)
-            .map(|existing| existing == url.trim())
-            .unwrap_or(false)
-    } else {
-        true
-    }
+    url.is_none_or(|url| {
+        annotation_link_url(annotation).is_some_and(|existing| existing == url.trim())
+    })
+}
+
+fn link_annotation_rect(document: &LopdfDocument, annotation: &Dictionary) -> Option<[f64; 4]> {
+    let [x0, y0, x1, y1] = pdf_box_from_object(annotation.get_deref(b"Rect", document).ok()?)?;
+    [x0, y0, x1, y1].into_iter().all(f64::is_finite).then_some([
+        x0.min(x1),
+        y0.min(y1),
+        x0.max(x1),
+        y0.max(y1),
+    ])
 }
 
 fn annotation_link_url(annotation: &Dictionary) -> Option<String> {
@@ -2641,9 +2645,9 @@ fn rectangles_match(left: [f64; 4], right: [f64; 4]) -> bool {
         .all(|(left, right)| (left - right).abs() <= DIRECT_EDIT_BOUNDS_TOLERANCE)
 }
 
-fn direct_link_rect(bounds: &DirectEditBounds, page_box: [f64; 4]) -> LopdfObject {
-    let bounds = direct_bounds_in_page_space(bounds, page_box);
-    pdf_box_object([
+fn direct_link_rect(space: objects::PageSpace, bounds: &DirectEditBounds) -> AppResult<[f64; 4]> {
+    let bounds = space.bounds_to_raw(bounds)?;
+    Ok([
         bounds.x,
         bounds.y,
         bounds.x + bounds.width,
@@ -2787,12 +2791,7 @@ fn inspect_content_stream_objects(
                         kind: DirectPageObjectKind::Image,
                         page_index,
                         bounds: space
-                            .bounds_to_display(&DirectEditBounds {
-                                x: matrix[4],
-                                y: matrix[5],
-                                width: matrix[0].abs(),
-                                height: matrix[3].abs(),
-                            })
+                            .bounds_to_display(&objects::matrix_bounds(matrix, [1., 1.]))
                             .ok(),
                         label: Some(resource_name),
                         font_name: None,
@@ -2876,20 +2875,16 @@ fn inspect_link_annotation_objects(
         {
             continue;
         }
-        let bounds = annotation
-            .get(b"Rect")
-            .ok()
-            .and_then(pdf_box_from_object)
-            .and_then(|[x0, y0, x1, y1]| {
-                space
-                    .bounds_to_display(&DirectEditBounds {
-                        x: x0.min(x1),
-                        y: y0.min(y1),
-                        width: (x1 - x0).abs(),
-                        height: (y1 - y0).abs(),
-                    })
-                    .ok()
-            });
+        let bounds = link_annotation_rect(document, annotation).and_then(|[x0, y0, x1, y1]| {
+            space
+                .bounds_to_display(&DirectEditBounds {
+                    x: x0,
+                    y: y0,
+                    width: x1 - x0,
+                    height: y1 - y0,
+                })
+                .ok()
+        });
         objects.push(DirectPageObject {
             object_id: None,
             kind: DirectPageObjectKind::Link,
@@ -3192,10 +3187,10 @@ fn validate_split_request(
 mod tests {
     use super::{
         annotation_link_url, apply_crop_margins, apply_direct_content_edits_to_copy,
-        inspect_lopdf_page_objects, rotate_lopdf_pages, validate_contiguous_page_indices,
-        validate_crop_margins, validate_merge_request, validate_split_request, CropMargins,
-        DirectEditAddition, DirectEditBounds, DirectEditLinkDeletion, DirectEditShapeKind,
-        DirectEditTextStyle, DirectPageObjectKind, LopdfSource, PageRange,
+        inspect_lopdf_page_objects, validate_contiguous_page_indices, validate_crop_margins,
+        validate_merge_request, validate_split_request, CropMargins, DirectEditAddition,
+        DirectEditBounds, DirectEditLinkDeletion, DirectEditShapeKind, DirectEditTextStyle,
+        DirectPageObjectKind, LopdfSource, PageRange,
     };
     use crate::utils::error::AppError;
     use lopdf::{dictionary, Document as LopdfDocument, Object as LopdfObject, Stream};
@@ -3558,7 +3553,7 @@ mod tests {
         };
         assert_eq!(raw(ids[0]), b"q\n");
         assert_eq!(raw(ids[1]), data);
-        assert_eq!(raw(ids[2]), b"\nQ\nn\n");
+        assert_eq!(raw(ids[2]), b"\nn\nQ\n");
         assert_eq!(raw(ids[3]), b"q\nQ\n");
         let broken = document.add_object(dictionary! {"Contents" => vec![LopdfObject::Null]});
         assert!(super::append_direct_content(&mut document, broken, vec![]).is_err());
@@ -3882,46 +3877,190 @@ mod tests {
     }
 
     #[test]
-    fn direct_edits_reject_link_only_edits_on_rotated_pages() {
+    fn direct_edits_add_and_delete_links_on_a_rotated_cropped_page() {
         let source = temp_path("pdf");
-        let rotated = temp_path("pdf");
-        let output = temp_path("pdf");
+        let added = temp_path("pdf");
+        let deleted = temp_path("pdf");
         write_blank_pdf(&source);
-        rotate_lopdf_pages(
-            LopdfSource::Path(source.to_str().unwrap()),
-            &[0],
-            90,
-            &rotated,
-        )
-        .expect("test PDF should rotate");
-        fs::rename(&rotated, &source).expect("rotated test PDF should replace source");
-
-        let err = apply_direct_content_edits_to_copy(
+        let mut document = LopdfDocument::load(&source).unwrap();
+        let page_id = document.get_pages()[&1];
+        let page = document.get_dictionary_mut(page_id).unwrap();
+        page.set("Rotate", 90);
+        page.set(
+            "CropBox",
+            vec![20.into(), 30.into(), 270.into(), 240.into()],
+        );
+        document.save(&source).unwrap();
+        let bounds = DirectEditBounds {
+            x: 40.,
+            y: 40.,
+            width: 120.,
+            height: 24.,
+        };
+        let urls = ["https://example.com/first", "https://example.com/second"];
+        let additions = urls.map(|url| DirectEditAddition::Link {
+            page_index: 0,
+            bounds: bounds.clone(),
+            url: url.into(),
+        });
+        let result = apply_direct_content_edits_to_copy(
             LopdfSource::Path(source.to_str().unwrap()),
             1,
-            &[DirectEditAddition::Link {
-                page_index: 0,
-                bounds: DirectEditBounds {
-                    x: 40.0,
-                    y: 40.0,
-                    width: 120.0,
-                    height: 24.0,
-                },
-                url: "https://example.com".to_string(),
-            }],
+            &additions,
             &[],
-            &output,
+            &added,
         )
-        .expect_err("link-only direct edits should reject rotated pages");
+        .unwrap();
+        assert_eq!(result.added_link_annotation_count, 2);
 
-        match err {
-            AppError::InvalidInput(message) => {
-                assert!(message.contains("rotated page"));
-            }
-            other => panic!("unexpected error variant: {other:?}"),
+        let document = LopdfDocument::load(&added).unwrap();
+        let page_id = document.get_pages()[&1];
+        let annotations = super::page_annotations(&document, page_id).unwrap();
+        for annotation in &annotations {
+            let annotation = super::annotation_dictionary(&document, annotation).unwrap();
+            assert_eq!(
+                super::link_annotation_rect(&document, annotation),
+                Some([206., 70., 230., 190.])
+            );
         }
 
-        fs::remove_file(source).expect("source test PDF should be removable");
+        let result = apply_direct_content_edits_to_copy(
+            LopdfSource::Path(added.to_str().unwrap()),
+            1,
+            &[],
+            &[DirectEditLinkDeletion {
+                page_index: 0,
+                bounds,
+                url: Some(urls[0].into()),
+            }],
+            &deleted,
+        )
+        .unwrap();
+        assert_eq!(result.deleted_link_annotation_count, 1);
+        let document = LopdfDocument::load(&deleted).unwrap();
+        let inspection = inspect_lopdf_page_objects(document, uuid::Uuid::nil(), 0).unwrap();
+        assert_eq!(
+            (inspection.page_width, inspection.page_height),
+            (210., 250.)
+        );
+        assert_eq!(inspection.objects.len(), 1);
+        assert_eq!(inspection.objects[0].target.as_deref(), Some(urls[1]));
+        let bounds = inspection.objects[0].bounds.as_ref().unwrap();
+        assert_eq!(
+            (bounds.x, bounds.y, bounds.width, bounds.height),
+            (40., 40., 120., 24.)
+        );
+
+        for path in [source, added, deleted] {
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn insertions_require_balanced_original_content_across_streams() {
+        let source = temp_path("pdf");
+        let output = temp_path("pdf");
+        for (pieces, balanced) in [
+            (
+                &[b"2 0 0 2 0 0 cm q 15 15 10 10 re f".as_slice()][..],
+                false,
+            ),
+            (
+                &[b"Q 2 0 0 2 0 0 cm 15 15 10 10 re f".as_slice()][..],
+                false,
+            ),
+            (&[b"BT 1 0 0 1 10 20 Tm".as_slice()][..], false),
+            (
+                &[b"/Span << /ActualText <FEFF0041> >> BDC".as_slice()][..],
+                false,
+            ),
+            (
+                &[b"q /Span BMC BT\n".as_slice(), b"ET EMC Q".as_slice()][..],
+                true,
+            ),
+            (
+                &[b"q % trailing comment".as_slice(), b"Q".as_slice()][..],
+                false,
+            ),
+        ] {
+            write_blank_pdf(&source);
+            let mut document = LopdfDocument::load(&source).unwrap();
+            let page_id = document.get_pages()[&1];
+            let contents = pieces
+                .iter()
+                .map(|bytes| {
+                    LopdfObject::Reference(
+                        document.add_object(Stream::new(dictionary! {}, bytes.to_vec())),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let page = document.get_dictionary_mut(page_id).unwrap();
+            page.set("Rotate", 90);
+            page.set("Contents", contents);
+            document.save(&source).unwrap();
+            let original = fs::read(&source).unwrap();
+
+            let result = apply_direct_content_edits_to_copy(
+                LopdfSource::Path(source.to_str().unwrap()),
+                1,
+                &[DirectEditAddition::Shape {
+                    page_index: 0,
+                    bounds: DirectEditBounds {
+                        x: 25.,
+                        y: 30.,
+                        width: 15.,
+                        height: 15.,
+                    },
+                    shape: DirectEditShapeKind::Rectangle,
+                    stroke_color: "#000000".into(),
+                    fill_color: Some("#008800".into()),
+                    line_width: 1.,
+                }],
+                &[],
+                &output,
+            );
+            if balanced {
+                assert_eq!(result.unwrap().added_content_object_count, 1);
+                fs::remove_file(&output).unwrap();
+            } else {
+                assert!(
+                    matches!(result, Err(AppError::InvalidInput(message)) if message.contains("original page contents"))
+                );
+                assert!(!output.exists());
+            }
+            assert_eq!(fs::read(&source).unwrap(), original);
+        }
+        fs::remove_file(source).unwrap();
+    }
+
+    #[test]
+    fn insertion_completes_pending_clip_inside_the_original_graphics_scope() {
+        let source = temp_path("pdf");
+        write_blank_pdf(&source);
+        let mut document = LopdfDocument::load(&source).unwrap();
+        let page_id = document.get_pages()[&1];
+        let pending_clip =
+            document.add_object(Stream::new(dictionary! {}, b"0 0 15 15 re W".to_vec()));
+        document
+            .get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Contents", pending_clip);
+        super::append_direct_content(
+            &mut document,
+            page_id,
+            b"q 0 1 0 rg 80 90 14 12 re f Q\n".to_vec(),
+        )
+        .unwrap();
+        let streams = document.get_page_contents(page_id);
+        assert_eq!(streams.len(), 4);
+        assert_eq!(streams[1], pending_clip);
+        let original_end = document
+            .get_object(streams[2])
+            .unwrap()
+            .as_stream()
+            .unwrap();
+        assert_eq!(original_end.content, b"\nn\nQ\n");
+        fs::remove_file(source).unwrap();
     }
 
     #[test]

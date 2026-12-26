@@ -10,6 +10,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Position new text boxes, pictures, shapes and links on cropped and rotated
+  pages. Use the visible page dimensions to set placement and size.
 - Recognize scanned content on selected pages with existing text. An
   optional mask keeps selectable headers and page numbers out of the
   recognition image. Whole-page skipping remains the default.
@@ -70,7 +72,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Compatibility
 
 - Rebuild the desktop backend and frontend together. The command, PDF and
-  localization contracts now use revisions 9, 10 and 10. The runtime protocol
+  localization contracts now use revisions 9, 10 and 11. The runtime protocol
   remains at 1. Earlier desktop manifests are rejected. The new font path
   and object identifier fields are optional.
 

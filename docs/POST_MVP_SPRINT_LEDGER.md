@@ -1188,7 +1188,9 @@ test command with `TMPDIR="$PWD/.tmp"`.
   refuses ambiguous operations. Deleting content is unsuitable for redaction.
 - On cropped and rotated pages, use the lower left of the displayed page
   for existing object positions. Verify saved copies at all four page angles
-  in PDFium and Poppler. Adding new objects still requires an unrotated page.
+  in PDFium and Poppler. Insertions also follow the visible crop. Test
+  upright text and images, shape placement and link destinations at every
+  quarter turn. Check the original document after any refused edit.
 - To replace a supported run with accented text, [select an embeddable
   TrueType font](../README.md#editing-a-page) for that change. A missing
   glyph or a line extending outside the crop stops the save.

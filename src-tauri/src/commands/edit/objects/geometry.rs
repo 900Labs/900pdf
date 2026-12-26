@@ -86,6 +86,16 @@ impl PageSpace {
         }
     }
 
+    pub(super) fn display_to_raw_matrix(self) -> [f64; 6] {
+        let [left, bottom, right, top] = self.crop;
+        match self.rotation {
+            Rotation::None => [1., 0., 0., 1., left, bottom],
+            Rotation::Clockwise => [0., 1., -1., 0., right, bottom],
+            Rotation::HalfTurn => [-1., 0., 0., -1., right, top],
+            Rotation::Counterclockwise => [0., -1., 1., 0., left, top],
+        }
+    }
+
     pub(super) fn fits_raw(self, bounds: &Bounds) -> bool {
         let edges = rect_edges(bounds);
         valid_pdf_edges(edges) && encloses(self.crop, edges)
@@ -112,13 +122,13 @@ impl PageSpace {
         Ok(rect_from_edges(displayed))
     }
 
-    pub(super) fn fits_display(self, bounds: &Bounds) -> bool {
+    pub(in super::super) fn fits_display(self, bounds: &Bounds) -> bool {
         let displayed = rect_edges(bounds);
         let (width, height) = self.displayed_size();
         valid_edges(displayed) && encloses([0., 0., width, height], displayed)
     }
 
-    pub(super) fn bounds_to_raw(self, bounds: &Bounds) -> AppResult<Bounds> {
+    pub(in super::super) fn bounds_to_raw(self, bounds: &Bounds) -> AppResult<Bounds> {
         let displayed = rect_edges(bounds);
         if !valid_edges(displayed) {
             return Err(invalid_object_bounds());
@@ -145,7 +155,7 @@ impl PageSpace {
         Ok(rect_from_edges(raw))
     }
 
-    pub(super) fn bounds_to_editable_raw(self, bounds: &Bounds) -> AppResult<Bounds> {
+    pub(in super::super) fn bounds_to_editable_raw(self, bounds: &Bounds) -> AppResult<Bounds> {
         let bounds = self.bounds_to_raw(bounds)?;
         // Rectangles and images serialize the origin and size as separate PDF
         // real operands. Check the edges implied by those rounded operands.

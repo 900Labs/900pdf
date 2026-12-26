@@ -1,5 +1,13 @@
 <script module lang="ts">
-  export type PageEditorMode = 'add' | 'objects' | 'replace'
+  export type PageEditorMode =
+    | 'add'
+    | 'addImage'
+    | 'addLink'
+    | 'addRectangle'
+    | 'addOval'
+    | 'addLine'
+    | 'objects'
+    | 'replace'
 </script>
 
 <script lang="ts">
@@ -13,6 +21,7 @@
     type PdfDirectEditBounds,
     type PdfDirectPageObject,
     type PdfDirectObjectEdit,
+    type PdfDirectEditAddition,
   } from '$lib/api/pdf/index.js'
   import type { OpenDocument } from '$lib/domain/document/contracts.js'
   import { t } from '$lib/i18n/index.js'
@@ -35,12 +44,26 @@
   }
 
   const { mode, source, opener, onclose }: Props = $props()
+  const isAdding = $derived(mode.startsWith('add'))
+  const isShapeAddition = $derived(
+    mode === 'addRectangle' || mode === 'addOval' || mode === 'addLine'
+  )
   const title = $derived(
     mode === 'add'
       ? t('toolbar.insert.textBox')
-      : mode === 'replace'
-        ? t('toolbar.insert.replaceText')
-        : t('toolbar.insert.inspectObjects')
+      : mode === 'addImage'
+        ? t('toolbar.insert.image')
+        : mode === 'addLink'
+          ? t('toolbar.insert.link')
+          : mode === 'addRectangle'
+            ? t('toolbar.tools.rectangle')
+            : mode === 'addOval'
+              ? t('toolbar.annotate.oval')
+              : mode === 'addLine'
+                ? t('toolbar.insert.line')
+                : mode === 'replace'
+                  ? t('toolbar.insert.replaceText')
+                  : t('toolbar.insert.inspectObjects')
   )
   let pageIndex = $state(untrack(() => source.currentPage - 1))
   let history = $state.raw(emptyEditHistory())
@@ -70,7 +93,22 @@
   let objects = $state.raw<PdfDirectPageObject[]>([])
   let index = $state(0)
   let action = $state<'transform' | 'delete' | 'replace'>('transform')
-  let bounds = $state<PdfDirectEditBounds>({ x: 72, y: 72, width: 240, height: 48 })
+  let bounds = $state<PdfDirectEditBounds>(
+    untrack(() =>
+      mode === 'addImage'
+        ? { x: 72, y: 72, width: 180, height: 120 }
+        : mode === 'addLink'
+          ? { x: 72, y: 72, width: 240, height: 36 }
+          : mode === 'addLine'
+            ? { x: 72, y: 144, width: 180, height: 72 }
+            : mode === 'addRectangle' || mode === 'addOval'
+              ? { x: 72, y: 144, width: 180, height: 96 }
+              : { x: 72, y: 72, width: 240, height: 48 }
+    )
+  )
+  let imagePath = $state<string | null>(null)
+  let linkUrl = $state('')
+  let addBaseline = ''
   let text = $state('')
   let fontPath = $state<string | null>(null)
   let replacementFontPath = $state<string | null>(null)
@@ -138,7 +176,28 @@
   const supportedWithFont = $derived(
     !!replacementFontPath && textBytes <= 8192 && supportedReplacementRun(text)
   )
-  const tooLong = $derived((mode === 'add' || action === 'replace') && textBytes > 8192)
+  const tooLong = $derived(
+    (mode === 'add' || (!isAdding && action === 'replace')) && textBytes > 8192
+  )
+  const normalizedUrl = $derived(linkUrl.trim())
+  const validLink = $derived.by(() => {
+    if (
+      !/^(?:https?:\/\/|mailto:)\S+$/.test(normalizedUrl) ||
+      new TextEncoder().encode(normalizedUrl).byteLength > 2048 ||
+      /\p{Cc}/u.test(normalizedUrl) ||
+      /[\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u.test(normalizedUrl) ||
+      /[\ud800-\udfff]/u.test(normalizedUrl)
+    )
+      return false
+    try {
+      const address = new URL(normalizedUrl)
+      return address.protocol === 'mailto:'
+        ? /^[^@,]+@[^@,]+(?:,[^@,]+@[^@,]+)*$/.test(address.pathname)
+        : !!address.hostname
+    } catch {
+      return false
+    }
+  })
   const maxFontSize = $derived(Math.min(240, bounds.height || 0))
   const validFontSize = $derived(fontSize >= 6 && fontSize <= maxFontSize)
   const fits = $derived(
@@ -151,7 +210,13 @@
   )
   const canSaveForm = $derived.by(() => {
     if (phase !== 'ready' || !page.width || tooLong) return false
-    if (mode === 'add') return !!text.trim() && (ascii || !!fontPath) && fits && validFontSize
+    if (isAdding) {
+      if (!fits) return false
+      if (mode === 'add') return !!text.trim() && (ascii || !!fontPath) && validFontSize
+      if (mode === 'addImage') return !!imagePath
+      if (mode === 'addLink') return validLink
+      return true
+    }
     if (!editable || (mode === 'replace' && !replaceable)) return false
     if (action === 'delete') return true
     if (action === 'replace')
@@ -179,9 +244,9 @@
       fontPath: action === 'replace' ? replacementFontPath : null,
     })
   }
-  const formDirty = $derived(mode !== 'add' && baseline !== '' && formSnapshot() !== baseline)
+  const formDirty = $derived(!isAdding && baseline !== '' && formSnapshot() !== baseline)
   const candidate = $derived.by((): PdfDirectObjectEdit | null => {
-    if (mode === 'add' || !formDirty || !canSaveForm || !object?.objectId) return null
+    if (isAdding || !formDirty || !canSaveForm || !object?.objectId) return null
     const target = { pageIndex, objectId: object.objectId }
     if (action === 'delete') return { ...target, action: 'delete' }
     if (action === 'replace' && object.label)
@@ -199,7 +264,7 @@
     !!candidate && history.edits.size >= MAX_QUEUED_EDITS && !history.edits.has(editKey(candidate))
   )
   const canSave = $derived(
-    mode === 'add'
+    isAdding
       ? canSaveForm
       : phase === 'ready' &&
           !inspectionFailed &&
@@ -232,8 +297,16 @@
     void tick().then(() => confirmOpener?.focus())
   }
 
+  function addSnapshot(): string {
+    return JSON.stringify({ bounds, text, fontPath, fontSize, imagePath, linkUrl })
+  }
+
   function requestClose(): void {
-    if (mode === 'add' ? text.length > 0 : history.edits.size > 0 || formDirty)
+    if (
+      isAdding
+        ? addBaseline !== '' && addSnapshot() !== addBaseline
+        : history.edits.size > 0 || formDirty
+    )
       askDiscard(close, true)
     else close()
   }
@@ -347,14 +420,26 @@
   async function loadPage(objectId?: string): Promise<void> {
     inspectionFailed = false
     try {
-      if (mode === 'add') {
+      if (isAdding) {
         const { width, height } = await getPageDimensions(source.docId, pageIndex)
         if (!current()) return
+        if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+          inspectionFailed = true
+          error = t('toolbar.insert.loadFailed')
+          return
+        }
+        const inset = isShapeAddition ? 1 : 0
+        if (width <= inset * 2 || height <= inset * 2) {
+          inspectionFailed = true
+          error = t('toolbar.insert.boundsError')
+          return
+        }
         page = { width, height }
-        bounds.width = Math.min(bounds.width, width)
-        bounds.height = Math.min(bounds.height, height)
-        bounds.x = Math.min(bounds.x, width - bounds.width)
-        bounds.y = Math.min(bounds.y, height - bounds.height)
+        bounds.width = Math.min(bounds.width, width - inset * 2)
+        bounds.height = Math.min(bounds.height, height - inset * 2)
+        bounds.x = Math.max(inset, Math.min(bounds.x, width - inset - bounds.width))
+        bounds.y = Math.max(inset, Math.min(bounds.y, height - inset - bounds.height))
+        addBaseline = addSnapshot()
         return
       }
       const result = await inspectDirectPageObjects({ docId: source.docId, pageIndex })
@@ -398,7 +483,7 @@
 
   async function chooseFont(): Promise<void> {
     if (phase !== 'ready' || !current()) return
-    const replacing = mode !== 'add'
+    const replacing = !isAdding
     const targetPage = pageIndex
     const targetObject = object?.objectId
     if (replacing && (action !== 'replace' || !targetObject || replacementSizeUnsupported)) return
@@ -430,27 +515,85 @@
     }
   }
 
+  async function chooseImage(): Promise<void> {
+    if (mode !== 'addImage' || phase !== 'ready' || !current()) return
+    phase = 'choosing'
+    error = ''
+    try {
+      const file = await open({
+        multiple: false,
+        directory: false,
+        filters: [{ name: 'PNG / JPEG', extensions: ['png', 'jpg', 'jpeg'] }],
+      })
+      if (!file || !current()) return
+      if (!/\.(?:png|jpe?g)$/i.test(file)) {
+        error = t('toolbar.signing.errorImageType')
+        return
+      }
+      imagePath = file
+    } catch {
+      if (!closed) error = t('toolbar.signing.errorImageType')
+    } finally {
+      if (!closed) phase = 'ready'
+    }
+  }
+
+  function buildAddition(): PdfDirectEditAddition | null {
+    const box = { ...bounds }
+    if (mode === 'add')
+      return {
+        kind: 'textBox',
+        pageIndex,
+        bounds: box,
+        text,
+        style: { fontSize, color: '#111111', ...(fontPath ? { fontPath } : {}) },
+      }
+    else if (mode === 'addImage' && imagePath) {
+      const fileName = imagePath.split(/[\\/]/).pop() || 'image'
+      return {
+        kind: 'image',
+        pageIndex,
+        bounds: box,
+        imageData: null,
+        imagePath,
+        altText: fileName.replace(/\.[^.]+$/, '') || 'image',
+      }
+    } else if (mode === 'addLink')
+      return { kind: 'link', pageIndex, bounds: box, url: normalizedUrl }
+    else if (mode === 'addRectangle' || mode === 'addOval' || mode === 'addLine') {
+      const shape = mode === 'addRectangle' ? 'rectangle' : mode === 'addOval' ? 'ellipse' : 'line'
+      return {
+        kind: 'shape',
+        pageIndex,
+        bounds: box,
+        shape,
+        strokeColor: '#1d4ed8',
+        fillColor: shape === 'line' ? null : '#dbeafe',
+        lineWidth: 2,
+      }
+    } else return null
+  }
+
   async function writeCopy(
     outputPath: string,
-    pendingEdits: PdfDirectObjectEdit[]
+    pendingEdits: PdfDirectObjectEdit[],
+    addition: PdfDirectEditAddition | null
   ): Promise<boolean> {
     const docId = source.docId
-    if (mode === 'add') {
+    if (isAdding) {
+      if (!addition) return false
       const result = await applyDirectContentEdits({
         docId,
         outputPath,
         linkDeletions: [],
-        additions: [
-          {
-            kind: 'textBox',
-            pageIndex,
-            bounds: { ...bounds },
-            text,
-            style: { fontSize, color: '#111111', ...(fontPath ? { fontPath } : {}) },
-          },
-        ],
+        additions: [addition],
       })
-      return !!result.outputPath && result.addedContentObjectCount === 1
+      return (
+        result.outputPath === outputPath &&
+        (addition.kind === 'link'
+          ? result.addedLinkAnnotationCount === 1
+          : result.addedContentObjectCount === 1)
+      )
     }
     if (!pendingEdits.length || pendingEdits.length > MAX_QUEUED_EDITS) return false
     const result = await applyDirectObjectEdits({ docId, edits: pendingEdits, outputPath })
@@ -464,11 +607,14 @@
     error = ''
     const pending = candidate ? queueEdit(history, candidate) : history
     const pendingEdits = [...pending.edits.values()]
-    const protectedFonts = [...history.edits.values(), ...pendingEdits].flatMap(edit =>
+    const addition = isAdding ? buildAddition() : null
+    if (isAdding && !addition) return
+    const protectedPaths = [...history.edits.values(), ...pendingEdits].flatMap(edit =>
       edit.action === 'replace' && edit.fontPath ? [edit.fontPath] : []
     )
-    if (fontPath) protectedFonts.push(fontPath)
-    if (replacementFontPath) protectedFonts.push(replacementFontPath)
+    if (fontPath) protectedPaths.push(fontPath)
+    if (imagePath) protectedPaths.push(imagePath)
+    if (replacementFontPath) protectedPaths.push(replacementFontPath)
     phase = 'choosing'
     try {
       const outputPath = await save({
@@ -477,12 +623,12 @@
         defaultPath: source.fileName.replace(/\.pdf$/i, '') + '_edited.pdf',
       })
       if (!outputPath || !current()) return
-      if (outputPath === source.filePath || protectedFonts.includes(outputPath)) {
+      if (outputPath === source.filePath || protectedPaths.includes(outputPath)) {
         error = t('security.chooseCopy')
         return
       }
       phase = 'saving'
-      if (!(await writeCopy(outputPath, pendingEdits))) {
+      if (!(await writeCopy(outputPath, pendingEdits, addition))) {
         if (!error) error = t('toolbar.insert.failed')
         return
       }
@@ -512,7 +658,7 @@
     <h2 class="modal-title" id="edit-title">{title}</h2>
   </div>
   <div class="modal-body">
-    {#if mode !== 'add'}
+    {#if !isAdding}
       <fieldset disabled={phase !== 'ready' || confirmDiscard} class="page-chooser">
         <label for="edit-page">{t('toolbar.pageLabel')}</label>
         <input
@@ -581,7 +727,41 @@
           <p class="hint" class:problem={!!text && !ascii && !fontPath}>
             {t('toolbar.insert.fontHelp')}
           </p>
-        {:else}
+        {:else if mode === 'addImage'}
+          <div class="font-row">
+            <button
+              type="button"
+              class="toolbar-btn"
+              onclick={chooseImage}
+              aria-describedby="insert-image-help">{t('toolbar.insert.chooseImage')}</button
+            >
+            {#if imagePath}<bdi>{imagePath.split(/[\\/]/).pop()}</bdi>{/if}
+          </div>
+          <p id="insert-image-help" class="hint">{t('toolbar.signing.errorImageType')}</p>
+        {:else if mode === 'addLink'}
+          <label for="insert-link-url">{t('toolbar.insert.linkUrl')}</label>
+          <input
+            id="insert-link-url"
+            type="text"
+            dir="ltr"
+            class="form-input"
+            bind:value={linkUrl}
+            autocomplete="off"
+            spellcheck="false"
+            aria-describedby="insert-link-help"
+            aria-invalid={!!linkUrl && !validLink}
+            onpaste={event => {
+              const pasted = event.clipboardData?.getData('text/plain')
+              if (pasted && /[\r\n\u2028\u2029]/.test(pasted)) {
+                event.preventDefault()
+                error = t('toolbar.insert.linkUrlHelp')
+              }
+            }}
+          />
+          <p id="insert-link-help" class="hint" class:problem={!!linkUrl && !validLink}>
+            {t('toolbar.insert.linkUrlHelp')}
+          </p>
+        {:else if !isAdding}
           <p class="hint">{t('toolbar.insert.editHelp')}</p>
           {#if objects.length}
             <label for="edit-object">{t('toolbar.insert.object')}</label>
@@ -705,7 +885,10 @@
         {#if tooLong}
           <p role="alert">{t('toolbar.signing.text')} · <bdi>{textBytes} / 8192 B (UTF-8)</bdi></p>
         {/if}
-        {#if mode === 'add' || (object?.bounds && action === 'transform' && editable && (mode !== 'replace' || replaceable))}
+        {#if isShapeAddition}<p id="insert-shape-help" class="hint">
+            {t('toolbar.insert.shapeStrokeHelp')}
+          </p>{/if}
+        {#if isAdding || (object?.bounds && action === 'transform' && editable && (mode !== 'replace' || replaceable))}
           <div class="bounds">
             <label
               >X<input
@@ -713,7 +896,8 @@
                 class="form-input"
                 min="0"
                 step="any"
-                disabled={mode !== 'add' && !editable}
+                disabled={!isAdding && !editable}
+                aria-describedby={isShapeAddition ? 'insert-shape-help' : undefined}
                 bind:value={bounds.x}
               /></label
             >
@@ -723,7 +907,8 @@
                 class="form-input"
                 min="0"
                 step="any"
-                disabled={mode !== 'add' && !editable}
+                disabled={!isAdding && !editable}
+                aria-describedby={isShapeAddition ? 'insert-shape-help' : undefined}
                 bind:value={bounds.y}
               /></label
             >
@@ -733,7 +918,8 @@
                 class="form-input"
                 min="0"
                 step="any"
-                disabled={mode !== 'add' && !editable}
+                disabled={!isAdding && !editable}
+                aria-describedby={isShapeAddition ? 'insert-shape-help' : undefined}
                 bind:value={bounds.width}
               /></label
             >
@@ -743,16 +929,17 @@
                 class="form-input"
                 min="0"
                 step="any"
-                disabled={mode !== 'add' && !editable}
+                disabled={!isAdding && !editable}
+                aria-describedby={isShapeAddition ? 'insert-shape-help' : undefined}
                 bind:value={bounds.height}
               /></label
             >
           </div>
-          {#if !fits && (mode === 'add' || editable)}
+          {#if !fits && (isAdding || editable)}
             <p role="alert">{t('toolbar.insert.boundsError')}</p>
           {/if}
         {/if}
-        {#if mode !== 'add'}
+        {#if !isAdding}
           {#if formDirty}
             <p class:problem={!candidate} role="status">
               {candidate ? t('toolbar.insert.unsavedChange') : t('toolbar.insert.invalidChange')}
@@ -774,7 +961,7 @@
         {/if}
       </fieldset>
     {/if}
-    {#if mode !== 'add'}
+    {#if !isAdding}
       <section
         class="change-list"
         aria-label={t('toolbar.insert.queuedChanges', { count: history.edits.size })}

@@ -1,6 +1,5 @@
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
 import {
-  applyDirectContentEdits,
   convertImagesToPdf,
   convertTextFileToPdf,
   exportPagesAsImageBatch,
@@ -10,9 +9,7 @@ import {
   exportTextAsFormat,
   optimizePdfLossless,
   rotatePages,
-  type ApplyDirectContentEditsRequest,
   type PdfImageExportFormat,
-  type PdfDirectEditShapeKind,
   type PdfTextExportFormat,
   type PdfTextPdfInputFormat,
 } from '$lib/api/pdf/index.js'
@@ -76,10 +73,6 @@ export type ToolbarExportActionContext = Pick<
 export type ToolbarRotateActionContext = Pick<
   ToolbarActionContext,
   'documentStore' | 'toastStore' | 't'
->
-export type ToolbarDirectEditActionContext = Pick<
-  ToolbarActionContext,
-  'documentStore' | 'shellStore' | 'toastStore' | 't' | 'isExporting' | 'setExporting'
 >
 export type ToolbarThemeActionContext = Pick<
   ToolbarActionContext,
@@ -470,130 +463,6 @@ export async function convertTextLikeFileToPdf(
     context.setExporting(false)
     context.shellStore.clearLoading('convert-text-to-pdf')
   }
-}
-
-async function runDirectEditCopy(
-  context: ToolbarDirectEditActionContext,
-  request: Omit<ApplyDirectContentEditsRequest, 'docId' | 'outputPath'>,
-  suffix: string,
-  successMessage: string
-): Promise<void> {
-  const activeDoc = context.documentStore.activeDocument
-  if (!activeDoc || context.isExporting()) return
-
-  const outputPath = await promptForOutputPath(
-    context,
-    {
-      filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
-      defaultPath: `${getExportBaseName(activeDoc.fileName)}_${suffix}.pdf`,
-    },
-    'direct content edit'
-  )
-  if (!outputPath) return
-
-  context.setExporting(true)
-  context.shellStore.setLoading('direct-content-edit')
-  try {
-    const result = await applyDirectContentEdits({
-      docId: activeDoc.docId,
-      ...request,
-      outputPath,
-    })
-    const warningSuffix = result.warnings.length > 0 ? ` ${result.warnings[0]}` : ''
-    context.toastStore.toastSuccess(`${successMessage}${warningSuffix}`)
-  } catch (error) {
-    toastApiError(context, error, 'apply direct content edit')
-  } finally {
-    context.setExporting(false)
-    context.shellStore.clearLoading('direct-content-edit')
-  }
-}
-
-export async function addDirectShapeToCurrentPage(
-  context: ToolbarDirectEditActionContext,
-  shape: PdfDirectEditShapeKind
-): Promise<void> {
-  await runDirectEditCopy(
-    context,
-    {
-      additions: [
-        {
-          kind: 'shape',
-          pageIndex: Math.max(context.documentStore.currentPage - 1, 0),
-          bounds:
-            shape === 'line'
-              ? { x: 72, y: 144, width: 180, height: 72 }
-              : { x: 72, y: 144, width: 180, height: 96 },
-          shape,
-          strokeColor: '#1d4ed8',
-          fillColor: shape === 'line' ? null : '#dbeafe',
-          lineWidth: 2,
-        },
-      ],
-      linkDeletions: [],
-    },
-    `${shape}_object`,
-    'Saved PDF copy with direct shape.'
-  )
-}
-
-export async function addDirectLinkToCurrentPage(
-  context: ToolbarDirectEditActionContext
-): Promise<void> {
-  const url = window.prompt('Link URL (http, https, or mailto)', 'https://example.com')
-  if (!url?.trim()) return
-
-  await runDirectEditCopy(
-    context,
-    {
-      additions: [
-        {
-          kind: 'link',
-          pageIndex: Math.max(context.documentStore.currentPage - 1, 0),
-          bounds: { x: 72, y: 72, width: 240, height: 36 },
-          url: url.trim(),
-        },
-      ],
-      linkDeletions: [],
-    },
-    'link',
-    'Saved PDF copy with link annotation.'
-  )
-}
-
-export async function addDirectImageToCurrentPage(
-  context: ToolbarDirectEditActionContext
-): Promise<void> {
-  if (context.isExporting()) return
-  const selection = await promptForOpenSelection(
-    context,
-    {
-      multiple: false,
-      filters: [{ name: 'Image Files', extensions: ['png', 'jpg', 'jpeg'] }],
-      title: 'Choose PNG or JPEG image',
-    },
-    'direct image insertion'
-  )
-  if (typeof selection !== 'string') return
-
-  await runDirectEditCopy(
-    context,
-    {
-      additions: [
-        {
-          kind: 'image',
-          pageIndex: Math.max(context.documentStore.currentPage - 1, 0),
-          bounds: { x: 72, y: 72, width: 180, height: 120 },
-          imageData: null,
-          imagePath: selection,
-          altText: getPathBaseName(selection),
-        },
-      ],
-      linkDeletions: [],
-    },
-    'image',
-    'Saved PDF copy with direct image.'
-  )
 }
 
 async function rotateCurrentPage(
