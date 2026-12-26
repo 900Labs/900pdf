@@ -98,6 +98,7 @@ describe('api/protocol/envelope contracts', () => {
       fileName: 'doc.pdf',
       fileSize: 1024,
       hasForms: false,
+      hasDigitalSignatures: false,
       isEncrypted: false,
       pdfVersion: '1.7',
     })

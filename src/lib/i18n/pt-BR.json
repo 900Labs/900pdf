@@ -13,6 +13,16 @@
     "dropFilesHere": "Solte os arquivos aqui",
     "dropPdfOnly": "Somente arquivos PDF são aceitos."
   },
+  "signedCopy": {
+    "indicator": "Possível assinatura digital",
+    "warning": "Edições e cópias regravadas podem invalidar assinaturas. Guarde o original e salve as alterações em outra cópia.",
+    "title": "Proteger PDF original",
+    "confirm": "Se esta cópia incluir edições, suas assinaturas podem ser invalidadas. Salve em outro arquivo para manter o original.",
+    "continue": "Continuar",
+    "separate": "Escolha outro arquivo para proteger o original.",
+    "failed": "Não foi possível salvar a cópia. Verifique a origem e escolha outro arquivo.",
+    "sourceChanged": "O documento mudou. Comece novamente."
+  },
   "toolbar": {
     "open": "Abrir arquivo",
     "save": "Salvar",

@@ -31,8 +31,8 @@ for (const missingArrayAt of [false, true]) {
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 12,
-                  pdfContractVersion: 13,
+                  commandContractVersion: 13,
+                  pdfContractVersion: 14,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
@@ -58,6 +58,7 @@ for (const missingArrayAt of [false, true]) {
                   pageCount: 1,
                   fileSize: 1234,
                   hasForms: false,
+                  hasDigitalSignatures: false,
                   isEncrypted: false,
                   pdfVersion: '1.7',
                 }

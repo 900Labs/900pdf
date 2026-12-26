@@ -36,6 +36,7 @@ function createDocumentInfo(docId: string, pageCount = 3) {
     fileName: `${docId}.pdf`,
     fileSize: 100,
     hasForms: false,
+    hasDigitalSignatures: false,
     isEncrypted: false,
     pdfVersion: '1.7',
   }
@@ -86,6 +87,25 @@ describe('documentStore', () => {
     expect(store.activeDocId).toBeNull()
     expect(store.hasDocument).toBe(false)
     expect(ZOOM_PRESETS.length).toBeGreaterThan(0)
+  })
+
+  it('keeps the signed marker attached to each document across tab switches', async () => {
+    mockedOpenFile
+      .mockResolvedValueOnce({ ...createDocumentInfo('signed'), hasDigitalSignatures: true })
+      .mockResolvedValueOnce(createDocumentInfo('plain'))
+    mockedGetRecentFiles.mockResolvedValue([])
+    const { documentStore } = await loadDocumentModule()
+    await documentStore.openDocumentByPath('signed.pdf')
+    await documentStore.openDocumentByPath('plain.pdf')
+    expect(documentStore.documents.get('signed')?.hasDigitalSignatures).toBe(true)
+    expect(documentStore.documents.get('plain')?.hasDigitalSignatures).toBe(false)
+    documentStore.setActiveDocument('signed')
+    expect(documentStore.activeDocId).toBe('signed')
+    expect(documentStore.documents.get(documentStore.activeDocId!)?.hasDigitalSignatures).toBe(true)
+    documentStore.setActiveDocument('plain')
+    expect(documentStore.documents.get(documentStore.activeDocId!)?.hasDigitalSignatures).toBe(
+      false
+    )
   })
 
   it('opens documents, navigates, zooms, and closes active document', async () => {
@@ -206,6 +226,24 @@ describe('documentStore', () => {
 
     documentStore.markClean()
     expect(documentStore.documents.get('doc-1')?.isDirty).toBe(false)
+  })
+
+  it('forwards signed-copy acknowledgement without changing the open source tab', async () => {
+    mockedOpenFile.mockResolvedValueOnce({
+      ...createDocumentInfo('source'),
+      hasDigitalSignatures: true,
+    })
+    mockedGetRecentFiles.mockResolvedValue([])
+    vi.mocked(saveFile).mockResolvedValueOnce('source')
+    vi.mocked(reorderPages).mockResolvedValueOnce(null)
+    const { documentStore } = await loadDocumentModule()
+    await documentStore.openDocumentByPath('source.pdf')
+    await documentStore.saveDocument('source', 'copy.pdf', true)
+    await documentStore.reorderDocument('source', [1, 0, 2], 'reordered.pdf', true)
+    expect(saveFile).toHaveBeenCalledWith('source', 'copy.pdf', true)
+    expect(reorderPages).toHaveBeenCalledWith('source', [1, 0, 2], 'reordered.pdf', true)
+    expect(documentStore.documents.get('source')?.hasDigitalSignatures).toBe(true)
+    expect(documentStore.documents.get('source')?.filePath).toBe('source.pdf')
   })
 
   it('updates only the saved tab when an in-place save changes its ID', async () => {

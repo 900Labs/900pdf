@@ -59,6 +59,10 @@ pub struct DocumentHandle {
     pub path: String,
 
     native: Arc<NativeDocument>,
+    /// Signature protection of the saved bytes that match this content ID.
+    pub(crate) saved_signature_protection: Option<bool>,
+    /// Pins the original stream even if an external process renames its path.
+    pub(crate) saved_source_file: Option<Arc<SavedSourceFile>>,
     /// Standard /ModDate from the verified bytes of this revision, if parsed.
     pub(crate) standard_modification_date: OnceLock<Option<String>>,
     /// Shared across session rekeys; newer interactive searches supersede older ones.
@@ -68,6 +72,11 @@ pub struct DocumentHandle {
 struct NativeDocument {
     id: Uuid,
     worker: Arc<PdfiumWorker>,
+}
+
+pub(crate) struct SavedSourceFile {
+    pub(crate) identity: same_file::Handle,
+    pub(crate) content_id: Uuid,
 }
 
 impl Drop for NativeDocument {
@@ -96,6 +105,8 @@ impl DocumentHandle {
             content_id,
             path: self.path.clone(),
             native: Arc::clone(&self.native),
+            saved_signature_protection: self.saved_signature_protection,
+            saved_source_file: self.saved_source_file.clone(),
             standard_modification_date: OnceLock::new(),
             interactive_search_generation: Arc::clone(&self.interactive_search_generation),
         }
@@ -146,7 +157,7 @@ pub(crate) fn digest_source_file(file: &mut File, path: &Path) -> AppResult<Uuid
     Ok(content_uuid(&hasher.finalize()))
 }
 
-fn content_uuid(digest: &[u8]) -> Uuid {
+pub(crate) fn content_uuid(digest: &[u8]) -> Uuid {
     let mut bytes = [0_u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     bytes[6] = (bytes[6] & 0x0f) | 0x80;
@@ -185,6 +196,11 @@ impl std::fmt::Debug for DocumentHandle {
 #[derive(Clone)]
 pub struct PdfEngine {
     worker: Arc<PdfiumWorker>,
+}
+
+pub(crate) struct SourceInspector {
+    pub(crate) file: fn(&mut File) -> AppResult<(Uuid, bool)>,
+    pub(crate) bytes: fn(&[u8]) -> bool,
 }
 
 impl PdfEngine {
@@ -226,6 +242,15 @@ impl PdfEngine {
     ///   not provided or was incorrect.
     /// - [`AppError::PdfEngine`]    — The file is corrupt or is not a valid PDF.
     pub fn open_document(&self, path: &str, password: Option<&str>) -> AppResult<DocumentHandle> {
+        self.open_document_with_inspection(path, password, None)
+    }
+
+    pub(crate) fn open_document_with_inspection(
+        &self,
+        path: &str,
+        password: Option<&str>,
+        inspector: Option<SourceInspector>,
+    ) -> AppResult<DocumentHandle> {
         // Verify the file exists before asking pdfium to open it, so we can
         // return a more informative FileSystem error instead of a generic
         // pdfium error.
@@ -247,20 +272,43 @@ impl PdfEngine {
         // Hash and load the same opened file. A rename while waiting for the
         // worker must not associate the old file's identity with new content.
         let mut file = open_source_file(file_path)?;
-        let (document_id, source) = if let Some(password) = password {
-            // In pdfium-render 0.8 the streaming API ties a supplied password
-            // to the document lifetime. The owned-byte API needs it only to open.
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes)?;
-            (
-                document_id_from_bytes(&bytes),
-                PdfiumSource::PasswordProtected(bytes, password.to_owned()),
-            )
-        } else {
-            let document_id = digest_source_file(&mut file, file_path)?;
-            file.rewind()?;
-            (document_id, PdfiumSource::File(file))
-        };
+        let (document_id, source, saved_signature_protection, saved_source_file) =
+            if let Some(password) = password {
+                // In pdfium-render 0.8 the streaming API ties a supplied password
+                // to the document lifetime. The owned-byte API needs it only to open.
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)?;
+                let protection = inspector.map(|inspect| (inspect.bytes)(&bytes));
+                (
+                    document_id_from_bytes(&bytes),
+                    PdfiumSource::PasswordProtected(bytes, password.to_owned()),
+                    protection,
+                    None,
+                )
+            } else {
+                let (document_id, protection) = match inspector {
+                    Some(inspect) => {
+                        let (id, protect) = (inspect.file)(&mut file)?;
+                        (id, Some(protect))
+                    }
+                    None => (digest_source_file(&mut file, file_path)?, None),
+                };
+                file.rewind()?;
+                let saved_source_file = if protection.is_some() {
+                    Some(Arc::new(SavedSourceFile {
+                        identity: same_file::Handle::from_file(file.try_clone()?)?,
+                        content_id: document_id,
+                    }))
+                } else {
+                    None
+                };
+                (
+                    document_id,
+                    PdfiumSource::File(file),
+                    protection,
+                    saved_source_file,
+                )
+            };
 
         log::debug!("Opening PDF document: {}", path);
 
@@ -271,6 +319,8 @@ impl PdfEngine {
             id: native_id,
             content_id: document_id,
             path: path.to_owned(),
+            saved_signature_protection,
+            saved_source_file,
             standard_modification_date: OnceLock::new(),
             native: Arc::new(NativeDocument {
                 id: native_id,

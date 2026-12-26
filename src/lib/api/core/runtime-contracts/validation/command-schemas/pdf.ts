@@ -234,7 +234,11 @@ export const PDF_COMMAND_SCHEMAS = {
   ),
   save_file: schemaFor<'save_file'>(
     (value): value is ApiCommandArgs<'save_file'> =>
-      hasStrictShape(value, { docId: isString, outputPath: isString }),
+      hasStrictShape(
+        value,
+        { docId: isString, outputPath: isString },
+        { acknowledgeSignatureInvalidation: isBoolean }
+      ),
     isString
   ),
   get_recent_files: schemaFor<'get_recent_files'>(isUndefined, isArrayOfRecentFiles),
@@ -312,7 +316,11 @@ export const PDF_COMMAND_SCHEMAS = {
   ),
   reorder_pages: schemaFor<'reorder_pages'>(
     (value): value is ApiCommandArgs<'reorder_pages'> =>
-      hasStrictShape(value, { docId: isString, newOrder: isArrayOfNumbers, outputPath: isString }),
+      hasStrictShape(
+        value,
+        { docId: isString, newOrder: isArrayOfNumbers, outputPath: isString },
+        { acknowledgeSignatureInvalidation: isBoolean }
+      ),
     (value): value is ApiCommandResult<'reorder_pages'> => value === null || isDocumentInfo(value)
   ),
   extract_pages: schemaFor<'extract_pages'>(

@@ -15,6 +15,7 @@ function mapDocumentInfoToDescriptor(info: DocumentInfo): DocumentDescriptor {
     fileName: info.fileName,
     fileSize: info.fileSize,
     hasForms: info.hasForms,
+    hasDigitalSignatures: info.hasDigitalSignatures,
     isEncrypted: info.isEncrypted,
     pdfVersion: info.pdfVersion,
   }

@@ -88,7 +88,11 @@ export type RunBatchPlanRequest = PdfApiCommandMap['run_batch_plan']['args']
 export interface PdfApiClient {
   openFile(path: string, password?: string): Promise<DocumentInfo>
   closeDocument(docId: string): Promise<void>
-  saveFile(docId: string, outputPath: string): Promise<string>
+  saveFile(
+    docId: string,
+    outputPath: string,
+    acknowledgeSignatureInvalidation?: boolean
+  ): Promise<string>
   getRecentFiles(): Promise<RecentFile[]>
   getOutline(docId: string): Promise<OutlineEntry[]>
   renderPage(docId: string, pageIndex: number, dpi: number): Promise<PageRender>
@@ -107,7 +111,12 @@ export interface PdfApiClient {
   splitPdf(path: string, ranges: PageRange[], outputDir: string): Promise<string[]>
   deletePages(docId: string, pageIndices: number[], outputPath: string): Promise<void>
   rotatePages(request: RotatePagesRequest): Promise<void>
-  reorderPages(docId: string, newOrder: number[], outputPath: string): Promise<DocumentInfo | null>
+  reorderPages(
+    docId: string,
+    newOrder: number[],
+    outputPath: string,
+    acknowledgeSignatureInvalidation?: boolean
+  ): Promise<DocumentInfo | null>
   extractPages(docId: string, pageIndices: number[], outputPath: string): Promise<void>
   duplicatePages(docId: string, pageIndices: number[], outputPath: string): Promise<void>
   insertBlankPages(request: InsertBlankPagesRequest): Promise<void>
@@ -199,7 +208,11 @@ export function createPdfApiClient(runner?: ApiCommandRunner): PdfApiClient {
     closeDocument: createCommandHandler('close_document', (docId: string) => ({ docId }), runner),
     saveFile: createCommandHandler(
       'save_file',
-      (docId: string, outputPath: string) => ({ docId, outputPath }),
+      (docId: string, outputPath: string, acknowledgeSignatureInvalidation?: boolean) => ({
+        docId,
+        outputPath,
+        ...(acknowledgeSignatureInvalidation ? { acknowledgeSignatureInvalidation } : {}),
+      }),
       runner
     ),
     getRecentFiles: createCommandHandler('get_recent_files', () => undefined, runner),
@@ -270,7 +283,17 @@ export function createPdfApiClient(runner?: ApiCommandRunner): PdfApiClient {
     ),
     reorderPages: createCommandHandler(
       'reorder_pages',
-      (docId: string, newOrder: number[], outputPath: string) => ({ docId, newOrder, outputPath }),
+      (
+        docId: string,
+        newOrder: number[],
+        outputPath: string,
+        acknowledgeSignatureInvalidation?: boolean
+      ) => ({
+        docId,
+        newOrder,
+        outputPath,
+        ...(acknowledgeSignatureInvalidation ? { acknowledgeSignatureInvalidation } : {}),
+      }),
       runner
     ),
     extractPages: createCommandHandler(

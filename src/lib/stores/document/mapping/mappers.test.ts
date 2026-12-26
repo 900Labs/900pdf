@@ -16,6 +16,7 @@ describe('document/mappers', () => {
       fileName: 'file.pdf',
       fileSize: 123,
       hasForms: true,
+      hasDigitalSignatures: true,
       isEncrypted: false,
       pdfVersion: '1.7',
     }

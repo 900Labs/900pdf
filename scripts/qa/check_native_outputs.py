@@ -25,8 +25,11 @@ def poppler(*args):
         )
     except subprocess.TimeoutExpired:
         raise ValueError(f"{args[0]} timed out") from None
+    except OSError:
+        raise ValueError(f"Could not run {args[0]}") from None
     if result.returncode:
-        detail = "" if "-opw" in args or "-upw" in args else result.stderr.decode("utf-8", errors="replace").strip()
+        sensitive = args[0] == "pdfsig" or "-opw" in args or "-upw" in args
+        detail = "" if sensitive else result.stderr.decode("utf-8", errors="replace").strip()
         raise ValueError(f"{args[0]} failed ({result.returncode}) {detail}".rstrip())
     return result.stdout
 
@@ -62,6 +65,28 @@ def color_positions(image, matches):
 def bounds(positions):
     xs, ys = zip(*positions)
     return min(xs), min(ys), max(xs), max(ys)
+
+
+def check_signed_copies(directory):
+    source = directory / "signature-save-source.pdf"
+    clean = directory / "signature-save-clean.pdf"
+    annotated = directory / "signature-save-annotated.pdf"
+    reordered = directory / "signature-save-reordered.pdf"
+    require(source.read_bytes() == clean.read_bytes(), "Clean copy changed signed bytes")
+    # Verify the generated signature offline. Keep certificate details out of diagnostics.
+    report = poppler("pdfsig", "-nocert", "-nssdir", directory, clean)
+    require(b"Signature Validation: Signature is Valid" in report and b"Total document signed" in report,
+            "The original signature no longer covers the entire clean copy")
+    labels = ["Signed first page", "Signed second page"]
+    require(page_text(source) == labels, "Signed fixture page text changed")
+    require(page_text(annotated) == labels, "Annotation changed the signed page text")
+    require(page_text(reordered) == labels[::-1], "Reordered pages lost their text or order")
+    for page in (1, 2):
+        before = raster(source, page)
+        require(raster(reordered, 3 - page) == before, "Reordered page artwork changed")
+        require(raster(annotated, page, "-hide-annotations") == before,
+                "Adding a note changed underlying page artwork")
+    print("Signed copy integrity, page order and artwork verified")
 
 
 def check_pdfa(directory):
@@ -1017,7 +1042,9 @@ def check_batch(directory, executable):
 if __name__ == "__main__":
     try:
         directory = Path(sys.argv[1])
-        if sys.argv[2] == "--large-ocr-only":
+        if sys.argv[2] == "--signed-copies-only":
+            check_signed_copies(directory)
+        elif sys.argv[2] == "--large-ocr-only":
             check_large_searchable_ocr(directory)
         else:
             for check in (

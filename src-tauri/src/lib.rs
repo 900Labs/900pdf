@@ -232,7 +232,7 @@ pub fn run() {
             // File operations
             commands::file::open_file,
             commands::file::close_document,
-            commands::file::save_file,
+            commands::file::ipc::save_file,
             commands::file::get_outline,
             commands::file::get_recent_files,
             // Rendering
@@ -267,7 +267,7 @@ pub fn run() {
             commands::edit::split_pdf,
             commands::edit::delete_pages,
             commands::edit::rotate_pages,
-            commands::edit::reorder_pages,
+            commands::edit::ipc::reorder_pages,
             commands::edit::extract_pages,
             commands::edit::duplicate_pages,
             commands::edit::insert_blank_pages,

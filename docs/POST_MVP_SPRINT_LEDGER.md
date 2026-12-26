@@ -1209,6 +1209,10 @@ test command with `TMPDIR="$PWD/.tmp"`.
 - Test against generated signatures, changed content, later revisions,
   malformed ranges, expired certificates and matching or unrelated pins.
   Confirm the source remains unchanged and stale results stay hidden.
+- Keep clean signed copies byte-identical. Protect the original even
+  without the optional checker. Require acknowledgement before writing
+  a reordered or annotated copy. Use Poppler to verify the signature
+  on the clean copy and compare the artwork on changed copies.
 
 ### Sprint 4 · Page edits, Unicode text and languages
 

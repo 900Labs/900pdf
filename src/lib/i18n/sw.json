@@ -13,6 +13,16 @@
     "dropFilesHere": "Dondosha faili hapa",
     "dropPdfOnly": "Faili za PDF pekee ndizo zinazotumika."
   },
+  "signedCopy": {
+    "indicator": "Sahihi ya kidijitali inayowezekana",
+    "warning": "Mabadiliko na nakala zilizoandikwa upya zinaweza kubatilisha sahihi. Hifadhi asili na uweke mabadiliko kwenye nakala tofauti.",
+    "title": "Linda PDF asilia",
+    "confirm": "Ikiwa nakala hii ina mabadiliko, sahihi zake zinaweza kubatilika. Hifadhi kwenye faili tofauti ili kubakiza asili.",
+    "continue": "Endelea",
+    "separate": "Chagua faili tofauti ili kulinda asili.",
+    "failed": "Nakala haikuweza kuhifadhiwa. Kagua chanzo na uchague faili nyingine.",
+    "sourceChanged": "Hati imebadilika. Anza tena."
+  },
   "toolbar": {
     "open": "Fungua Faili",
     "save": "Hifadhi",

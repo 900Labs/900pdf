@@ -32,6 +32,7 @@
   import PageReorder from '$lib/components/PageReorder.svelte'
   import PasswordPrompt from '$lib/components/PasswordPrompt.svelte'
   import FormClosePrompt from '$lib/components/FormClosePrompt.svelte'
+  import SignedCopyConfirm from '$lib/components/SignedCopyConfirm.svelte'
   import {
     getAnnotationHistoryShortcut,
     registerAppShellShortcuts,
@@ -50,6 +51,7 @@
   interface FormCloseRequest {
     docId: string
     fileName: string
+    protectedSource: boolean
     finish: (approved: boolean) => void
   }
 
@@ -60,6 +62,11 @@
   let isDragOver = $state(false)
   let isSaving = $state(false)
   let saveDialogOpen = $state(false)
+  let signedSave = $state.raw<{
+    doc: OpenDocument
+    current: () => boolean
+    dispose: () => void
+  } | null>(null)
   let pageEditorOpen = $state(false)
   let passwordPrompt = $state<PasswordPromptRequest | null>(null)
   let isPasswordSubmitting = $state(false)
@@ -116,47 +123,86 @@
     }
   })
 
-  async function handleSave(): Promise<void> {
-    const doc = documentStore.activeDocument
-    if (!doc || isSaving || saveDialogOpen) return
-
+  function handleSave(): void {
+    const active = documentStore.activeDocument
+    if (!active || isSaving || saveDialogOpen || hasModal || pageEditorOpen) return
+    const doc = { ...active }
     saveDialogOpen = true
+    let changed = false
+    const dispose = documentStore.subscribeActiveDocument(next => {
+      if (next !== doc.docId) changed = true
+    })
+    const current = () =>
+      !destroyed &&
+      !changed &&
+      documentStore.activeDocument?.docId === doc.docId &&
+      documentStore.activeDocument.filePath === doc.filePath
+    if (doc.hasDigitalSignatures) signedSave = { doc, current, dispose }
+    else void saveCopy(doc, false, current, dispose)
+  }
 
-    let outputPath: string | null
+  function cancelSignedSave(): void {
+    signedSave?.dispose()
+    signedSave = null
+    saveDialogOpen = false
+  }
+
+  function confirmSignedSave(): void {
+    const pending = signedSave
+    signedSave = null
+    if (pending) void saveCopy(pending.doc, true, pending.current, pending.dispose)
+  }
+
+  async function saveCopy(
+    doc: OpenDocument,
+    acknowledged: boolean,
+    current: () => boolean,
+    dispose: () => void
+  ): Promise<void> {
     try {
-      outputPath = await saveDialog({
+      if (!current()) {
+        toastStore.toastError(t('signedCopy.sourceChanged'))
+        return
+      }
+      const outputPath = await saveDialog({
         title: t('dialog.saveAs'),
-        defaultPath: doc.filePath,
+        defaultPath: acknowledged
+          ? doc.fileName.replace(/\.pdf$/i, '') + '_copy.pdf'
+          : doc.filePath,
         filters: [{ name: t('dialog.pdfDocuments'), extensions: ['pdf'] }],
       })
-    } catch (err) {
-      // Dialog itself failed (rare, but handle gracefully)
-      console.error('[page] Save dialog error:', err)
+      if (!outputPath) return
+      if (!current()) {
+        toastStore.toastError(t('signedCopy.sourceChanged'))
+        return
+      }
+      if (acknowledged && outputPath === doc.filePath) {
+        toastStore.toastError(t('signedCopy.separate'))
+        return
+      }
+      isSaving = true
+      shellStore.setLoading('save-file')
+      try {
+        if (acknowledged) await documentStore.saveDocument(doc.docId, outputPath, true)
+        else await documentStore.saveDocument(doc.docId, outputPath)
+        toastStore.toastSuccess(t('toolbar.fileSaved'))
+      } catch (err) {
+        const message = acknowledged
+          ? t('signedCopy.failed')
+          : err instanceof ApiError
+            ? `${t('errors.saveFailed')}: ${err.message}`
+            : t('errors.saveFailed')
+        toastStore.toastError(message)
+        if (!acknowledged) console.error('[page] Save failed:', err)
+      } finally {
+        isSaving = false
+        shellStore.clearLoading('save-file')
+      }
+    } catch {
       toastStore.toastError(t('errors.saveDialogFailed'))
-      saveDialogOpen = false
-      return
-    }
-
-    saveDialogOpen = false
-
-    if (!outputPath) return
-
-    isSaving = true
-    shellStore.setLoading('save-file')
-
-    try {
-      await documentStore.saveDocument(doc.docId, outputPath)
-      toastStore.toastSuccess(t('toolbar.fileSaved'))
-    } catch (err) {
-      const message =
-        err instanceof ApiError
-          ? `${t('errors.saveFailed')}: ${err.message}`
-          : t('errors.saveFailed')
-      toastStore.toastError(message)
-      console.error('[page] Save failed:', err)
     } finally {
-      isSaving = false
-      shellStore.clearLoading('save-file')
+      dispose()
+      saveDialogOpen = false
     }
   }
 
@@ -295,7 +341,12 @@
 
   function confirmFormClose(doc: OpenDocument): Promise<boolean> {
     return new Promise(finish => {
-      formClosePrompt = { docId: doc.docId, fileName: doc.fileName || doc.title, finish }
+      formClosePrompt = {
+        docId: doc.docId,
+        fileName: doc.fileName || doc.title,
+        protectedSource: doc.hasDigitalSignatures,
+        finish,
+      }
     })
   }
 
@@ -327,15 +378,18 @@
       toastStore.toastSuccess(t('forms.saveSuccess'))
       finishFormClose(true)
     } catch (error) {
-      console.error('[page] Failed to save form before closing:', error)
-      formCloseError = `${t('errors.saveFailed')} ${toErrorMessage(error)}`
+      if (prompt.protectedSource) formCloseError = t('signedCopy.failed')
+      else {
+        console.error('[page] Failed to save form before closing:', error)
+        formCloseError = `${t('errors.saveFailed')} ${toErrorMessage(error)}`
+      }
     } finally {
       isFormCloseSaving = false
     }
   }
 
   async function closeDocumentFromUi(docId = documentStore.activeDocId): Promise<void> {
-    if (!docId || closeInProgress || hasSaveInProgress(docId)) return
+    if (!docId || closeInProgress || showPageReorder || hasSaveInProgress(docId)) return
     const doc = documentStore.documents.get(docId)
     if (!doc) return
 
@@ -359,7 +413,7 @@
       await cancelNativeClose()
       return
     }
-    if (closeInProgress || hasSaveInProgress()) {
+    if (closeInProgress || showPageReorder || hasSaveInProgress()) {
       await cancelNativeClose()
       return
     }
@@ -641,6 +695,7 @@
 
   onDestroy(() => {
     destroyed = true
+    signedSave?.dispose()
     finishFormClose(false)
     if (passwordPrompt) closePasswordPrompt()
     openQueue.dispose()
@@ -674,6 +729,12 @@
         apply: applyAnnotationHistory,
       }}
     />
+    {#if documentStore.activeDocument?.hasDigitalSignatures}
+      <div class="signed-notice" role="status">
+        <strong>{t('signedCopy.indicator')}</strong>
+        {t('signedCopy.warning')}
+      </div>
+    {/if}
     {#if closeGuardStatus === 'unavailable'}
       <p class="form-editing-unavailable" role="alert">{t('forms.closeGuardUnavailable')}</p>
     {/if}
@@ -778,11 +839,13 @@
   {/if}
 
   {#if showPageReorder && documentStore.activeDocument}
-    <PageReorder
-      docId={documentStore.activeDocument.docId}
-      pageCount={documentStore.activeDocument.pageCount}
-      onClose={() => shellStore.closeModal()}
-    />
+    {#key documentStore.activeDocument.docId}
+      <PageReorder
+        docId={documentStore.activeDocument.docId}
+        pageCount={documentStore.activeDocument.pageCount}
+        onClose={() => shellStore.closeModal()}
+      />
+    {/key}
   {/if}
 
   {#if showBatchQueue}
@@ -811,10 +874,15 @@
   {/if}
 </div>
 
+{#if signedSave}
+  <SignedCopyConfirm onConfirm={confirmSignedSave} onCancel={cancelSignedSave} />
+{/if}
+
 {#if formClosePrompt}
   {#key formClosePrompt.docId}
     <FormClosePrompt
       fileName={formClosePrompt.fileName}
+      protectedSource={formClosePrompt.protectedSource}
       error={formCloseError}
       saving={isFormCloseSaving}
       onCancel={() => finishFormClose(false)}
@@ -825,6 +893,14 @@
 {/if}
 
 <style>
+  .signed-notice {
+    padding: var(--space-2) var(--space-3);
+    border-inline-start: 4px solid var(--text-accent);
+    background: var(--surface-secondary);
+    color: var(--text-primary);
+    font-size: var(--text-sm);
+  }
+
   .app-shell {
     display: grid;
     grid-template-rows: auto auto 1fr;

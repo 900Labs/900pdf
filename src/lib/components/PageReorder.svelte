@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import { open, save } from '@tauri-apps/plugin-dialog'
   import { toApiError } from '$lib/api/core/errors.js'
   import {
@@ -18,6 +18,7 @@
   import { t } from '$lib/i18n/index.js'
   import type { TranslationKey } from '$lib/i18n/index.js'
   import { runModalOperationWorkflow } from './operationWorkflow.js'
+  import SignedCopyConfirm from './SignedCopyConfirm.svelte'
 
   interface Props {
     docId: string
@@ -37,6 +38,28 @@
   let dragSourcePos = $state<number | null>(null)
   let dragOverPos = $state<number | null>(null)
   let error = $state<string | null>(null)
+  let signedReorder = $state(false)
+  const initialDocId = untrack(() => docId)
+  const initialPath = documentStore.activeDocument?.filePath
+  let sourceChanged = false
+
+  onMount(() => {
+    const dispose = documentStore.subscribeActiveDocument(next => {
+      if (next !== initialDocId) sourceChanged = true
+    })
+    return () => {
+      sourceChanged = true
+      dispose()
+    }
+  })
+
+  function sourceCurrent(): boolean {
+    return (
+      !sourceChanged &&
+      documentStore.activeDocument?.docId === initialDocId &&
+      documentStore.activeDocument.filePath === initialPath
+    )
+  }
 
   const selectedCount = $derived(selectedPositions.size)
   const hasSelection = $derived(selectedCount > 0)
@@ -320,10 +343,20 @@
           defaultPath,
         })
         if (!outputPath) return
+        if (!sourceCurrent()) {
+          error = t('signedCopy.sourceChanged')
+          return
+        }
+        if (documentStore.activeDocument?.hasDigitalSignatures && outputPath === initialPath) {
+          error = t('signedCopy.separate')
+          return
+        }
         await run(outputPath)
       },
       onError: err => {
-        error = toApiError(err).message || t(errorKey)
+        error = documentStore.activeDocument?.hasDigitalSignatures
+          ? t('signedCopy.failed')
+          : toApiError(err).message || t(errorKey)
       },
     })
   }
@@ -525,15 +558,29 @@
   }
 
   async function applyReorder(): Promise<void> {
-    if (!canApply) return
+    if (!canApply || !sourceCurrent()) return
+    if (documentStore.activeDocument?.hasDigitalSignatures) {
+      signedReorder = true
+      return
+    }
+    await saveReorder(false)
+  }
 
-    const sourceDocId = docId
+  async function saveReorder(acknowledged: boolean): Promise<void> {
+    signedReorder = false
+    if (!sourceCurrent()) {
+      error = t('signedCopy.sourceChanged')
+      return
+    }
+    const sourceDocId = initialDocId
     const newOrder = [...pageOrder]
     await runSavedPageOperation({
       defaultPath: `${documentStore.activeDocument?.fileName ?? 'document'}_reordered.pdf`,
       errorKey: 'errors.reorderPagesFailed',
       run: async outputPath => {
-        await documentStore.reorderDocument(sourceDocId, newOrder, outputPath)
+        if (acknowledged)
+          await documentStore.reorderDocument(sourceDocId, newOrder, outputPath, true)
+        else await documentStore.reorderDocument(sourceDocId, newOrder, outputPath)
         toastStore.toastSuccess(t('reorder.reorderSuccess'))
         onClose()
       },
@@ -555,6 +602,13 @@
     }
   }
 </script>
+
+{#if signedReorder}
+  <SignedCopyConfirm
+    onConfirm={() => void saveReorder(true)}
+    onCancel={() => (signedReorder = false)}
+  />
+{/if}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div

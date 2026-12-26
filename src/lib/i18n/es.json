@@ -13,6 +13,16 @@
     "dropFilesHere": "Suelta los archivos aquí",
     "dropPdfOnly": "Solo se admiten archivos PDF."
   },
+  "signedCopy": {
+    "indicator": "Posible firma digital",
+    "warning": "Las ediciones y copias reescritas pueden invalidar las firmas. Conserva el original y guarda los cambios en otra copia.",
+    "title": "Proteger PDF original",
+    "confirm": "Si esta copia incluye cambios, sus firmas pueden invalidarse. Guarda en otro archivo para conservar el original.",
+    "continue": "Continuar",
+    "separate": "Elige otro archivo para proteger el original.",
+    "failed": "No se pudo guardar la copia. Comprueba el origen y elige otro archivo.",
+    "sourceChanged": "El documento cambió. Empieza de nuevo."
+  },
   "toolbar": {
     "open": "Abrir archivo",
     "save": "Guardar",

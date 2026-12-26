@@ -114,7 +114,7 @@ export interface PdfApiCommandMap {
     result: void
   }
   save_file: {
-    args: { docId: string; outputPath: string }
+    args: { docId: string; outputPath: string; acknowledgeSignatureInvalidation?: boolean }
     result: string
   }
   get_recent_files: {
@@ -170,7 +170,12 @@ export interface PdfApiCommandMap {
     result: void
   }
   reorder_pages: {
-    args: { docId: string; newOrder: number[]; outputPath: string }
+    args: {
+      docId: string
+      newOrder: number[]
+      outputPath: string
+      acknowledgeSignatureInvalidation?: boolean
+    }
     result: DocumentInfo | null
   }
   extract_pages: {

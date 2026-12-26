@@ -10,6 +10,7 @@ const documentInfo = {
   fileName: 'guide.pdf',
   fileSize: 1024,
   hasForms: false,
+  hasDigitalSignatures: false,
   isEncrypted: false,
   pdfVersion: '1.7',
 } as const
@@ -868,6 +869,22 @@ describe('PDF command schemas', () => {
       })
     ).toBe(false)
   })
+})
+
+it('accepts only explicit boolean signature-invalidation acknowledgement', () => {
+  const save = { docId: 'd1', outputPath: 'copy.pdf' }
+  const reorder = { ...save, newOrder: [1, 0] }
+  for (const [schema, request] of [
+    [PDF_COMMAND_SCHEMAS.save_file, save],
+    [PDF_COMMAND_SCHEMAS.reorder_pages, reorder],
+  ] as const) {
+    expect(schema.args(request)).toBe(true)
+    expect(schema.args({ ...request, acknowledgeSignatureInvalidation: true })).toBe(true)
+    expect(schema.args({ ...request, acknowledgeSignatureInvalidation: false })).toBe(true)
+    for (const bad of [null, 'true', 1, {}])
+      expect(schema.args({ ...request, acknowledgeSignatureInvalidation: bad })).toBe(false)
+    expect(schema.args({ ...request, unexpected: true })).toBe(false)
+  }
 })
 
 it('validates bounded signature inspection results without private metadata', () => {

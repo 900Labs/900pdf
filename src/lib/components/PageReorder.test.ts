@@ -22,9 +22,15 @@ const { pdfApiMocks } = vi.hoisted(() => ({
 const { documentStoreMock } = vi.hoisted(() => ({
   documentStoreMock: {
     reorderDocument: vi.fn(),
+    subscribeActiveDocument: vi.fn((listener: (id: string | null) => void) => {
+      listener('doc-1')
+      return () => {}
+    }),
     activeDocument: {
       docId: 'doc-1',
       fileName: 'source.pdf',
+      filePath: 'source.pdf',
+      hasDigitalSignatures: false,
     },
   },
 }))
@@ -87,6 +93,7 @@ function dispatchDragEvent(target: Element, type: string, sourcePosition: number
 
 beforeEach(() => {
   vi.clearAllMocks()
+  documentStoreMock.activeDocument.hasDigitalSignatures = false
   mockedOpen.mockResolvedValue(null)
   mockedSave.mockResolvedValue('/tmp/out.pdf')
   pdfApiMocks.renderThumbnail.mockResolvedValue('thumbnail')
@@ -106,6 +113,69 @@ afterEach(() => {
 })
 
 describe('PageReorder', () => {
+  it('requires signed-copy confirmation and forwards acknowledgement only after approval', async () => {
+    documentStoreMock.activeDocument.hasDigitalSignatures = true
+    mockedSave.mockResolvedValue('copy.pdf')
+    const component = mount(PageReorder, {
+      target: document.body,
+      props: { docId: 'doc-1', pageCount: 3, onClose: vi.fn() },
+    })
+    await flushPromises()
+    findButton('reorder.apply').click()
+    await tick()
+    expect(document.querySelector('dialog[open]')?.textContent).toContain('signedCopy.confirm')
+    expect(mockedSave).not.toHaveBeenCalled()
+    findButton('dialog.cancel').click()
+    await tick()
+    expect(mockedSave).not.toHaveBeenCalled()
+    findButton('reorder.apply').click()
+    await tick()
+    findButton('signedCopy.continue').click()
+    await flushPromises()
+    expect(documentStoreMock.reorderDocument).toHaveBeenCalledWith(
+      'doc-1',
+      [0, 1, 2],
+      'copy.pdf',
+      true
+    )
+    await unmount(component)
+  })
+
+  it('refuses the signed source path and ignores a picker result after a tab switch', async () => {
+    documentStoreMock.activeDocument.hasDigitalSignatures = true
+    let notify!: (id: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return () => {}
+    })
+    mockedSave.mockResolvedValueOnce('source.pdf')
+    const component = mount(PageReorder, {
+      target: document.body,
+      props: { docId: 'doc-1', pageCount: 3, onClose: vi.fn() },
+    })
+    await flushPromises()
+    findButton('reorder.apply').click()
+    await tick()
+    findButton('signedCopy.continue').click()
+    await flushPromises()
+    expect(document.body.textContent).toContain('signedCopy.separate')
+    expect(documentStoreMock.reorderDocument).not.toHaveBeenCalled()
+    let finish!: (value: string | null) => void
+    mockedSave.mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+    findButton('reorder.apply').click()
+    await tick()
+    findButton('signedCopy.continue').click()
+    await tick()
+    notify('doc-2')
+    notify('doc-1')
+    finish('copy.pdf')
+    await flushPromises()
+    expect(documentStoreMock.reorderDocument).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('signedCopy.sourceChanged')
+    await unmount(component)
+  })
+
   it('applies the selected page order through the document store', async () => {
     const onClose = vi.fn()
     const component = mount(PageReorder, {

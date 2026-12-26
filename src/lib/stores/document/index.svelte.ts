@@ -166,9 +166,17 @@ export class DocumentStore {
     return doc
   }
 
-  async saveDocument(docId: string, outputPath: string): Promise<void> {
+  async saveDocument(
+    docId: string,
+    outputPath: string,
+    acknowledgeSignatureInvalidation?: boolean
+  ): Promise<void> {
     if (this.pendingSaves.has(docId)) throw new Error('Document is already being saved')
-    const result = saveFile(docId, outputPath).then(savedId => {
+    const result = (
+      acknowledgeSignatureInvalidation
+        ? saveFile(docId, outputPath, true)
+        : saveFile(docId, outputPath)
+    ).then(savedId => {
       const current = this.documents.get(docId)
       if (current) {
         this.replaceDocumentTab(docId, { ...current, docId: savedId, isDirty: pending.edited })
@@ -184,9 +192,18 @@ export class DocumentStore {
     }
   }
 
-  async reorderDocument(docId: string, newOrder: number[], outputPath: string): Promise<void> {
+  async reorderDocument(
+    docId: string,
+    newOrder: number[],
+    outputPath: string,
+    acknowledgeSignatureInvalidation?: boolean
+  ): Promise<void> {
     if (this.pendingSaves.has(docId)) throw new Error('Document is already being saved')
-    const result = reorderPages(docId, newOrder, outputPath).then(info => {
+    const result = (
+      acknowledgeSignatureInvalidation
+        ? reorderPages(docId, newOrder, outputPath, true)
+        : reorderPages(docId, newOrder, outputPath)
+    ).then(info => {
       const current = this.documents.get(docId)
       if (current && info) {
         const reorderedPage = newOrder.indexOf(current.currentPage - 1) + 1

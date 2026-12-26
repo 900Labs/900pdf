@@ -192,6 +192,7 @@ export function isDocumentInfo(value: unknown): value is DocumentInfo {
     fileName: isString,
     fileSize: isNumber,
     hasForms: isBoolean,
+    hasDigitalSignatures: isBoolean,
     isEncrypted: isBoolean,
     pdfVersion: isString,
   })
