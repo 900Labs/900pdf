@@ -152,13 +152,11 @@ fn validate_horizontal_show(show: &Operation) -> AppResult<()> {
 }
 
 fn map_embedded_glyphs(basis: [f64; 6], glyphs: &mut [Operation]) -> AppResult<()> {
-    if glyphs.is_empty() || !glyphs.len().is_multiple_of(2) {
+    let (pairs, remainder) = glyphs.as_chunks_mut::<2>();
+    if pairs.is_empty() || !remainder.is_empty() {
         return Err(invalid_placement());
     }
-    for pair in glyphs.chunks_exact_mut(2) {
-        let [matrix, glyph] = pair else {
-            return Err(invalid_placement());
-        };
+    for [matrix, glyph] in pairs {
         map_glyph(basis, matrix, glyph, true)?;
     }
     Ok(())
@@ -275,7 +273,7 @@ fn map_path(space: PageSpace, path: &mut [Operation]) -> AppResult<()> {
         if op.operands.len() != if op.operator == "c" { 6 } else { 2 } {
             return Err(invalid_placement());
         }
-        for pair in op.operands.chunks_exact_mut(2) {
+        for pair in op.operands.as_chunks_mut::<2>().0 {
             let [x, y] = numbers(pair)?;
             if !(0.0..=width).contains(&x) || !(0.0..=height).contains(&y) {
                 return Err(invalid_placement());
