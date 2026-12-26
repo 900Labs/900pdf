@@ -132,7 +132,8 @@ pub(super) fn require_rewrite_permission(
 
 fn source_changed() -> AppError {
     AppError::FileSystem(
-        "Could not check the saved PDF revision. Reopen the document and try again.".into(),
+        "The PDF changed on disk or could not be checked. Reopen the document and try again."
+            .into(),
     )
 }
 
@@ -836,7 +837,8 @@ mod tests {
         assert_eq!(file.stream_position().unwrap(), bytes.len() as u64);
         let replacement = b"Ordinary destination sentinel";
         fs::write(&path, replacement).unwrap();
-        assert!(check_saved_path(&path, id).is_err());
+        let error = check_saved_path(&path, id).unwrap_err();
+        assert!(error.to_string().contains("changed on disk"));
         assert!(!check_saved_path(&path, document_id_from_bytes(replacement)).unwrap());
     }
 
