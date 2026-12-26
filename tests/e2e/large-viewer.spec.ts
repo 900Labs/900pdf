@@ -30,6 +30,7 @@ interface PrintCapture {
 
 type FixtureWindow = Window & {
   fixtureDimensionRequests: number[]
+  fixtureFlattenRequests: Array<Record<string, unknown>>
   fixturePrints: PrintCapture[]
   fixtureAnnotationDeletes: Array<{ docId: string; annotationId: string }>
   fixtureAnnotationReads: string[]
@@ -46,10 +47,11 @@ async function installPdfFixture(
   pageCount: number,
   withOverlays = false,
   rotation = 0,
-  numberedPages = false
+  numberedPages = false,
+  visibleSize?: { width: number; height: number }
 ) {
   await page.addInitScript(
-    ({ pageCount, preview, withOverlays, rotation, numberedPages }) => {
+    ({ pageCount, preview, withOverlays, rotation, numberedPages, visibleSize }) => {
       const dimensionRequests: number[] = []
       const fixturePrints: PrintCapture[] = []
       const docId = 'cb95dea2-1997-4250-b8ac-5e842d490969'
@@ -59,6 +61,7 @@ async function installPdfFixture(
       let opens = 0
       Object.assign(fixture, {
         fixtureDimensionRequests: dimensionRequests,
+        fixtureFlattenRequests: [],
         fixturePrints,
         fixtureAnnotationDeletes: [],
         fixtureAnnotationReads: [],
@@ -105,6 +108,16 @@ async function installPdfFixture(
             } = {}
           ) {
             switch (command) {
+              case 'plugin:dialog|save':
+                return 'flattened.pdf'
+              case 'flatten_pdf':
+                fixture.fixtureFlattenRequests.push(args as Record<string, unknown>)
+                return {
+                  outputPath: 'flattened.pdf',
+                  placementCount: 5,
+                  annotationCount: 1,
+                  pageCount,
+                }
               case 'plugin:dialog|open':
                 return opens++ === 0 ? '/tmp/Synthetic.pdf' : '/tmp/Second.pdf'
               case 'open_file': {
@@ -129,6 +142,7 @@ async function installPdfFixture(
                 }
               case 'get_page_dimensions':
                 if (args.pageIndex !== undefined) dimensionRequests.push(args.pageIndex)
+                if (visibleSize) return visibleSize
                 return rotation % 180 === 90
                   ? { width: 792, height: 612 }
                   : { width: 612, height: 792 }
@@ -315,7 +329,7 @@ async function installPdfFixture(
         },
       })
     },
-    { pageCount, preview: PAGE_PREVIEW, withOverlays, rotation, numberedPages }
+    { pageCount, preview: PAGE_PREVIEW, withOverlays, rotation, numberedPages, visibleSize }
   )
 }
 
@@ -717,6 +731,203 @@ async function drawFreehandStroke(page: Page) {
   await expect(savedStroke).toBeVisible()
   return { savedStroke, x, y }
 }
+
+for (const rotation of [0, 90, 180, 270]) {
+  test(`previews and flattens visible overlays on a cropped page at ${rotation} degrees`, async ({
+    page,
+  }) => {
+    // These dimensions represent an asymmetric crop in displayed points.
+    const dimensions =
+      rotation % 180 === 0 ? { width: 440, height: 620 } : { width: 620, height: 440 }
+    await installPdfFixture(page, 1, false, rotation, false, dimensions)
+    await page.goto('/')
+    await page.locator('.welcome-screen .welcome-open-btn').click()
+    const frame = page.locator('.screen-page-frame').first()
+    await expect(frame.locator('img.page-image')).toBeVisible()
+    await page.getByRole('button', { name: 'Insert', exact: true }).hover()
+    await page.getByRole('button', { name: 'Sign / initials', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Signatures and flattening' })
+    await expect(dialog).toBeVisible()
+    await dialog.locator('#signature-text').fill('Aster')
+    await dialog.getByRole('button', { name: 'Place', exact: true }).first().click()
+    await dialog.locator('#signature-kind').selectOption('initials')
+    await dialog.locator('#signature-text').fill('AS')
+    await dialog.getByRole('button', { name: 'Place', exact: true }).first().click()
+    await dialog.locator('#signature-mode').selectOption('image')
+    await dialog.locator('#signature-kind').selectOption('signature')
+    await dialog.locator('#signature-label').fill('Image mark')
+    await dialog.locator('#signature-image').setInputFiles({
+      name: 'mark.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(PAGE_PREVIEW, 'base64'),
+    })
+    await expect(dialog.getByText('mark.png', { exact: true })).toBeVisible()
+    await dialog.getByRole('button', { name: 'Place', exact: true }).first().click()
+    await dialog.locator('#stamp-text').fill('CHECKED')
+    await dialog.getByRole('button', { name: 'Place stamp', exact: true }).click()
+    await dialog.locator('#watermark-text').fill('DRAFT')
+    await dialog.getByRole('button', { name: 'Place on all pages', exact: true }).click()
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+    const layer = frame.locator('.annotation-layer')
+    for (const value of ['Aster', 'AS', 'CHECKED', 'DRAFT']) {
+      await expect(
+        layer.locator('text').filter({ hasText: new RegExp(`^${value}$`) })
+      ).toBeVisible()
+    }
+    await page.getByRole('button', { name: 'Annotate', exact: true }).focus()
+    await drawFreehandStroke(page)
+    await page.getByRole('button', { name: 'Insert', exact: true }).focus()
+    await page.getByRole('button', { name: 'Insert', exact: true }).hover()
+    await page.getByRole('button', { name: 'Sign / initials', exact: true }).click()
+    const flattenDialog = page.getByRole('dialog', { name: 'Signatures and flattening' })
+    await flattenDialog.getByRole('button', { name: 'Save flattened copy', exact: true }).click()
+    await expect
+      .poll(() => page.evaluate(() => (window as FixtureWindow).fixtureFlattenRequests.length))
+      .toBe(1)
+    const request = await page.evaluate(() => (window as FixtureWindow).fixtureFlattenRequests[0])
+    expect(request.docId).toBe('cb95dea2-1997-4250-b8ac-5e842d490969')
+    expect(request.outputPath).toBe('flattened.pdf')
+    const placements = request.placements as Array<{
+      kind: string
+      text: string | null
+      imageData: string | null
+      pageIndex: number
+      bounds: { x: number; y: number; width: number; height: number }
+    }>
+    expect(placements.map(item => item.kind)).toEqual([
+      'signatureText',
+      'initialsText',
+      'signatureImage',
+      'stamp',
+      'watermark',
+    ])
+    const verifyPreview = async () => {
+      const viewBox = (await layer.getAttribute('viewBox'))!.split(/\s+/).map(Number)
+      for (const placement of placements) {
+        expect(placement.pageIndex).toBe(0)
+        const { x, y, width, height } = placement.bounds
+        expect(x).toBeGreaterThanOrEqual(0)
+        expect(y).toBeGreaterThanOrEqual(0)
+        expect(x + width).toBeLessThanOrEqual(dimensions.width)
+        expect(y + height).toBeLessThanOrEqual(dimensions.height)
+        if (placement.kind === 'signatureImage') {
+          const image = layer.locator('image').first()
+          expect(await image.getAttribute('href')).toBe(placement.imageData)
+          expect(
+            (Number(await image.getAttribute('x')) / viewBox[2]) * dimensions.width
+          ).toBeCloseTo(x, 4)
+          expect(
+            (Number(await image.getAttribute('y')) / viewBox[3]) * dimensions.height
+          ).toBeCloseTo(dimensions.height - y - height, 4)
+          expect(
+            (Number(await image.getAttribute('width')) / viewBox[2]) * dimensions.width
+          ).toBeCloseTo(width, 4)
+          expect(
+            (Number(await image.getAttribute('height')) / viewBox[3]) * dimensions.height
+          ).toBeCloseTo(height, 4)
+          expect(await image.getAttribute('preserveAspectRatio')).toBe('xMidYMid meet')
+          continue
+        }
+        const fontSize =
+          placement.kind === 'watermark'
+            ? Math.max(18, Math.min(height * 0.42, 72))
+            : placement.kind === 'stamp'
+              ? Math.max(10, Math.min(height * 0.38, 34))
+              : Math.max(10, Math.min(height * 0.46, 36))
+        const text = layer.locator('text').filter({ hasText: new RegExp(`^${placement.text}$`) })
+        const previewX = (Number(await text.getAttribute('x')) / viewBox[2]) * dimensions.width
+        const previewY = (Number(await text.getAttribute('y')) / viewBox[3]) * dimensions.height
+        const previewFont =
+          (Number(await text.getAttribute('font-size')) / viewBox[2]) * dimensions.width
+        expect(previewX).toBeCloseTo(x + width / 2, 4)
+        expect(previewY).toBeCloseTo(dimensions.height - y - height / 2 + fontSize * 0.3, 2)
+        expect(previewFont).toBeCloseTo(fontSize, 1)
+        expect(await text.getAttribute('dominant-baseline')).toBe('alphabetic')
+        if (placement.kind === 'stamp') {
+          const border = text.locator('..').locator('rect')
+          expect(
+            (Number(await border.getAttribute('stroke-width')) / viewBox[2]) * dimensions.width
+          ).toBeCloseTo(2, 1)
+        }
+      }
+      const inkWidth = Number(
+        await layer.locator('.annotation-shape polyline').getAttribute('stroke-width')
+      )
+      expect((inkWidth / viewBox[2]) * dimensions.width).toBeCloseTo(1.5, 1)
+      return viewBox
+    }
+    const firstViewBox = await verifyPreview()
+    const zoomInput = page.locator('.zoom-input')
+    await zoomInput.fill('150')
+    await zoomInput.press('Enter')
+    await expect
+      .poll(async () => (await layer.getAttribute('viewBox'))!.split(/\s+/).map(Number)[2])
+      .not.toBe(firstViewBox[2])
+    const viewBox = await verifyPreview()
+    const ink = (
+      request.annotations as Array<{
+        annotationType: string
+        pageIndex: number
+        stroke?: Array<{ x: number; y: number }>
+      }>
+    ).find(item => item.annotationType === 'FreehandDraw')
+    expect(ink?.pageIndex).toBe(0)
+    expect(ink?.stroke?.length).toBeGreaterThan(1)
+    const previewStroke = await layer
+      .locator('.annotation-shape polyline')
+      .evaluate(node =>
+        Array.from((node as SVGPolylineElement).points, point => ({ x: point.x, y: point.y }))
+      )
+    expect(previewStroke).toHaveLength(ink!.stroke!.length)
+    for (const [index, point] of ink!.stroke!.entries()) {
+      expect((previewStroke[index].x / viewBox[2]) * dimensions.width).toBeCloseTo(point.x, 3)
+      expect((previewStroke[index].y / viewBox[3]) * dimensions.height).toBeCloseTo(
+        dimensions.height - point.y,
+        3
+      )
+    }
+    await expect(page.getByText('Flattened signed PDF copy saved.', { exact: true })).toBeVisible()
+  })
+}
+
+test('fits a long watermark within a narrow rotated visible page', async ({ page }) => {
+  const dimensions = { width: 140, height: 75 }
+  await installPdfFixture(page, 1, false, 90, false, dimensions)
+  await page.goto('/')
+  await page.locator('.welcome-screen .welcome-open-btn').click()
+  const layer = page.locator('.screen-page-frame .annotation-layer').first()
+  await page.getByRole('button', { name: 'Insert', exact: true }).hover()
+  await page.getByRole('button', { name: 'Sign / initials', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Signatures and flattening' })
+  await dialog.locator('#watermark-text').fill('A VERY LONG WATERMARK TEXT')
+  await dialog.getByRole('button', { name: 'Place on all pages', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Save flattened copy', exact: true }).click()
+  await expect
+    .poll(() => page.evaluate(() => (window as FixtureWindow).fixtureFlattenRequests.length))
+    .toBe(1)
+  const request = await page.evaluate(() => (window as FixtureWindow).fixtureFlattenRequests[0])
+  const placement = (
+    request.placements as Array<{
+      kind: string
+      bounds: { x: number; y: number; width: number; height: number }
+    }>
+  )[0]
+  expect(placement.kind).toBe('watermark')
+  expect(placement.bounds).toEqual({ x: 14, y: 28.5, width: 112, height: 18 })
+  const viewBox = (await layer.getAttribute('viewBox'))!.split(/\s+/).map(Number)
+  const text = layer.locator('text').filter({ hasText: /^A VERY LONG WATERMARK TEXT$/ })
+  const fontSize = (Number(await text.getAttribute('font-size')) / viewBox[2]) * dimensions.width
+  expect(fontSize).toBeGreaterThan(0)
+  expect(fontSize).toBeLessThan(18)
+  expect((Number(await text.getAttribute('x')) / viewBox[2]) * dimensions.width).toBeCloseTo(70, 3)
+  expect((Number(await text.getAttribute('y')) / viewBox[3]) * dimensions.height).toBeCloseTo(
+    37.5 + fontSize * 0.3,
+    1
+  )
+  expect(
+    await text.evaluate(node => (node as SVGTextContentElement).getComputedTextLength())
+  ).toBeLessThanOrEqual(viewBox[2] * 0.8 + 1)
+})
 
 test('freehand retains the bend of a mouse stroke after the pointer is released', async ({
   page,

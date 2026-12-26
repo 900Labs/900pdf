@@ -4,17 +4,22 @@
 //! overlays into normal page content streams so the exported file looks the same
 //! in external PDF readers without depending on cloud e-signature services.
 
+mod metrics;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use image::DynamicImage;
 use lopdf::{
-    dictionary, Dictionary, Document as LopdfDocument, Object as LopdfObject,
-    ObjectId as LopdfObjectId, Stream,
+    dictionary, Document as LopdfDocument, Object as LopdfObject, ObjectId as LopdfObjectId, Stream,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::commands::annotation_export::{page_rotation, visible_page_box};
+use super::annotation_export::encode_stamp_label;
+use super::edit::{
+    append_displayed_overlay, set_overlay_page_resource_reference as set_page_resource_reference,
+    PageSpace,
+};
 use crate::commands::file::{get_open_document, PendingOutput};
 use crate::commands::output_safety::guard_outputs;
 use crate::commands::pdf_write::load_open_unencrypted_pdf_for_write;
@@ -149,6 +154,101 @@ enum TextAlign {
     Right,
 }
 
+impl TextAlign {
+    fn start_at(self, x: f64, width: f64) -> f64 {
+        match self {
+            Self::Left => x,
+            Self::Center => x - width / 2.,
+            Self::Right => x - width,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PageLabelEdge {
+    Top,
+    Bottom,
+}
+
+struct LabelFootprint {
+    left: f64,
+    right: f64,
+    bottom: f64,
+    top: f64,
+}
+
+struct PageLabelLayout {
+    width: f64,
+    height: f64,
+    occupied: Vec<LabelFootprint>,
+}
+
+impl PageLabelLayout {
+    fn new((width, height): (f64, f64)) -> Self {
+        Self {
+            width,
+            height,
+            occupied: Vec::new(),
+        }
+    }
+
+    fn reserve(
+        &mut self,
+        left: f64,
+        width: f64,
+        baseline: f64,
+        font_size: f64,
+        edge: PageLabelEdge,
+    ) -> AppResult<f64> {
+        // Reserve a full line for the regular PDF font, including accents
+        // and descenders. Preserve the requested baseline unless it overlaps.
+        let ascent = 0.95 * font_size;
+        let descent = 0.25 * font_size;
+        let right = left + width;
+        let mut y = baseline;
+        for _ in 0..=self.occupied.len() {
+            let footprint = LabelFootprint {
+                left,
+                right,
+                bottom: y - descent,
+                top: y + ascent,
+            };
+            if !(left >= 0.
+                && right <= self.width
+                && footprint.bottom >= 0.
+                && footprint.top <= self.height)
+            {
+                return Err(page_label_fit_error());
+            }
+            let mut next = y;
+            for other in &self.occupied {
+                if other.left < footprint.right + 0.5
+                    && footprint.left < other.right + 0.5
+                    && other.bottom < footprint.top
+                    && footprint.bottom < other.top
+                {
+                    next = match edge {
+                        PageLabelEdge::Top => next.min(other.bottom - 1. - ascent),
+                        PageLabelEdge::Bottom => next.max(other.top + 1. + descent),
+                    };
+                }
+            }
+            if next == y {
+                self.occupied.push(footprint);
+                return Ok(y);
+            }
+            y = next;
+        }
+        Err(page_label_fit_error())
+    }
+}
+
+fn page_label_fit_error() -> AppError {
+    AppError::InvalidInput(
+        "The page labels do not fit. Reduce the font size or margin, or shorten a header, footer, page number or Bates label.".into(),
+    )
+}
+
 #[derive(Debug, Clone, Copy)]
 enum TextFont {
     Regular,
@@ -160,7 +260,7 @@ enum TextFont {
 struct FontResource {
     base_name: &'static str,
     object_id: LopdfObjectId,
-    width_factor: f64,
+    pdf_font: &'static str,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -177,24 +277,6 @@ impl FontResources {
             TextFont::Bold => self.bold,
             TextFont::Signature => self.signature,
         }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct PageBox {
-    left: f64,
-    bottom: f64,
-    right: f64,
-    top: f64,
-}
-
-impl PageBox {
-    fn width(self) -> f64 {
-        self.right - self.left
-    }
-
-    fn height(self) -> f64 {
-        self.top - self.bottom
     }
 }
 
@@ -223,55 +305,29 @@ pub fn flatten_pdf(
 
     let mut document = load_open_unencrypted_pdf_for_write(&handle)?;
     let pages = document.get_pages();
-    let page_boxes =
-        validate_flatten_geometry(&document, &pages, page_count, &placements, &annotations)?;
+    let page_spaces = validate_flatten_geometry(
+        &document,
+        &pages,
+        page_count,
+        &placements,
+        &annotations,
+        header_footer.as_ref(),
+        bates.as_ref(),
+    )?;
 
     let fonts = FontResources {
-        regular: add_base14_font(&mut document, FONT_REGULAR_RESOURCE_BASE, "Helvetica", 0.52),
-        bold: add_base14_font(
-            &mut document,
-            FONT_BOLD_RESOURCE_BASE,
-            "Helvetica-Bold",
-            0.56,
-        ),
-        signature: add_base14_font(
-            &mut document,
-            FONT_SIGNATURE_RESOURCE_BASE,
-            "Times-Italic",
-            0.48,
-        ),
+        regular: add_base14_font(&mut document, FONT_REGULAR_RESOURCE_BASE, "Helvetica")?,
+        bold: add_base14_font(&mut document, FONT_BOLD_RESOURCE_BASE, "Helvetica-Bold")?,
+        signature: add_base14_font(&mut document, FONT_SIGNATURE_RESOURCE_BASE, "Times-Italic")?,
     };
     let mut ext_gstates = BTreeMap::<u32, LopdfObjectId>::new();
     let mut image_counter = 0_u32;
     let mut bates_sequence = 0_u32;
 
-    for (page_index, page_box) in page_boxes {
-        let page_number = page_index + 1;
-        let page_id = pages[&page_number];
+    for (page_index, space) in page_spaces {
+        let page_id = pages[&(page_index + 1)];
         let mut content = String::new();
-        if page_requires_flatten_output(
-            page_index,
-            &placements,
-            &annotations,
-            header_footer.as_ref(),
-            bates.as_ref(),
-        ) {
-            let only_ink = !page_requires_flatten_output(
-                page_index,
-                &placements,
-                &[],
-                header_footer.as_ref(),
-                bates.as_ref(),
-            ) && annotations
-                .iter()
-                .filter(|a| a.page_index == page_index)
-                .all(|a| {
-                    a.annotation_type == FlattenAnnotationType::FreehandDraw && a.stroke.is_some()
-                });
-            if !only_ink {
-                validate_unrotated_page(&document, page_id, page_number)?;
-            }
-        }
+        let mut labels = PageLabelLayout::new(space.displayed_size());
 
         for annotation in annotations
             .iter()
@@ -283,7 +339,6 @@ pub fn flatten_pdf(
                 fonts,
                 &mut ext_gstates,
                 annotation,
-                page_box,
             )?;
             content.push_str(&annotation_content);
         }
@@ -299,7 +354,6 @@ pub fn flatten_pdf(
                 &mut ext_gstates,
                 &mut image_counter,
                 placement,
-                page_box,
             )?;
             content.push_str(&placement_content);
         }
@@ -311,7 +365,7 @@ pub fn flatten_pdf(
                 fonts,
                 &mut ext_gstates,
                 options,
-                page_box,
+                &mut labels,
                 page_index,
                 page_count,
             )?;
@@ -329,38 +383,29 @@ pub fn flatten_pdf(
                     fonts,
                     &mut ext_gstates,
                     options,
-                    page_box,
+                    &mut labels,
                     bates_sequence,
                 )?;
                 content.push_str(&bates_content);
             }
         }
 
-        if !content.is_empty() {
-            document
-                .add_page_contents(page_id, content.into_bytes())
-                .map_err(|e| map_lopdf_error("Failed to append flattened content", e))?;
-        }
+        append_displayed_overlay(&mut document, page_id, space, content.as_bytes())?;
     }
 
     document.compress();
     pending.write(|staging| {
-        document.save(staging).map_err(|e| {
-            AppError::FileSystem(format!(
-                "Failed to save flattened document to '{}': {:?}",
-                output_path, e
-            ))
-        })?;
+        document
+            .save(staging)
+            .map_err(|_| AppError::FileSystem("Failed to save the flattened PDF.".into()))?;
         Ok(())
     })?;
 
     log::info!(
-        "flatten_pdf: doc={} placements={} annotations={} pages={} -> '{}'",
-        doc_id,
+        "flatten_pdf: saved {} placements and {} annotations across {} pages",
         placements.len(),
         annotations.len(),
-        page_count,
-        output_path
+        page_count
     );
 
     Ok(FlattenPdfResult {
@@ -493,60 +538,81 @@ fn validate_flatten_geometry(
     page_count: u32,
     placements: &[FlattenPlacement],
     annotations: &[FlattenAnnotation],
-) -> AppResult<BTreeMap<u32, PageBox>> {
-    let mut page_boxes = BTreeMap::<u32, PageBox>::new();
-    for page_index in 0..page_count {
-        let page_number = page_index + 1;
-        let page_id = pages.get(&page_number).copied().ok_or_else(|| {
-            AppError::PdfEngine(format!("Failed to resolve page {}", page_number))
-        })?;
-        let [left, bottom, right, top] = visible_page_box(document, page_id)?.map(f64::from);
-        page_boxes.insert(
-            page_index,
-            PageBox {
-                left,
-                bottom,
-                right,
-                top,
-            },
-        );
+    header_footer: Option<&HeaderFooterOptions>,
+    bates: Option<&BatesNumberingOptions>,
+) -> AppResult<BTreeMap<u32, PageSpace>> {
+    if pages.len() != page_count as usize
+        || pages.values().collect::<BTreeSet<_>>().len() != pages.len()
+    {
+        return Err(AppError::InvalidInput(
+            "The document has ambiguous page references.".into(),
+        ));
     }
+    let mut targets = placements
+        .iter()
+        .map(|placement| placement.page_index)
+        .chain(annotations.iter().map(|annotation| annotation.page_index))
+        .collect::<BTreeSet<_>>();
+    if header_footer.is_some_and(header_footer_outputs) {
+        targets.extend(0..page_count);
+    }
+    if let Some(bates) = bates.filter(|options| options.enabled) {
+        if let Some(indices) = &bates.page_indices {
+            targets.extend(indices);
+        } else {
+            targets.extend(0..page_count);
+        }
+    }
+
+    let target_ids = targets
+        .into_iter()
+        .map(|index| {
+            let page_number = index + 1;
+            pages
+                .get(&page_number)
+                .copied()
+                .map(|id| (index, id))
+                .ok_or_else(|| {
+                    AppError::PdfEngine(format!("Failed to resolve page {}", page_number))
+                })
+        })
+        .collect::<AppResult<Vec<_>>>()?;
+    let spaces = PageSpace::for_pages(document, target_ids.iter().map(|&(_, id)| id))?;
+    let spaces = target_ids
+        .into_iter()
+        .map(|(index, _)| index)
+        .zip(spaces)
+        .collect::<BTreeMap<_, _>>();
 
     for placement in placements {
-        if let Some(page_box) = page_boxes.get(&placement.page_index) {
-            validate_bounds_within_page(&placement.bounds, *page_box, "flatten placement")?;
-        }
+        validate_bounds_within_page(
+            &placement.bounds,
+            spaces[&placement.page_index],
+            "flatten placement",
+        )?;
     }
-
     for annotation in annotations {
-        if let Some(page_box) = page_boxes.get(&annotation.page_index) {
-            if let (FlattenAnnotationType::FreehandDraw, Some(stroke)) =
-                (&annotation.annotation_type, &annotation.stroke)
-            {
-                let page_id = pages[&(annotation.page_index + 1)];
-                let rotation = page_rotation(document, page_id)?;
-                let (width, height) = match rotation {
-                    90 | 270 => (page_box.height(), page_box.width()),
-                    _ => (page_box.width(), page_box.height()),
-                };
-                for point in stroke {
-                    if (point.x as f64) < -BOUNDS_TOLERANCE
-                        || (point.y as f64) < -BOUNDS_TOLERANCE
-                        || point.x as f64 > width + BOUNDS_TOLERANCE
-                        || point.y as f64 > height + BOUNDS_TOLERANCE
-                    {
-                        return Err(AppError::InvalidInput(
-                            "Freehand stroke lies outside the page".into(),
-                        ));
-                    }
+        let space = spaces[&annotation.page_index];
+        if let (FlattenAnnotationType::FreehandDraw, Some(stroke)) =
+            (&annotation.annotation_type, &annotation.stroke)
+        {
+            let (width, height) = space.displayed_size();
+            for point in stroke {
+                if !(-BOUNDS_TOLERANCE..=width + BOUNDS_TOLERANCE).contains(&f64::from(point.x))
+                    || !(-BOUNDS_TOLERANCE..=height + BOUNDS_TOLERANCE)
+                        .contains(&f64::from(point.y))
+                {
+                    return Err(AppError::InvalidInput(
+                        "Freehand stroke lies outside the page".into(),
+                    ));
                 }
-            } else {
-                validate_bounds_within_page(&annotation.bounds, *page_box, "flatten annotation")?;
             }
+        } else {
+            validate_bounds_within_page(&annotation.bounds, space, "flatten annotation")?;
         }
     }
 
-    Ok(page_boxes)
+    Ok(spaces)
 }
 
 fn validate_page_index(page_index: u32, page_count: u32, label: &str) -> AppResult<()> {
@@ -585,21 +651,22 @@ fn validate_bounds(bounds: &FlattenBounds, label: &str) -> AppResult<()> {
 
 fn validate_bounds_within_page(
     bounds: &FlattenBounds,
-    page_box: PageBox,
+    space: PageSpace,
     label: &str,
 ) -> AppResult<()> {
+    let (width, height) = space.displayed_size();
     let right = bounds.x + bounds.width;
     let top = bounds.y + bounds.height;
     if bounds.x < -BOUNDS_TOLERANCE
         || bounds.y < -BOUNDS_TOLERANCE
-        || right > page_box.width() + BOUNDS_TOLERANCE
-        || top > page_box.height() + BOUNDS_TOLERANCE
+        || right > width + BOUNDS_TOLERANCE
+        || top > height + BOUNDS_TOLERANCE
     {
         return Err(AppError::InvalidInput(format!(
             "{} bounds must fit within page size {} x {}",
             label,
-            fmt(page_box.width()),
-            fmt(page_box.height())
+            fmt(width),
+            fmt(height)
         )));
     }
 
@@ -667,37 +734,28 @@ fn add_base14_font(
     document: &mut LopdfDocument,
     base_name: &'static str,
     base_font: &'static str,
-    width_factor: f64,
-) -> FontResource {
+) -> AppResult<FontResource> {
+    let advances = metrics::font_widths(base_font)
+        .ok_or_else(|| AppError::PdfEngine("Could not load the PDF overlay font widths.".into()))?;
+    // Use the same advances in the reader and in our positioning calculation.
+    let widths = advances[32..]
+        .iter()
+        .map(|&width| LopdfObject::Integer(i64::from(width)))
+        .collect::<Vec<_>>();
     let object_id = document.add_object(dictionary! {
         "Type" => "Font",
         "Subtype" => "Type1",
         "BaseFont" => base_font,
+        "Encoding" => "WinAnsiEncoding",
+        "FirstChar" => 32,
+        "LastChar" => 255,
+        "Widths" => widths,
     });
-    FontResource {
+    Ok(FontResource {
         base_name,
         object_id,
-        width_factor,
-    }
-}
-
-fn page_requires_flatten_output(
-    page_index: u32,
-    placements: &[FlattenPlacement],
-    annotations: &[FlattenAnnotation],
-    header_footer: Option<&HeaderFooterOptions>,
-    bates: Option<&BatesNumberingOptions>,
-) -> bool {
-    placements
-        .iter()
-        .any(|placement| placement.page_index == page_index)
-        || annotations
-            .iter()
-            .any(|annotation| annotation.page_index == page_index)
-        || header_footer.map(header_footer_outputs).unwrap_or(false)
-        || bates
-            .map(|options| options.enabled && bates_applies_to_page(options, page_index))
-            .unwrap_or(false)
+        pdf_font: base_font,
+    })
 }
 
 fn header_footer_outputs(options: &HeaderFooterOptions) -> bool {
@@ -715,34 +773,18 @@ fn header_footer_outputs(options: &HeaderFooterOptions) -> bool {
         .any(|value| !value.trim().is_empty())
 }
 
-fn validate_unrotated_page(
-    document: &LopdfDocument,
-    page_id: LopdfObjectId,
-    page_number: u32,
-) -> AppResult<()> {
-    let rotation = page_rotation(document, page_id)?;
-    if rotation != 0 {
-        return Err(AppError::InvalidInput(format!(
-            "Flattening rotated page {} is not supported yet; rotate it back to 0 degrees before flattening",
-            page_number
-        )));
-    }
-    Ok(())
-}
-
 fn draw_annotation_content(
     document: &mut LopdfDocument,
     page_id: LopdfObjectId,
     fonts: FontResources,
     ext_gstates: &mut BTreeMap<u32, LopdfObjectId>,
     annotation: &FlattenAnnotation,
-    page_box: PageBox,
 ) -> AppResult<String> {
     let color = color_to_rgb(&annotation.color).unwrap_or_else(|| color_to_rgb("#FFFF00").unwrap());
-    let bounds = bounds_in_page_space(&annotation.bounds, page_box);
+    let bounds = &annotation.bounds;
     let content = match annotation.annotation_type {
         FlattenAnnotationType::Highlight => {
-            draw_filled_rect(document, page_id, ext_gstates, &bounds, color, 0.35)?
+            draw_filled_rect(document, page_id, ext_gstates, bounds, color, 0.35)?
         }
         FlattenAnnotationType::Underline => draw_line(
             document,
@@ -770,19 +812,19 @@ fn draw_annotation_content(
         )?,
         FlattenAnnotationType::Rectangle => format!(
             "{}{}",
-            draw_filled_rect(document, page_id, ext_gstates, &bounds, color, 0.07)?,
-            draw_stroked_rect(document, page_id, ext_gstates, &bounds, color, 2.0, 0.7)?
+            draw_filled_rect(document, page_id, ext_gstates, bounds, color, 0.07)?,
+            draw_stroked_rect(document, page_id, ext_gstates, bounds, color, 2.0, 0.7)?
         ),
         FlattenAnnotationType::Circle => format!(
             "{}{}",
-            draw_filled_ellipse(document, page_id, ext_gstates, &bounds, color, 0.07)?,
-            draw_ellipse(document, page_id, ext_gstates, &bounds, color, 2.0, 0.7)?
+            draw_filled_ellipse(document, page_id, ext_gstates, bounds, color, 0.07)?,
+            draw_ellipse(document, page_id, ext_gstates, bounds, color, 2.0, 0.7)?
         ),
         FlattenAnnotationType::Arrow => {
-            draw_arrow(document, page_id, ext_gstates, &bounds, color, 2.0, 0.7)?
+            draw_arrow(document, page_id, ext_gstates, bounds, color, 2.0, 0.7)?
         }
         FlattenAnnotationType::TextNote => {
-            draw_text_note_icon(document, page_id, ext_gstates, &bounds, color, 0.7)?
+            draw_text_note_icon(document, page_id, ext_gstates, bounds, color, 0.7)?
         }
         FlattenAnnotationType::Stamp => draw_stamp(
             document,
@@ -790,7 +832,7 @@ fn draw_annotation_content(
             fonts,
             ext_gstates,
             annotation.content.as_deref().unwrap_or("STAMP"),
-            &bounds,
+            bounds,
             color,
             0.7,
         )?,
@@ -804,19 +846,11 @@ fn draw_annotation_content(
                     fmt(color.1),
                     fmt(color.2)
                 );
-                let rotation = page_rotation(document, page_id)?;
                 for (index, point) in points.iter().enumerate() {
-                    let (x, y) = (point.x as f64, point.y as f64);
-                    let (x, y) = match rotation {
-                        90 => (page_box.width() - y, x),
-                        180 => (page_box.width() - x, page_box.height() - y),
-                        270 => (y, page_box.height() - x),
-                        _ => (x, y),
-                    };
                     path.push_str(&format!(
                         "{} {} {}\n",
-                        fmt(page_box.left + x),
-                        fmt(page_box.bottom + y),
+                        fmt(f64::from(point.x)),
+                        fmt(f64::from(point.y)),
                         if index == 0 { "m" } else { "l" }
                     ));
                 }
@@ -827,7 +861,7 @@ fn draw_annotation_content(
                     document,
                     page_id,
                     ext_gstates,
-                    &bounds,
+                    bounds,
                     color,
                     1.5,
                     0.5,
@@ -848,9 +882,8 @@ fn draw_placement_content(
     ext_gstates: &mut BTreeMap<u32, LopdfObjectId>,
     image_counter: &mut u32,
     placement: &FlattenPlacement,
-    page_box: PageBox,
 ) -> AppResult<String> {
-    let bounds = bounds_in_page_space(&placement.bounds, page_box);
+    let bounds = &placement.bounds;
     let opacity = placement.opacity.unwrap_or(match placement.kind {
         FlattenPlacementKind::Watermark => 0.18,
         FlattenPlacementKind::Stamp => 0.7,
@@ -872,7 +905,7 @@ fn draw_placement_content(
                 ext_gstates,
                 image_counter,
                 image_data,
-                &bounds,
+                bounds,
                 opacity,
             )
         }
@@ -882,7 +915,7 @@ fn draw_placement_content(
             fonts,
             ext_gstates,
             placement.text.as_deref().unwrap_or("STAMP"),
-            &bounds,
+            bounds,
             color,
             opacity,
         ),
@@ -892,10 +925,9 @@ fn draw_placement_content(
             fonts.get(TextFont::Bold),
             ext_gstates,
             placement.text.as_deref().unwrap_or("WATERMARK"),
-            &bounds,
+            bounds,
             color,
             (bounds.height * 0.42).clamp(18.0, 72.0),
-            TextAlign::Center,
             opacity,
         ),
         FlattenPlacementKind::SignatureText | FlattenPlacementKind::InitialsText => draw_text_box(
@@ -904,10 +936,9 @@ fn draw_placement_content(
             fonts.get(TextFont::Signature),
             ext_gstates,
             placement.text.as_deref().unwrap_or_default(),
-            &bounds,
+            bounds,
             color,
             (bounds.height * 0.46).clamp(10.0, 36.0),
-            TextAlign::Center,
             opacity,
         ),
         FlattenPlacementKind::Text => draw_text_box(
@@ -916,10 +947,9 @@ fn draw_placement_content(
             fonts.get(TextFont::Regular),
             ext_gstates,
             placement.text.as_deref().unwrap_or_default(),
-            &bounds,
+            bounds,
             color,
             (bounds.height * 0.46).clamp(10.0, 36.0),
-            TextAlign::Center,
             opacity,
         ),
     }
@@ -932,57 +962,64 @@ fn draw_header_footer_content(
     fonts: FontResources,
     ext_gstates: &mut BTreeMap<u32, LopdfObjectId>,
     options: &HeaderFooterOptions,
-    page_box: PageBox,
+    labels: &mut PageLabelLayout,
     page_index: u32,
     page_count: u32,
 ) -> AppResult<String> {
     let mut content = String::new();
     let color =
         color_to_rgb(&options.color).unwrap_or_else(|| color_to_rgb(DEFAULT_TEXT_COLOR).unwrap());
+    let (width, height) = (labels.width, labels.height);
     let margin = options.margin.max(0.0);
     let font_size = options.font_size.clamp(6.0, 72.0);
-    let header_y = page_box.top - margin - font_size;
-    let footer_y = page_box.bottom + margin;
-    let left_x = page_box.left + margin;
-    let center_x = page_box.left + page_box.width() / 2.0;
-    let right_x = page_box.right - margin;
+    let header_y = height - margin - font_size;
+    let footer_y = margin;
+    let left_x = margin;
+    let center_x = width / 2.0;
+    let right_x = width - margin;
 
-    for (text, x, y, align) in [
+    for (text, x, y, align, edge) in [
         (
             options.header_left.as_deref(),
             left_x,
             header_y,
             TextAlign::Left,
+            PageLabelEdge::Top,
         ),
         (
             options.header_center.as_deref(),
             center_x,
             header_y,
             TextAlign::Center,
+            PageLabelEdge::Top,
         ),
         (
             options.header_right.as_deref(),
             right_x,
             header_y,
             TextAlign::Right,
+            PageLabelEdge::Top,
         ),
         (
             options.footer_left.as_deref(),
             left_x,
             footer_y,
             TextAlign::Left,
+            PageLabelEdge::Bottom,
         ),
         (
             options.footer_center.as_deref(),
             center_x,
             footer_y,
             TextAlign::Center,
+            PageLabelEdge::Bottom,
         ),
         (
             options.footer_right.as_deref(),
             right_x,
             footer_y,
             TextAlign::Right,
+            PageLabelEdge::Bottom,
         ),
     ] {
         if let Some(text) = text.map(str::trim).filter(|text| !text.is_empty()) {
@@ -997,7 +1034,8 @@ fn draw_header_footer_content(
                 font_size,
                 color,
                 align,
-                1.0,
+                labels,
+                edge,
             )?);
         }
     }
@@ -1020,7 +1058,8 @@ fn draw_header_footer_content(
             font_size,
             color,
             TextAlign::Right,
-            1.0,
+            labels,
+            PageLabelEdge::Bottom,
         )?);
     }
 
@@ -1033,7 +1072,7 @@ fn draw_bates_content(
     fonts: FontResources,
     ext_gstates: &mut BTreeMap<u32, LopdfObjectId>,
     options: &BatesNumberingOptions,
-    page_box: PageBox,
+    labels: &mut PageLabelLayout,
     sequence: u32,
 ) -> AppResult<String> {
     let value = options
@@ -1048,28 +1087,28 @@ fn draw_bates_content(
     );
     let color =
         color_to_rgb(&options.color).unwrap_or_else(|| color_to_rgb(DEFAULT_TEXT_COLOR).unwrap());
+    let (width, height) = (labels.width, labels.height);
     let margin = options.margin.max(0.0);
     let font_size = options.font_size.clamp(6.0, 72.0);
-    let (x, y, align) = match options.position {
+    let (x, y, align, edge) = match options.position {
         BatesPosition::TopLeft => (
-            page_box.left + margin,
-            page_box.top - margin - font_size,
+            margin,
+            height - margin - font_size,
             TextAlign::Left,
+            PageLabelEdge::Top,
         ),
         BatesPosition::TopRight => (
-            page_box.right - margin,
-            page_box.top - margin - font_size,
+            width - margin,
+            height - margin - font_size,
             TextAlign::Right,
+            PageLabelEdge::Top,
         ),
-        BatesPosition::BottomLeft => (
-            page_box.left + margin,
-            page_box.bottom + margin,
-            TextAlign::Left,
-        ),
+        BatesPosition::BottomLeft => (margin, margin, TextAlign::Left, PageLabelEdge::Bottom),
         BatesPosition::BottomRight => (
-            page_box.right - margin,
-            page_box.bottom + margin,
+            width - margin,
+            margin,
             TextAlign::Right,
+            PageLabelEdge::Bottom,
         ),
     };
 
@@ -1084,7 +1123,8 @@ fn draw_bates_content(
         font_size,
         color,
         align,
-        1.0,
+        labels,
+        edge,
     )
 }
 
@@ -1094,15 +1134,6 @@ fn bates_applies_to_page(options: &BatesNumberingOptions, page_index: u32) -> bo
         .as_ref()
         .map(|indices| indices.contains(&page_index))
         .unwrap_or(true)
-}
-
-fn bounds_in_page_space(bounds: &FlattenBounds, page_box: PageBox) -> FlattenBounds {
-    FlattenBounds {
-        x: page_box.left + bounds.x,
-        y: page_box.bottom + bounds.y,
-        width: bounds.width,
-        height: bounds.height,
-    }
 }
 
 fn render_page_template(template: &str, page_index: u32, page_count: u32) -> String {
@@ -1148,10 +1179,33 @@ fn draw_stamp(
         bounds,
         color,
         (bounds.height * 0.38).clamp(10.0, 34.0),
-        TextAlign::Center,
         opacity,
     )?);
     Ok(content)
+}
+
+struct OverlayLabel {
+    hex: String,
+    width_per_em: f64,
+}
+
+impl OverlayLabel {
+    fn new(document: &LopdfDocument, font: FontResource, text: &str) -> AppResult<Self> {
+        let encoding = document
+            .get_dictionary(font.object_id)
+            .and_then(|dictionary| dictionary.get_font_encoding(document))
+            .map_err(|_| AppError::PdfEngine("Could not prepare the PDF overlay font.".into()))?;
+        let normalized = text.replace(['\r', '\n'], " ");
+        let invalid = || {
+            AppError::InvalidInput(
+            "Some overlay characters cannot be displayed. Edit the label, or use a PNG or JPEG for a signature or initials.".into(),
+        )
+        };
+        let bytes = encode_stamp_label(&encoding, &normalized).ok_or_else(invalid)?;
+        let width_per_em = metrics::text_width(font.pdf_font, &bytes, 1.).ok_or_else(invalid)?;
+        let hex = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
+        Ok(Self { hex, width_per_em })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1163,27 +1217,36 @@ fn draw_text_box(
     text: &str,
     bounds: &FlattenBounds,
     color: (f64, f64, f64),
-    font_size: f64,
-    align: TextAlign,
+    preferred_font_size: f64,
     opacity: f64,
 ) -> AppResult<String> {
-    let x = match align {
-        TextAlign::Left => bounds.x + 4.0,
-        TextAlign::Center => bounds.x + bounds.width / 2.0,
-        TextAlign::Right => bounds.x + bounds.width - 4.0,
-    };
-    let y = bounds.y + (bounds.height - font_size) / 2.0;
-    draw_text_at(
+    let label = OverlayLabel::new(document, font, text)?;
+    if label.hex.is_empty() {
+        return Ok(String::new());
+    }
+    let padding = (bounds.width * 0.1).min(2.);
+    let width_limit = (bounds.width - 2. * padding) / label.width_per_em;
+    let font_size = preferred_font_size.min(bounds.height).min(width_limit);
+    // Round down to the output's precision so the written text still fits.
+    let font_size = (font_size * 1000.).floor() / 1000.;
+    if font_size < 1. {
+        return Err(AppError::InvalidInput(
+            "The text needs more room. Shorten it or enlarge its box before saving.".into(),
+        ));
+    }
+    let x = bounds.x + bounds.width / 2.;
+    let y = bounds.y + bounds.height / 2. - 0.30 * font_size;
+    draw_overlay_label(
         document,
         page_id,
         font,
         ext_gstates,
-        text,
+        label,
         x,
         y,
         font_size,
         color,
-        align,
+        TextAlign::Center,
         opacity,
     )
 }
@@ -1200,18 +1263,47 @@ fn draw_text_at(
     font_size: f64,
     color: (f64, f64, f64),
     align: TextAlign,
+    labels: &mut PageLabelLayout,
+    edge: PageLabelEdge,
+) -> AppResult<String> {
+    let label = OverlayLabel::new(document, font, text)?;
+    let width = label.width_per_em * font_size;
+    let y = labels.reserve(align.start_at(x, width), width, y, font_size, edge)?;
+    draw_overlay_label(
+        document,
+        page_id,
+        font,
+        ext_gstates,
+        label,
+        x,
+        y,
+        font_size,
+        color,
+        align,
+        1.0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_overlay_label(
+    document: &mut LopdfDocument,
+    page_id: LopdfObjectId,
+    font: FontResource,
+    ext_gstates: &mut BTreeMap<u32, LopdfObjectId>,
+    label: OverlayLabel,
+    x: f64,
+    y: f64,
+    font_size: f64,
+    color: (f64, f64, f64),
+    align: TextAlign,
     opacity: f64,
 ) -> AppResult<String> {
     let font_name =
         set_page_resource_reference(document, page_id, b"Font", font.base_name, font.object_id)?;
-    let adjusted_x = match align {
-        TextAlign::Left => x,
-        TextAlign::Center => x - estimated_text_width(text, font_size, font.width_factor) / 2.0,
-        TextAlign::Right => x - estimated_text_width(text, font_size, font.width_factor),
-    };
+    let adjusted_x = align.start_at(x, label.width_per_em * font_size);
     let graphics_state = graphics_state_prefix(document, page_id, ext_gstates, opacity)?;
     Ok(format!(
-        "q\n{}{} {} {} rg\nBT\n/{} {} Tf\n1 0 0 1 {} {} Tm\n({}) Tj\nET\nQ\n",
+        "q\n{}{} {} {} rg\nBT\n/{} {} Tf\n1 0 0 1 {} {} Tm\n<{}> Tj\nET\nQ\n",
         graphics_state,
         fmt(color.0),
         fmt(color.1),
@@ -1220,7 +1312,7 @@ fn draw_text_at(
         fmt(font_size),
         fmt(adjusted_x),
         fmt(y),
-        escape_pdf_text(text)
+        label.hex
     ))
 }
 
@@ -1661,89 +1753,9 @@ fn graphics_state_prefix(
     Ok(format!("/{resource_name} gs\n"))
 }
 
-fn set_page_resource_reference(
-    document: &mut LopdfDocument,
-    page_id: LopdfObjectId,
-    resource_kind: &[u8],
-    resource_name: &str,
-    object_id: LopdfObjectId,
-) -> AppResult<String> {
-    let mut resources = resolve_page_resources(document, page_id).unwrap_or_default();
-    let mut group = match resources.get(resource_kind) {
-        Ok(LopdfObject::Dictionary(dictionary)) => dictionary.clone(),
-        Ok(LopdfObject::Reference(id)) => document.get_dictionary(*id).cloned().unwrap_or_default(),
-        _ => Dictionary::new(),
-    };
-    let assigned_name = available_resource_name(&group, resource_name, object_id);
-    group.set(assigned_name.as_str(), LopdfObject::Reference(object_id));
-    resources.set(resource_kind.to_vec(), LopdfObject::Dictionary(group));
-
-    let page_dictionary = document
-        .get_object_mut(page_id)
-        .and_then(LopdfObject::as_dict_mut)
-        .map_err(|e| map_lopdf_error("Failed to update page resources", e))?;
-    page_dictionary.set("Resources", LopdfObject::Dictionary(resources));
-    Ok(assigned_name)
-}
-
-fn available_resource_name(
-    group: &Dictionary,
-    preferred_name: &str,
-    object_id: LopdfObjectId,
-) -> String {
-    if resource_name_can_be_used(group, preferred_name, object_id) {
-        return preferred_name.to_string();
-    }
-
-    for suffix in 1..10_000 {
-        let candidate = format!("{preferred_name}_{suffix}");
-        if resource_name_can_be_used(group, &candidate, object_id) {
-            return candidate;
-        }
-    }
-
-    format!("{preferred_name}_{}_{}", object_id.0, object_id.1)
-}
-
-fn resource_name_can_be_used(
-    group: &Dictionary,
-    resource_name: &str,
-    object_id: LopdfObjectId,
-) -> bool {
-    match group.get(resource_name.as_bytes()) {
-        Ok(LopdfObject::Reference(existing_id)) => *existing_id == object_id,
-        Ok(_) => false,
-        Err(_) => true,
-    }
-}
-
-fn resolve_page_resources(document: &LopdfDocument, page_id: LopdfObjectId) -> Option<Dictionary> {
-    let mut current_id = page_id;
-
-    for _ in 0..16 {
-        let dictionary = document.get_dictionary(current_id).ok()?;
-        if let Ok(object) = dictionary.get(b"Resources") {
-            match object {
-                LopdfObject::Dictionary(resources) => return Some(resources.clone()),
-                LopdfObject::Reference(id) => {
-                    return document.get_dictionary(*id).ok().cloned();
-                }
-                _ => return None,
-            }
-        }
-
-        current_id = match dictionary.get(b"Parent").ok()? {
-            LopdfObject::Reference(parent_id) => *parent_id,
-            _ => return None,
-        };
-    }
-
-    None
-}
-
 fn color_to_rgb(value: &str) -> Option<(f64, f64, f64)> {
     let hex = value.trim().strip_prefix('#').unwrap_or(value.trim());
-    if hex.len() != 6 {
+    if hex.len() != 6 || !hex.is_ascii() {
         return None;
     }
     let red = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -1754,17 +1766,6 @@ fn color_to_rgb(value: &str) -> Option<(f64, f64, f64)> {
         f64::from(green) / 255.0,
         f64::from(blue) / 255.0,
     ))
-}
-
-fn estimated_text_width(text: &str, font_size: f64, width_factor: f64) -> f64 {
-    text.chars().count() as f64 * font_size * width_factor
-}
-
-fn escape_pdf_text(text: &str) -> String {
-    text.replace('\\', "\\\\")
-        .replace('(', "\\(")
-        .replace(')', "\\)")
-        .replace(['\r', '\n'], " ")
 }
 
 fn fmt(value: f64) -> String {
@@ -1778,21 +1779,17 @@ fn fmt(value: f64) -> String {
     }
 }
 
-fn map_lopdf_error(context: &str, error: lopdf::Error) -> AppError {
-    AppError::PdfEngine(format!("{context}: {error:?}"))
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
     use super::{
         add_base14_font, color_to_rgb, draw_annotation_content, draw_placement_content,
-        draw_text_at, escape_pdf_text, fit_image_in_bounds, image_to_pdf_rgb_and_alpha,
-        render_page_template, validate_bounds, validate_flatten_request, validate_unrotated_page,
-        BatesNumberingOptions, BatesPosition, FlattenAnnotation, FlattenAnnotationType,
-        FlattenBounds, FlattenPlacement, FlattenPlacementKind, FontResources, PageBox, TextAlign,
-        TextFont, FONT_BOLD_RESOURCE_BASE, FONT_REGULAR_RESOURCE_BASE,
+        draw_text_at, fit_image_in_bounds, image_to_pdf_rgb_and_alpha, render_page_template,
+        validate_bounds, validate_flatten_request, BatesNumberingOptions, BatesPosition,
+        FlattenAnnotation, FlattenAnnotationType, FlattenBounds, FlattenPlacement,
+        FlattenPlacementKind, FontResources, OverlayLabel, PageLabelEdge, PageLabelLayout,
+        TextAlign, TextFont, FONT_BOLD_RESOURCE_BASE, FONT_REGULAR_RESOURCE_BASE,
         FONT_SIGNATURE_RESOURCE_BASE, MAX_TEXT_BYTES,
     };
     use crate::utils::error::AppError;
@@ -1801,14 +1798,10 @@ mod tests {
 
     fn test_fonts(document: &mut LopdfDocument) -> FontResources {
         FontResources {
-            regular: add_base14_font(document, FONT_REGULAR_RESOURCE_BASE, "Helvetica", 0.52),
-            bold: add_base14_font(document, FONT_BOLD_RESOURCE_BASE, "Helvetica-Bold", 0.56),
-            signature: add_base14_font(
-                document,
-                FONT_SIGNATURE_RESOURCE_BASE,
-                "Times-Italic",
-                0.48,
-            ),
+            regular: add_base14_font(document, FONT_REGULAR_RESOURCE_BASE, "Helvetica").unwrap(),
+            bold: add_base14_font(document, FONT_BOLD_RESOURCE_BASE, "Helvetica-Bold").unwrap(),
+            signature: add_base14_font(document, FONT_SIGNATURE_RESOURCE_BASE, "Times-Italic")
+                .unwrap(),
         }
     }
 
@@ -1937,14 +1930,29 @@ mod tests {
     }
 
     #[test]
-    fn escapes_pdf_literal_text() {
-        assert_eq!(
-            escape_pdf_text(
-                r#"Sam (Legal)\Signer
-Initials"#
+    fn encodes_winansi_hex_and_rejects_lossy_overlay_labels() {
+        let mut document = LopdfDocument::new();
+        let fonts = test_fonts(&mut document);
+        let font = fonts.get(TextFont::Signature);
+        for (text, expected) in [
+            ("Démo Sign", "44E96D6F205369676E"),
+            (
+                "Example (signer)\\stamp\nNext",
+                "4578616D706C6520287369676E6572295C7374616D70204E657874",
             ),
-            r#"Sam \(Legal\)\\Signer Initials"#
-        );
+        ] {
+            assert_eq!(
+                OverlayLabel::new(&document, font, text).unwrap().hex,
+                expected
+            );
+        }
+        for text in ["日本語", "Example\u{0007}", "a\u{0301}"] {
+            assert!(matches!(
+                OverlayLabel::new(&document, font, text),
+                Err(AppError::InvalidInput(message)) if message.contains("Edit the label")
+            ));
+        }
+        assert_eq!(color_to_rgb("A€BC"), None);
     }
 
     #[test]
@@ -2000,20 +2008,9 @@ Initials"#
         };
         let mut ext_gstates = BTreeMap::new();
 
-        let content = draw_annotation_content(
-            &mut document,
-            page_id,
-            fonts,
-            &mut ext_gstates,
-            &annotation,
-            PageBox {
-                left: 0.0,
-                bottom: 0.0,
-                right: 200.0,
-                top: 200.0,
-            },
-        )
-        .expect("circle annotation should draw");
+        let content =
+            draw_annotation_content(&mut document, page_id, fonts, &mut ext_gstates, &annotation)
+                .expect("circle annotation should draw");
 
         assert!(content.contains("/GS900PDF70 gs"));
         assert!(content.contains(" rg\n"));
@@ -2047,20 +2044,9 @@ Initials"#
         };
         let mut ext_gstates = BTreeMap::new();
 
-        let content = draw_annotation_content(
-            &mut document,
-            page_id,
-            fonts,
-            &mut ext_gstates,
-            &annotation,
-            PageBox {
-                left: 0.0,
-                bottom: 0.0,
-                right: 200.0,
-                top: 200.0,
-            },
-        )
-        .expect("text note should draw as icon");
+        let content =
+            draw_annotation_content(&mut document, page_id, fonts, &mut ext_gstates, &annotation)
+                .expect("text note should draw as icon");
 
         assert!(content.contains("10 80 22 20 re"));
         assert!(content.contains("1 1 1 RG"));
@@ -2068,21 +2054,34 @@ Initials"#
         assert!(!content.contains("/F900PDF"));
     }
 
-    #[test]
-    fn flatten_uses_the_visible_inherited_box_for_rotated_ink() {
+    fn inherited_crop_page(rotation: LopdfObject) -> (LopdfDocument, lopdf::ObjectId) {
         let mut document = LopdfDocument::with_version("1.7");
         let crop = document.add_object(vec![30.into(), 20.into(), 280.into(), 115.into()]);
-        let rotation = document.add_object(90);
-        let parent = document.add_object(dictionary! {
-            "Type" => "Pages",
-            "MediaBox" => vec![220.into(), 130.into(), 0.into(), 0.into()],
-            "CropBox" => crop,
-            "Rotate" => rotation,
-        });
+        let rotation = document.add_object(rotation);
+        let parent = document.new_object_id();
         let page = document.add_object(dictionary! {
             "Type" => "Page", "Parent" => parent, "Resources" => dictionary! {},
         });
-        let pages = BTreeMap::from([(1, page)]);
+        document.objects.insert(
+            parent,
+            LopdfObject::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![LopdfObject::Reference(page)],
+                "Count" => 1,
+                "MediaBox" => vec![220.into(), 130.into(), 0.into(), 0.into()],
+                "CropBox" => crop,
+                "Rotate" => rotation,
+            }),
+        );
+        let catalog = document.add_object(dictionary! {"Type" => "Catalog", "Pages" => parent});
+        document.trailer.set("Root", catalog);
+        (document, page)
+    }
+
+    #[test]
+    fn mixed_rotated_ink_and_annotation_share_visible_page_space() {
+        let (mut document, page) = inherited_crop_page(90.into());
+        let pages = document.get_pages();
         let mut ink = FlattenAnnotation {
             id: "ink".into(),
             page_index: 0,
@@ -2098,102 +2097,70 @@ Initials"#
             stroke: Some(vec![
                 crate::storage::annotations::StrokePoint { x: 10., y: 20. },
                 crate::storage::annotations::StrokePoint { x: 50., y: 180. },
+                crate::storage::annotations::StrokePoint { x: 10., y: 20. },
             ]),
         };
-        let check = |annotation: &FlattenAnnotation| {
+        let highlight = FlattenAnnotation {
+            id: "highlight".into(),
+            annotation_type: FlattenAnnotationType::Highlight,
+            bounds: FlattenBounds {
+                x: 3.,
+                y: 140.,
+                width: 25.,
+                height: 30.,
+            },
+            stroke: None,
+            ..ink.clone()
+        };
+        let check = |ink: &FlattenAnnotation| {
             super::validate_flatten_geometry(
                 &document,
                 &pages,
                 1,
                 &[],
-                std::slice::from_ref(annotation),
+                &[ink.clone(), highlight.clone()],
+                None,
+                None,
             )
         };
-        // The clipped page is 95 by 190 after rotation.
-        let visible = check(&ink).unwrap()[&0];
-        assert_eq!(
-            [visible.left, visible.bottom, visible.right, visible.top],
-            [30., 20., 220., 115.]
-        );
+        let space = check(&ink).unwrap()[&0];
+        assert_eq!(space.displayed_size(), (95., 190.));
         ink.stroke.as_mut().unwrap()[1].x = 100.;
         assert!(check(&ink).is_err());
         ink.stroke.as_mut().unwrap()[1].x = 50.;
         ink.stroke.as_mut().unwrap()[1].y = 195.;
         assert!(check(&ink).is_err());
         ink.stroke.as_mut().unwrap()[1].y = 180.;
+
         let fonts = test_fonts(&mut document);
-        let content = draw_annotation_content(
+        let mut states = BTreeMap::new();
+        let ink = draw_annotation_content(&mut document, page, fonts, &mut states, &ink).unwrap();
+        let highlight =
+            draw_annotation_content(&mut document, page, fonts, &mut states, &highlight).unwrap();
+        assert!(ink.contains("10 20 m\n50 180 l\n10 20 l"));
+        assert!(!ink.contains(" re"));
+        assert!(highlight.contains("3 140 25 30 re"));
+        super::append_displayed_overlay(
             &mut document,
             page,
-            fonts,
-            &mut BTreeMap::new(),
-            &ink,
-            visible,
+            space,
+            format!("{ink}{highlight}").as_bytes(),
         )
         .unwrap();
-        assert!(content.contains("200 30 m\n40 70 l"));
-    }
-
-    #[test]
-    fn freehand_flatten_draws_real_loop() {
-        use crate::storage::annotations::StrokePoint;
-        let mut document = LopdfDocument::with_version("1.7");
-        let page_id =
-            document.add_object(dictionary! { "Type" => "Page", "Resources" => dictionary! {} });
-        let fonts = test_fonts(&mut document);
-        let annotation = FlattenAnnotation {
-            id: "loop".into(),
-            page_index: 0,
-            annotation_type: FlattenAnnotationType::FreehandDraw,
-            color: "#336699".into(),
-            content: None,
-            bounds: FlattenBounds {
-                x: 10.,
-                y: 20.,
-                width: 40.,
-                height: 20.,
-            },
-            stroke: Some(vec![
-                StrokePoint { x: 10., y: 20. },
-                StrokePoint { x: 50., y: 40. },
-                StrokePoint { x: 10., y: 20. },
-            ]),
-        };
-        let content = draw_annotation_content(
-            &mut document,
-            page_id,
-            fonts,
-            &mut BTreeMap::new(),
-            &annotation,
-            PageBox {
-                left: 5.,
-                bottom: 7.,
-                right: 200.,
-                top: 200.,
-            },
-        )
-        .unwrap();
-        assert!(content.contains("15 27 m\n55 47 l\n15 27 l"));
-        assert!(!content.contains(" re"));
-        document
-            .get_dictionary_mut(page_id)
+        let ops = lopdf::content::Content::decode_strict(&document.get_page_content(page))
             .unwrap()
-            .set("Rotate", 90);
-        let rotated = draw_annotation_content(
-            &mut document,
-            page_id,
-            fonts,
-            &mut BTreeMap::new(),
-            &annotation,
-            PageBox {
-                left: 5.,
-                bottom: 7.,
-                right: 200.,
-                top: 200.,
-            },
-        )
-        .unwrap();
-        assert!(rotated.contains("180 17 m\n160 57 l\n180 17 l"));
+            .operations;
+        let matrices = ops
+            .iter()
+            .filter(|op| op.operator == "cm")
+            .collect::<Vec<_>>();
+        assert_eq!(matrices.len(), 1);
+        let matrix = matrices[0]
+            .operands
+            .iter()
+            .map(|object| object.as_float().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(matrix, [0., 1., -1., 0., 220., 20.]);
     }
 
     #[test]
@@ -2220,20 +2187,9 @@ Initials"#
         };
         let mut ext_gstates = BTreeMap::new();
 
-        let content = draw_annotation_content(
-            &mut document,
-            page_id,
-            fonts,
-            &mut ext_gstates,
-            &annotation,
-            PageBox {
-                left: 0.0,
-                bottom: 0.0,
-                right: 200.0,
-                top: 200.0,
-            },
-        )
-        .expect("freehand annotation should draw as dashed box");
+        let content =
+            draw_annotation_content(&mut document, page_id, fonts, &mut ext_gstates, &annotation)
+                .expect("freehand annotation should draw as dashed box");
 
         assert!(content.contains("/GS900PDF500 gs"));
         assert!(content.contains("[3 2] 0 d"));
@@ -2274,12 +2230,6 @@ Initials"#
                 color: None,
                 opacity: None,
             },
-            PageBox {
-                left: 0.0,
-                bottom: 0.0,
-                right: 200.0,
-                top: 200.0,
-            },
         )
         .expect("signature should draw");
 
@@ -2303,12 +2253,6 @@ Initials"#
                 image_data: None,
                 color: None,
                 opacity: None,
-            },
-            PageBox {
-                left: 0.0,
-                bottom: 0.0,
-                right: 200.0,
-                top: 200.0,
             },
         )
         .expect("stamp should draw");
@@ -2347,7 +2291,8 @@ Initials"#
             10.0,
             (0.0, 0.0, 0.0),
             TextAlign::Left,
-            1.0,
+            &mut PageLabelLayout::new((200., 200.)),
+            PageLabelEdge::Bottom,
         )
         .expect("text should draw with collision-safe resource name");
 
@@ -2372,20 +2317,281 @@ Initials"#
     }
 
     #[test]
-    fn rotated_pages_are_rejected_before_flattening_output_is_written() {
-        let mut document = LopdfDocument::with_version("1.7");
-        let page_id = document.add_object(dictionary! {
-            "Type" => "Page",
-            "Rotate" => 90,
-            "Resources" => dictionary! {},
-        });
+    fn refuses_ambiguous_rotation_for_a_selected_overlay() {
+        let (mut document, page) = inherited_crop_page(90.into());
+        let pages = document.get_pages();
+        let bates = BatesNumberingOptions {
+            enabled: true,
+            prefix: "R-".into(),
+            suffix: String::new(),
+            start_number: 14,
+            digits: 4,
+            position: BatesPosition::BottomRight,
+            font_size: 10.,
+            color: "#000000".into(),
+            margin: 12.,
+            page_indices: None,
+        };
+        document
+            .get_dictionary_mut(page)
+            .unwrap()
+            .set("Rotate", LopdfObject::Null);
+        let error =
+            super::validate_flatten_geometry(&document, &pages, 1, &[], &[], None, Some(&bates))
+                .err()
+                .unwrap();
+        assert!(error.to_string().contains("rotation"));
 
-        let err = validate_unrotated_page(&document, page_id, 1)
-            .expect_err("rotated page should be rejected");
+        document.get_dictionary_mut(page).unwrap().remove(b"Rotate");
+        let spaces =
+            super::validate_flatten_geometry(&document, &pages, 1, &[], &[], None, Some(&bates))
+                .unwrap();
+        let fonts = test_fonts(&mut document);
+        let content = super::draw_bates_content(
+            &mut document,
+            page,
+            fonts,
+            &mut BTreeMap::new(),
+            &bates,
+            &mut PageLabelLayout::new(spaces[&0].displayed_size()),
+            1,
+        )
+        .unwrap();
+        assert!(content.contains("<522D30303134> Tj"));
+        assert!(content.contains(" 12 Tm"));
+    }
 
-        match err {
-            AppError::InvalidInput(message) => assert!(message.contains("rotated page 1")),
-            other => panic!("unexpected error variant: {other:?}"),
+    #[test]
+    fn centers_exact_advances_and_fits_long_watermarks_in_a_narrow_box() {
+        let (mut document, page) = inherited_crop_page(90.into());
+        let fonts = test_fonts(&mut document);
+        let mut states = BTreeMap::new();
+        let color = (0., 0., 0.);
+        for (text, expected_x) in [("WWW", "75.01"), ("iii", "91.66")] {
+            let content = draw_text_at(
+                &mut document,
+                page,
+                fonts.get(TextFont::Signature),
+                &mut states,
+                text,
+                100.,
+                40.,
+                20.,
+                color,
+                TextAlign::Center,
+                &mut PageLabelLayout::new((200., 200.)),
+                PageLabelEdge::Bottom,
+            )
+            .unwrap();
+            assert!(
+                content.contains(&format!("1 0 0 1 {expected_x} 40 Tm")),
+                "{content}"
+            );
+        }
+
+        let bounds = FlattenBounds {
+            x: 5.,
+            y: 10.,
+            width: 44.,
+            height: 160.,
+        };
+        let label = "WATERMARK";
+        let content = super::draw_text_box(
+            &mut document,
+            page,
+            fonts.get(TextFont::Bold),
+            &mut states,
+            label,
+            &bounds,
+            color,
+            72.,
+            0.18,
+        )
+        .unwrap();
+        let ops = lopdf::content::Content::decode_strict(content.as_bytes())
+            .unwrap()
+            .operations;
+        let op = |name| ops.iter().find(|op| op.operator == name).unwrap();
+        let size = f64::from(op("Tf").operands[1].as_float().unwrap());
+        let baseline = f64::from(op("Tm").operands[5].as_float().unwrap());
+        assert!((1. ..18.).contains(&size));
+        assert!((baseline - (90. - 0.30 * size)).abs() < 0.001);
+        let bytes = op("Tj").operands[0].as_str().unwrap();
+        assert_eq!(bytes, label.as_bytes());
+        assert!(super::metrics::text_width("Helvetica-Bold", bytes, size).unwrap() <= 40.);
+    }
+    #[test]
+    fn header_footer_and_bates_keep_displayed_anchors_at_all_turns() {
+        let header_footer = super::HeaderFooterOptions {
+            header_left: Some("Header".into()),
+            header_center: None,
+            header_right: None,
+            footer_left: Some("Footer".into()),
+            footer_center: None,
+            footer_right: None,
+            include_page_numbers: false,
+            page_number_format: None,
+            font_size: 10.,
+            color: "#000000".into(),
+            margin: 12.,
+        };
+        let bates = BatesNumberingOptions {
+            enabled: true,
+            prefix: "R-".into(),
+            suffix: String::new(),
+            start_number: 14,
+            digits: 4,
+            position: BatesPosition::BottomRight,
+            font_size: 10.,
+            color: "#000000".into(),
+            margin: 12.,
+            page_indices: None,
+        };
+        for rotation in [0, 90, 180, 270] {
+            let (mut document, page) = inherited_crop_page(rotation.into());
+            let spaces = super::validate_flatten_geometry(
+                &document,
+                &document.get_pages(),
+                1,
+                &[],
+                &[],
+                Some(&header_footer),
+                Some(&bates),
+            )
+            .unwrap();
+            let space = spaces[&0];
+            let (width, height) = space.displayed_size();
+            let fonts = test_fonts(&mut document);
+            let mut states = BTreeMap::new();
+            let mut labels = PageLabelLayout::new((width, height));
+            let header_content = super::draw_header_footer_content(
+                &mut document,
+                page,
+                fonts,
+                &mut states,
+                &header_footer,
+                &mut labels,
+                0,
+                1,
+            )
+            .unwrap();
+            assert!(header_content.contains(&format!(
+                "1 0 0 1 12 {} Tm\n<486561646572> Tj",
+                height - 22.
+            )));
+            assert!(header_content.contains("1 0 0 1 12 12 Tm\n<466F6F746572> Tj"));
+
+            let text = super::draw_bates_content(
+                &mut document,
+                page,
+                fonts,
+                &mut states,
+                &bates,
+                &mut labels,
+                1,
+            )
+            .unwrap();
+            let advance = super::metrics::text_width("Helvetica", b"R-0014", 10.).unwrap();
+            assert!(text.contains(&format!(
+                "1 0 0 1 {} 12 Tm\n<522D30303134> Tj",
+                super::fmt(width - 12. - advance)
+            )));
+        }
+    }
+    #[test]
+    fn overlapping_footer_page_number_and_bates_stack_or_refuse_before_writing() {
+        let (mut document, page) = inherited_crop_page(90.into());
+        let fonts = test_fonts(&mut document);
+        let mut states = BTreeMap::new();
+        let header_footer = super::HeaderFooterOptions {
+            header_left: None,
+            header_center: None,
+            header_right: None,
+            footer_left: None,
+            footer_center: None,
+            footer_right: Some("VIEW FOOTER".into()),
+            include_page_numbers: true,
+            page_number_format: None,
+            font_size: 10.,
+            color: "#000000".into(),
+            margin: 26.,
+        };
+        let bates = BatesNumberingOptions {
+            enabled: true,
+            prefix: "ROT-".into(),
+            suffix: String::new(),
+            start_number: 1,
+            digits: 4,
+            position: BatesPosition::BottomRight,
+            font_size: 10.,
+            color: "#000000".into(),
+            margin: 26.,
+            page_indices: None,
+        };
+        let mut labels = PageLabelLayout::new((210., 310.));
+        let content = super::draw_header_footer_content(
+            &mut document,
+            page,
+            fonts,
+            &mut states,
+            &header_footer,
+            &mut labels,
+            1,
+            5,
+        )
+        .unwrap()
+            + &super::draw_bates_content(
+                &mut document,
+                page,
+                fonts,
+                &mut states,
+                &bates,
+                &mut labels,
+                1,
+            )
+            .unwrap();
+        let ops = lopdf::content::Content::decode_strict(content.as_bytes())
+            .unwrap()
+            .operations;
+        let baselines = ops
+            .iter()
+            .filter(|op| op.operator == "Tm")
+            .map(|op| op.operands[5].as_float().unwrap())
+            .collect::<Vec<_>>();
+        let labels_written = ops
+            .iter()
+            .filter(|op| op.operator == "Tj")
+            .map(|op| op.operands[0].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(baselines, [26., 39., 52.]);
+        assert_eq!(
+            labels_written,
+            [
+                b"VIEW FOOTER".as_slice(),
+                b"Page 2 of 5".as_slice(),
+                b"ROT-0001".as_slice()
+            ]
+        );
+        assert!(labels
+            .occupied
+            .windows(2)
+            .all(|pair| pair[0].top < pair[1].bottom));
+
+        for size in [(210., 38.), (90., 310.)] {
+            let error = super::draw_header_footer_content(
+                &mut document,
+                page,
+                fonts,
+                &mut states,
+                &header_footer,
+                &mut PageLabelLayout::new(size),
+                1,
+                5,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(error, AppError::InvalidInput(message) if message.contains("page labels do not fit"))
+            );
         }
     }
 }

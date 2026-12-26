@@ -348,6 +348,105 @@ def check_rotated_insertions(directory):
     print("Poppler verified rotated insertions, image orientation, text and link targets")
 
 
+def check_rotated_overlays(directory):
+    source = directory / "rotated-overlays-source.pdf"
+    output = directory / "rotated-overlays-flattened.pdf"
+    labels = page_text(output, "-cropbox", "-raw")
+    require(len(labels) == 5, "Flatten changed page count")
+    for page, rotation in enumerate((0, 90, 180, 270, 90), 1):
+        before = raster(source, page)
+        image = raster(output, page)
+        w, h, rgb = image
+        require(before[:2] == (w, h) == ((210, 310) if rotation % 180 else (310, 210)),
+                f"Wrong flattened crop on page {page}")
+        label = " ".join(labels[page - 1].split())
+        require("KEEP OVERLAY" in label, "Missing source text after flatten")
+        if page == 5:
+            require(before == image and label == "KEEP OVERLAY", "Untouched page changed")
+            continue
+        for expected in ("Démo Sign", "XZ", "MARKED", "LOCAL COPY"):
+            require(label.count(expected) == 1, f"Missing or repeated {expected} on page {page}")
+
+        # Read in displayed PDF points with the origin at the lower left.
+        def pixel(x, y):
+            index = 3 * ((h - 1 - y) * w + x)
+            return tuple(rgb[index:index + 3])
+
+        corners = [(255, 0, 0), (255, 255, 0), (0, 0, 255), (0, 255, 255)]
+        for left, bottom, width, height, opacity in ((28, 152, 64, 32, 1), (28, 66, 34, 17, .5)):
+            for corner, color in enumerate(corners):
+                x = left + width * (1 if corner % 2 == 0 else 3) // 4
+                y = bottom + height * (3 if corner < 2 else 1) // 4
+                expected = [255 - (255 - c) * opacity for c in color]
+                require(all(abs(a - b) <= 3 for a, b in zip(pixel(x, y), expected)),
+                        f"Image orientation or opacity at {rotation} degrees, point {(x, y)}")
+
+        def check_ink(name, matches, box, tolerance=2):
+            points = [(x, h - 1 - y) for x, y in color_positions(image, matches)]
+            require(points, f"Missing {name} on page {page}")
+            actual = bounds(points)
+            require(all(abs(a - b) <= tolerance for a, b in zip(actual, box)),
+                    f"Misplaced {name} at {rotation} degrees: {actual}")
+            return points
+
+        check_ink("signature", lambda r, g, b: b > r + 30 and r > g + 40 and r < 190,
+                  (115, 162, 181, 175), 3)
+        check_ink("initials", lambda r, g, b: g > r + 40 and abs(r - b) < 3 and r < 95,
+                  (48, 114, 62, 122), 3)
+        stamp = check_ink("stamp", lambda r, g, b: 170 < r < 234 and r > g + 100 and abs(g - b) < 4,
+                          (100, 101, 189, 134))
+        text = [(x, y) for x, y in stamp if 104 <= x <= 186 and 105 <= y <= 131]
+        require(text and all(abs(a - b) <= 3 for a, b in zip(bounds(text), (119, 115, 170, 123))),
+                f"Stamp lettering moved on page {page}")
+        check_ink("watermark", lambda r, g, b: abs(r - g) < 4 and 155 < r < 195 and b > r + 25,
+                  (67, 70, 182, 82), 3)
+        check_ink("highlight", lambda r, g, b: r > 248 and 210 < g < 235 and 150 < b < 182,
+                  (24, 25, 89, 36))
+        stroke = check_ink("pen", lambda r, g, b: abs(2 * g - r - 255) <= 5 and abs(r - b) < 3 and 115 < r < 172,
+                           (108, 18, 171, 37))
+        for x, y in ((108, 18), (130, 33), (151, 22), (171, 37)):
+            require(any(abs(px - x) <= 2 and abs(py - y) <= 2 for px, py in stroke),
+                    f"Missing ink vertex on page {page}")
+        def black(r, g, b):
+            return max(r, g, b) < 60
+        require(color_positions(before, black) == color_positions(image, black),
+                f"Source text moved on page {page}")
+    numbered = directory / "rotated-overlays-numbered.pdf"
+    pages = page_text(numbered, "-cropbox", "-raw")
+    require(len(pages) == 5, "Numbering changed page count")
+    for page, words in enumerate(pages, 1):
+        label = " ".join(words.split())
+        require(all(label.count(text) == 1 for text in ("VIEW HEADER", "VIEW FOOTER", "KEEP OVERLAY")),
+                f"Wrong header or footer on page {page}")
+        require(re.findall(r"ROT-\d+", label) == ([f"ROT-{page:04d}"] if page < 5 else []),
+                f"Wrong Bates label on page {page}")
+        original = raster(source, page)
+        numbered_page = raster(numbered, page)
+        w, h = numbered_page[:2]
+        require(original[:2] == (w, h), "Numbering changed the crop")
+        def dark(r, g, b):
+            return max(r, g, b) < 150
+        existing = set(color_positions(original, dark))
+        marked = set(color_positions(numbered_page, dark))
+        require(existing <= marked, "Numbering changed original artwork")
+        added = marked - existing
+        for name, left, top, right in (
+            ("header", 26, 26, 104),
+            ("footer", w - 105, h - 36, w - 26),
+            ("Bates", w - 83, 26, w - 26),
+        ):
+            points = {(x, y) for x, y in added if left - 2 <= x <= right + 2 and top - 2 <= y <= top + 12}
+            if name == "Bates" and page == 5:
+                continue
+            require(points, f"Missing {name} on page {page}")
+            x0, y0, x1, y1 = bounds(points)
+            require(x1 - x0 > 35 and 5 <= y1 - y0 <= 10,
+                    f"Misplaced {name} on page {page}")
+            added -= points
+        require(not added, f"Unexpected numbering outside margins on page {page}")
+    print("Verified rotated signature artwork, initials, stamp, watermark, ink and numbering in Poppler.")
+
+
 def check_rotated_objects(directory):
     source = directory / "rotated-objects-source.pdf"
     direct = directory / "rotated-objects-direct.pdf"
@@ -878,7 +977,7 @@ if __name__ == "__main__":
         else:
             for check in (
                 check_office_workflow, check_password_copies, check_direct_objects, check_object_batch, check_unicode_boxes,
-                check_unicode_replacements, check_rotated_objects, check_rotated_insertions,
+                check_unicode_replacements, check_rotated_objects, check_rotated_insertions, check_rotated_overlays,
                 check_searchable_ocr, check_annotation, check_form, check_redaction, check_docx, check_pdfa,
             ):
                 check(directory)

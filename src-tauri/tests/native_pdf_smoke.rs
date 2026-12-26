@@ -55,6 +55,8 @@ mod revisions;
 mod rotated_insertions;
 #[path = "native_pdf_smoke/rotated_objects.rs"]
 mod rotated_objects;
+#[path = "native_pdf_smoke/rotated_overlays.rs"]
+mod rotated_overlays;
 #[path = "native_pdf_smoke/searchable_ocr.rs"]
 mod searchable_ocr;
 #[path = "native_pdf_smoke/unicode_boxes.rs"]
@@ -870,6 +872,7 @@ fn native_pdf_command_smoke_opens_renders_searches_and_exports_real_pdf() {
     run_annotation_and_bookmark_smoke(state, &temp_dir);
     run_form_fill_smoke(app.state::<AppState>(), &temp_dir);
     run_signature_flatten_smoke(app.state::<AppState>(), &temp_dir);
+    rotated_overlays::run(app.state::<AppState>(), &temp_dir);
     run_protect_smoke(app.state::<AppState>(), &temp_dir);
     redaction::run(app.state::<AppState>(), &temp_dir);
     revisions::run(app.state::<AppState>(), &temp_dir);

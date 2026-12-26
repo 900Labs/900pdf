@@ -59,6 +59,7 @@ use crate::AppState;
 mod fonts;
 mod objects;
 mod page_document;
+pub(super) use objects::PageSpace;
 use page_document::PageDocument;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2071,6 +2072,31 @@ fn validate_direct_url(value: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Draw application-generated overlays in visible bottom-left page coordinates.
+pub(super) fn append_displayed_overlay(
+    document: &mut LopdfDocument,
+    page_id: LopdfObjectId,
+    space: PageSpace,
+    content: &[u8],
+) -> AppResult<()> {
+    if content.is_empty() {
+        return Ok(());
+    }
+    let mut state = ContentState::default();
+    state
+        .observe(content)
+        .and_then(|()| state.require_closed())
+        .map_err(|_| {
+            AppError::PdfEngine("Could not isolate generated PDF overlay content.".into())
+        })?;
+
+    let [a, b, c, d, x, y] = space.display_to_raw_matrix().map(|value| value as f32);
+    let mut overlay = format!("q\n{a} {b} {c} {d} {x} {y} cm\n").into_bytes();
+    overlay.extend_from_slice(content);
+    overlay.extend_from_slice(b"\nn\nQ\n");
+    append_direct_content(document, page_id, overlay)
+}
+
 /// A page's streams execute as one program. Finish the source path while
 /// its saved graphics state is active before drawing in page coordinates.
 fn append_direct_content(
@@ -3013,7 +3039,51 @@ fn set_page_resource_reference(
     resource_name: &str,
     object_id: LopdfObjectId,
 ) -> AppResult<String> {
-    let mut resources = resolve_page_resources(document, page_id)?;
+    let resources = resolve_page_resources(document, page_id)?;
+    register_page_resource(
+        document,
+        page_id,
+        resources,
+        resource_kind,
+        resource_name,
+        object_id,
+    )
+}
+
+pub(super) fn set_overlay_page_resource_reference(
+    document: &mut LopdfDocument,
+    page_id: LopdfObjectId,
+    resource_kind: &[u8],
+    resource_name: &str,
+    object_id: LopdfObjectId,
+) -> AppResult<String> {
+    let (entry, crossed_null) = inherited_page_resources(document, page_id)?;
+    // Some readers treat a null entry as masking the inherited resources.
+    // Materializing them could change the source art in a flattened copy.
+    if crossed_null && entry.is_some_and(|resources| !resources.is_empty()) {
+        return Err(AppError::PdfEngine(
+            "Ambiguous PDF page resources from a null entry and inherited resources.".into(),
+        ));
+    }
+    let resources = entry.cloned().unwrap_or_default();
+    register_page_resource(
+        document,
+        page_id,
+        resources,
+        resource_kind,
+        resource_name,
+        object_id,
+    )
+}
+
+fn register_page_resource(
+    document: &mut LopdfDocument,
+    page_id: LopdfObjectId,
+    mut resources: Dictionary,
+    resource_kind: &[u8],
+    resource_name: &str,
+    object_id: LopdfObjectId,
+) -> AppResult<String> {
     let mut group = if resources.has(resource_kind) {
         let group = resources
             .get_deref(resource_kind, document)
@@ -3075,15 +3145,24 @@ fn resolve_page_resources(
     document: &LopdfDocument,
     page_id: LopdfObjectId,
 ) -> AppResult<Dictionary> {
-    let (entry, _) =
+    let (entry, _) = inherited_page_resources(document, page_id)?;
+    Ok(entry.cloned().unwrap_or_default())
+}
+
+fn inherited_page_resources(
+    document: &LopdfDocument,
+    page_id: LopdfObjectId,
+) -> AppResult<(Option<&Dictionary>, bool)> {
+    let (entry, crossed_null) =
         crate::commands::annotation_export::inherited_entry(document, page_id, b"Resources")?;
-    match entry {
-        Some(resources) => resources
-            .as_dict()
-            .cloned()
-            .map_err(|e| map_lopdf_error("Invalid inherited page resources", e)),
-        None => Ok(Dictionary::new()),
-    }
+    let entry = entry
+        .map(|resources| {
+            resources
+                .as_dict()
+                .map_err(|e| map_lopdf_error("Invalid inherited page resources", e))
+        })
+        .transpose()?;
+    Ok((entry, crossed_null))
 }
 
 fn direct_color_to_rgb(value: &str) -> Option<(f64, f64, f64)> {
@@ -3560,6 +3639,79 @@ mod tests {
     }
 
     #[test]
+    fn displayed_overlays_scope_one_rotation_and_leave_shared_source_streams_intact() {
+        const ORIGINAL: &[u8] = b"2 0 0 2 3 4 cm\n0 0 15 15 re W";
+        const OVERLAY: &[u8] = b"q 0 1 0 rg 10 20 24 18 re f Q\n";
+        for (rotation, matrix) in [
+            (0, [1., 0., 0., 1., 20., 30.]),
+            (90, [0., 1., -1., 0., 270., 30.]),
+            (180, [-1., 0., 0., -1., 270., 240.]),
+            (270, [0., -1., 1., 0., 20., 240.]),
+        ] {
+            let mut document = LopdfDocument::new();
+            let pages = document.new_object_id();
+            let stream = document.add_object(Stream::new(dictionary! {}, ORIGINAL.to_vec()));
+            let shared_list = document.add_object(vec![LopdfObject::Reference(stream)]);
+            let page = document.add_object(
+                dictionary! { "Type" => "Page", "Parent" => pages, "Contents" => shared_list },
+            );
+            let sibling = document.add_object(
+                dictionary! { "Type" => "Page", "Parent" => pages, "Contents" => shared_list },
+            );
+            document.set_object(pages, dictionary! {
+                "Type" => "Pages", "Kids" => vec![LopdfObject::Reference(page), LopdfObject::Reference(sibling)], "Count" => 2,
+                "MediaBox" => vec![0.into(), 0.into(), 300.into(), 300.into()],
+                "CropBox" => vec![20.into(), 30.into(), 270.into(), 240.into()], "Rotate" => rotation,
+            });
+            let catalog =
+                document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+            document.trailer.set("Root", catalog);
+            let space = super::PageSpace::for_page(&document, page).unwrap();
+
+            let original_size = document.objects.len();
+            super::append_displayed_overlay(&mut document, page, space, b"").unwrap();
+            assert!(super::append_displayed_overlay(&mut document, page, space, b"Q").is_err());
+            assert_eq!(document.objects.len(), original_size);
+            assert_eq!(document.get_page_contents(page), [stream]);
+
+            super::append_displayed_overlay(&mut document, page, space, OVERLAY).unwrap();
+            let ids = document.get_page_contents(page);
+            assert_eq!(ids.len(), 4);
+            assert_eq!(ids[1], stream);
+            assert_eq!(document.get_page_contents(sibling), [stream]);
+            let raw = |id| {
+                document
+                    .get_object(id)
+                    .unwrap()
+                    .as_stream()
+                    .unwrap()
+                    .content
+                    .as_slice()
+            };
+            assert_eq!(raw(ids[0]), b"q\n");
+            assert_eq!(raw(stream), ORIGINAL);
+            assert_eq!(raw(ids[2]), b"\nn\nQ\n");
+            let content = super::Content::decode_strict(raw(ids[3])).unwrap();
+            let operations = content.operations;
+            assert_eq!(
+                operations
+                    .iter()
+                    .map(|op| op.operator.as_str())
+                    .collect::<Vec<_>>(),
+                ["q", "cm", "q", "rg", "re", "f", "Q", "n", "Q"]
+            );
+            assert_eq!(
+                super::matrix_operands(&operations[1].operands),
+                Some(matrix)
+            );
+            assert_eq!(
+                super::rect_operands(&operations[4].operands),
+                Some([10., 20., 34., 38.])
+            );
+        }
+    }
+
+    #[test]
     fn direct_additions_preserve_deep_inherited_resources_and_reject_broken_groups() {
         use lopdf::{dictionary, Document, Object};
         let mut document = Document::new();
@@ -3600,6 +3752,63 @@ mod tests {
             new_font
         )
         .is_err());
+    }
+
+    #[test]
+    fn resource_copy_refuses_a_null_that_could_mask_inherited_source_art() {
+        let mut document = LopdfDocument::new();
+        let old_font =
+            document.add_object(dictionary! { "Type" => "Font", "BaseFont" => "Courier" });
+        let new_font =
+            document.add_object(dictionary! { "Type" => "Font", "BaseFont" => "Helvetica" });
+        let resources =
+            document.add_object(dictionary! { "Font" => dictionary! { "Existing" => old_font } });
+        let parent = document.add_object(dictionary! { "Resources" => resources });
+        let page = document
+            .add_object(dictionary! { "Parent" => parent, "Resources" => LopdfObject::Null });
+        let result = super::set_overlay_page_resource_reference(
+            &mut document,
+            page,
+            b"Font",
+            "Overlay",
+            new_font,
+        );
+        assert!(
+            matches!(result, Err(AppError::PdfEngine(message)) if message.contains("Ambiguous PDF page resources"))
+        );
+        assert_eq!(
+            document
+                .get_dictionary(page)
+                .unwrap()
+                .get(b"Resources")
+                .unwrap(),
+            &LopdfObject::Null
+        );
+        assert_eq!(
+            document
+                .get_dictionary(resources)
+                .unwrap()
+                .get(b"Font")
+                .unwrap()
+                .as_dict()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let page_without_ancestor =
+            document.add_object(dictionary! { "Resources" => LopdfObject::Null });
+        assert_eq!(
+            super::set_overlay_page_resource_reference(
+                &mut document,
+                page_without_ancestor,
+                b"Font",
+                "Overlay",
+                new_font
+            )
+            .unwrap(),
+            "Overlay"
+        );
     }
 
     #[test]

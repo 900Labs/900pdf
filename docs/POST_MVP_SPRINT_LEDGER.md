@@ -257,9 +257,8 @@ test command with `TMPDIR="$PWD/.tmp"`.
   - made page resource insertion collision-safe so source PDFs that already use
     `F900PDF...`, `GS900PDF...`, or `Im900PDF...` names keep their original
     resources and flattened content gets a suffixed resource name
-  - rejected rotated pages with a clear invalid-input error before writing
-    flattened output, avoiding silent misplacement until a rotation-aware
-    coordinate transform is implemented
+  - initially restricted flattening to unrotated pages. Later work added
+    support for all four rotations using the displayed crop.
   - changed text-note annotation flattening to export the compact note icon
     shown in the viewer instead of flattening the selected popup text into a
     full annotation-sized rectangle
@@ -1191,6 +1190,9 @@ test command with `TMPDIR="$PWD/.tmp"`.
   in PDFium and Poppler. Insertions also follow the visible crop. Test
   upright text and images, shape placement and link destinations at every
   quarter turn. Check the original document after any refused edit.
+- Flatten signatures, initials, stamps and watermarks alongside ink on
+  cropped and rotated pages. Check orientation and opacity after reopening.
+  Headers, footers, page numbers and Bates labels use the displayed edges.
 - To replace a supported run with accented text, [select an embeddable
   TrueType font](../README.md#editing-a-page) for that change. A missing
   glyph or a line extending outside the crop stops the save.

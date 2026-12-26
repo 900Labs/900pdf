@@ -18,6 +18,7 @@
   } from '$lib/signatures/signature-content.js'
   import { getTextHighlightBounds } from './highlight-geometry.js'
   import { getPanDelta, type PanPoint } from './pan.js'
+  import { overlayTextSize } from '$lib/signatures/overlay-fit.js'
 
   interface Props {
     pageIndex: number
@@ -456,6 +457,7 @@
   ): number {
     if (!payload) return fallbackOpacity
     if (payload.opacity !== null) return payload.opacity
+    if (payload.kind === 'watermark') return 0.18
     return payload.kind === 'signature' || payload.kind === 'initials' ? 1 : fallbackOpacity
   }
 
@@ -533,6 +535,15 @@
     {@const opacity = annotationOpacity(ann.annotationType)}
     {@const color = ann.color}
     {@const signaturePayload = decodeSignatureAnnotationContent(ann.content)}
+    {@const overlayRole = signaturePayload?.kind ?? 'stamp'}
+    {@const overlayText = (
+      ann.content === null ? 'STAMP' : signatureAnnotationDisplayText(ann.content)
+    ).replace(/[\r\n]/g, ' ')}
+    {@const overlayFontSize =
+      ann.annotationType === 'Stamp' && signaturePayload?.mode !== 'image'
+        ? overlayTextSize(overlayRole, overlayText, svgBounds.w / scaleX, svgBounds.h / scaleY) *
+          scaleY
+        : 0}
 
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <g
@@ -562,7 +573,7 @@
           x2={svgBounds.x + svgBounds.w}
           y2={svgBounds.y + svgBounds.h}
           stroke={color}
-          stroke-width="1.5"
+          stroke-width={1.5 * scaleX}
           stroke-linecap="round"
           {opacity}
         />
@@ -573,7 +584,7 @@
           x2={svgBounds.x + svgBounds.w}
           y2={svgBounds.y + svgBounds.h / 2}
           stroke={color}
-          stroke-width="1.5"
+          stroke-width={1.5 * scaleX}
           stroke-linecap="round"
           {opacity}
         />
@@ -585,7 +596,7 @@
           height={svgBounds.h}
           fill={hexToRgba(color, 0.1)}
           stroke={color}
-          stroke-width="2"
+          stroke-width={2 * scaleX}
           rx="1"
           {opacity}
         />
@@ -628,7 +639,7 @@
           ry={svgBounds.h / 2}
           fill={hexToRgba(color, 0.1)}
           stroke={color}
-          stroke-width="2"
+          stroke-width={2 * scaleX}
           {opacity}
         />
       {:else if ann.annotationType === 'Arrow'}
@@ -638,7 +649,7 @@
           x2={svgBounds.x + svgBounds.w}
           y2={svgBounds.y}
           stroke={color}
-          stroke-width="2"
+          stroke-width={2 * scaleX}
           stroke-linecap="round"
           marker-end="url(#{arrowMarkerId})"
           {opacity}
@@ -661,15 +672,16 @@
           {#if signaturePayload?.kind === 'watermark'}
             <text
               x={svgBounds.x + svgBounds.w / 2}
-              y={svgBounds.y + svgBounds.h / 2}
+              y={svgBounds.y + svgBounds.h / 2 + overlayFontSize * 0.3}
               fill={color}
               text-anchor="middle"
-              dominant-baseline="middle"
-              font-size={Math.max(18, Math.min(svgBounds.h * 0.42, 72))}
+              dominant-baseline="alphabetic"
+              font-size={overlayFontSize}
+              style="white-space: pre; font-kerning: none"
               font-family="Arial, Helvetica, sans-serif"
               font-weight="700"
             >
-              {signatureAnnotationDisplayText(ann.content)}
+              {overlayText}
             </text>
           {:else if signaturePayload?.mode === 'image'}
             <image
@@ -683,15 +695,16 @@
           {:else if signaturePayload?.kind === 'signature' || signaturePayload?.kind === 'initials'}
             <text
               x={svgBounds.x + svgBounds.w / 2}
-              y={svgBounds.y + svgBounds.h / 2}
+              y={svgBounds.y + svgBounds.h / 2 + overlayFontSize * 0.3}
               fill={color}
               text-anchor="middle"
-              dominant-baseline="middle"
-              font-size={Math.max(12, Math.min(svgBounds.h * 0.46, 36))}
+              dominant-baseline="alphabetic"
+              font-size={overlayFontSize}
+              style="white-space: pre; font-kerning: none"
               font-family="'Times New Roman', Times, serif"
               font-style="italic"
             >
-              {signatureAnnotationDisplayText(ann.content)}
+              {overlayText}
             </text>
           {:else}
             <rect
@@ -701,20 +714,20 @@
               height={svgBounds.h}
               fill={hexToRgba(color, 0.08)}
               stroke={color}
-              stroke-width="2"
-              rx="4"
+              stroke-width={2 * scaleX}
             />
             <text
               x={svgBounds.x + svgBounds.w / 2}
-              y={svgBounds.y + svgBounds.h / 2}
+              y={svgBounds.y + svgBounds.h / 2 + overlayFontSize * 0.3}
               fill={color}
               text-anchor="middle"
-              dominant-baseline="middle"
-              font-size={Math.max(12, Math.min(svgBounds.h * 0.42, 28))}
+              dominant-baseline="alphabetic"
+              font-size={overlayFontSize}
+              style="white-space: pre; font-kerning: none"
               font-family="Arial, Helvetica, sans-serif"
               font-weight="700"
             >
-              {signatureAnnotationDisplayText(ann.content) || 'STAMP'}
+              {overlayText}
             </text>
           {/if}
         </g>
@@ -729,7 +742,7 @@
               .join(' ')}
             fill="none"
             stroke={color}
-            stroke-width="1.5"
+            stroke-width={1.5 * scaleX}
             stroke-linecap="round"
             stroke-linejoin="round"
             opacity="0.5"
@@ -742,8 +755,8 @@
             height={svgBounds.h}
             fill="none"
             stroke={color}
-            stroke-width="1.5"
-            stroke-dasharray="3 2"
+            stroke-width={1.5 * scaleX}
+            stroke-dasharray="{3 * scaleX} {2 * scaleX}"
             opacity="0.5"
           />
         {/if}

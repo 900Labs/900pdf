@@ -164,6 +164,7 @@
   let batesPages = $state<string>('')
   let signingOptionsError = $state<string | null>(null)
   let isFlattening = $state<boolean>(false)
+  let pendingOverlayPlacements = $state(0)
   let isOcrRunning = $state<boolean>(false)
   let copyDialog = $state.raw<{
     mode: 'ocr' | 'docx' | 'pdfa' | PasswordMode | PageEditorMode
@@ -396,9 +397,10 @@
     options: { width?: number; height?: number; pageIndex?: number; color?: string } = {}
   ): Promise<void> {
     const activeDoc = documentStore.activeDocument
-    if (!activeDoc || annotationStore.isReplayingHistory) return
+    if (!activeDoc || isFlattening || annotationStore.isReplayingHistory) return
 
     const { isCurrent, dispose } = guardDocument(activeDoc.docId)
+    pendingOverlayPlacements += 1
     try {
       const pageIndex = options.pageIndex ?? activePageIndex()
       const page = await getPageDimensions(activeDoc.docId, pageIndex)
@@ -422,6 +424,7 @@
         { expectedDocId: activeDoc.docId, isCurrent }
       )
     } finally {
+      pendingOverlayPlacements -= 1
       dispose()
     }
   }
@@ -440,9 +443,10 @@
   async function addWatermark(): Promise<void> {
     const activeDoc = documentStore.activeDocument
     const text = watermarkText.trim()
-    if (!text || !activeDoc || annotationStore.isReplayingHistory) return
+    if (!text || !activeDoc || isFlattening || annotationStore.isReplayingHistory) return
 
     const { isCurrent, dispose } = guardDocument(activeDoc.docId)
+    pendingOverlayPlacements += 1
     try {
       const pageCount = documentStore.pageCount
       const inputs: AnnotationInput[] = []
@@ -470,6 +474,7 @@
           isCurrent,
         })
     } finally {
+      pendingOverlayPlacements -= 1
       dispose()
     }
   }
@@ -624,7 +629,7 @@
 
   async function flattenSignedCopy(): Promise<void> {
     const activeDoc = documentStore.activeDocument
-    if (!activeDoc || isFlattening) return
+    if (!activeDoc || isFlattening || pendingOverlayPlacements > 0) return
 
     signingOptionsError = null
     if (flattenAnnotationScope === 'selected' && !annotationStore.selectedId) {
@@ -635,34 +640,41 @@
     const bates = buildBatesOptions()
     if (signingOptionsError) return
 
-    const outputPath = await saveDialog({
-      filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
-      defaultPath: `${(activeDoc.fileName ?? 'document').replace(/\.pdf$/i, '')}_flattened.pdf`,
-    })
-    if (!outputPath) return
-
     const request = buildFlattenPdfRequest({
       docId: activeDoc.docId,
-      outputPath,
-      annotations: annotationStore.items,
+      outputPath: '',
+      annotations: annotationStore.items.map(annotation => ({
+        ...annotation,
+        bounds: { ...annotation.bounds },
+        ...(annotation.stroke ? { stroke: annotation.stroke.map(point => ({ ...point })) } : {}),
+      })),
       annotationScope: flattenAnnotationScope,
       selectedAnnotationId: annotationStore.selectedId,
       headerFooter: buildHeaderFooterOptions(),
       bates,
     })
-
+    const { isCurrent, dispose } = guardDocument(activeDoc.docId)
     isFlattening = true
-    shellStore.setLoading('flatten-pdf')
+    let loading = false
     try {
-      await flattenPdf(request)
+      if (!isCurrent()) return
+      const outputPath = await saveDialog({
+        filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+        defaultPath: `${(activeDoc.fileName ?? 'document').replace(/\.pdf$/i, '')}_flattened.pdf`,
+      })
+      if (!outputPath || !isCurrent()) return
+      shellStore.setLoading('flatten-pdf')
+      loading = true
+      await flattenPdf({ ...request, outputPath })
       toastStore.toastSuccess(t('toolbar.signing.flattenedSaved'))
       showSigningOptions = false
     } catch (error) {
       console.error('[Toolbar] Failed to flatten signed PDF:', error)
       toastStore.toastError(t('toolbar.signing.errorFlatten'))
     } finally {
+      dispose()
       isFlattening = false
-      shellStore.clearLoading('flatten-pdf')
+      if (loading) shellStore.clearLoading('flatten-pdf')
     }
   }
 
@@ -2337,7 +2349,7 @@
           <button
             class="toolbar-btn primary wide"
             onclick={flattenSignedCopy}
-            disabled={!hasDoc || isFlattening}
+            disabled={!hasDoc || isFlattening || pendingOverlayPlacements > 0}
           >
             {isFlattening
               ? t('toolbar.signing.flattening')
