@@ -1,7 +1,8 @@
 //! Encode the verified visible text as an invisible, position-matched layer.
+use std::collections::BTreeMap;
 use std::io::Write;
 
-use super::visible::{win_ansi_char, VisibleGlyph, VisibleLine, VisiblePage};
+use super::visible::{win_ansi_char, StandardFont, VisibleGlyph, VisibleLine, VisiblePage};
 use super::writer::PdfWriter;
 use super::MAX_PRESERVED_GLYPHS;
 use crate::utils::error::{AppError, AppResult};
@@ -11,43 +12,50 @@ const MAX_METRIC: f64 = 4000.;
 const POSITION_TOLERANCE: f64 = 0.02;
 const METRIC_TOLERANCE: f64 = 0.1;
 const TJ_PRECISION: f64 = 0.001;
-const FONT_NAME: &str = "ArchiveSelection";
 
 #[derive(Clone, Copy)]
 struct Metric {
     width: f64,
     bounds: [f64; 4],
+    measured_advance: bool,
+    terminal_width: Option<f64>,
 }
 
 /// Each character has original numeric metrics derived from the verified
 /// source placement. The generated Type 3 glyphs paint nothing and carry no
 /// source font program, artwork, or metadata.
 pub(super) struct Font {
+    faces: BTreeMap<StandardFont, Face>,
+}
+
+struct Face {
     glyphs: [Option<Metric>; 256],
 }
 
 impl Font {
     pub(super) fn new(pages: &[VisiblePage]) -> AppResult<Self> {
         let mut font = Self {
-            glyphs: [None; 256],
+            faces: BTreeMap::new(),
         };
         let mut budget = MAX_PRESERVED_GLYPHS;
-        let mut has_text = false;
         for page in pages {
             for line in &page.lines {
                 budget = budget.checked_sub(line.glyphs.len()).ok_or_else(invalid)?;
                 let glyphs = checked_line(line, page.width, page.height)?;
-                for glyph in glyphs {
-                    let metric = measure(glyph, line.font_size)?;
-                    let saved = font.glyphs[usize::from(glyph.code)].get_or_insert(metric);
-                    if !saved.matches(metric, line.font_size) {
+                let face = font.faces.entry(line.font).or_insert_with(|| Face {
+                    glyphs: [None; 256],
+                });
+                for (index, glyph) in glyphs.iter().enumerate() {
+                    let measured_advance = index + 1 < glyphs.len();
+                    let metric = measure(glyph, line.font_size, measured_advance)?;
+                    let saved = face.glyphs[usize::from(glyph.code)].get_or_insert(metric);
+                    if !saved.merge(metric, line.font_size) {
                         return Err(invalid());
                     }
-                    has_text = true;
                 }
             }
         }
-        has_text.then_some(font).ok_or_else(invalid)
+        (!font.faces.is_empty()).then_some(font).ok_or_else(invalid)
     }
 
     pub(super) fn build(
@@ -63,16 +71,18 @@ impl Font {
         content.write_all(b"q\nBT\n3 Tr\n")?;
         for line in lines {
             let glyphs = checked_line(line, width, height)?;
+            let face = self.faces.get(&line.font).ok_or_else(invalid)?;
+            let (resource, _) = archive_names(line.font);
             let origin = &glyphs[0];
             let size = line.font_size;
             writeln!(
                 content,
-                "/SEL {size:.6} Tf\n1 0 0 1 {:.6} {:.6} Tm\n[<",
+                "/{resource} {size:.6} Tf\n1 0 0 1 {:.6} {:.6} Tm\n[<",
                 origin.x, origin.baseline
             )?;
             let mut cursor = origin.x;
             for glyph in glyphs {
-                let metric = self.glyphs[usize::from(glyph.code)].ok_or_else(invalid)?;
+                let metric = face.glyphs[usize::from(glyph.code)].ok_or_else(invalid)?;
                 let adjustment = (cursor - glyph.x) / size * UNITS_PER_EM;
                 if adjustment.abs() >= TJ_PRECISION {
                     write!(content, "> {adjustment:.6} <")?;
@@ -87,7 +97,43 @@ impl Font {
         Ok(content)
     }
 
+    pub(super) fn resource_entries(&self, first: u32) -> String {
+        self.font_objects(first)
+            .map(|(source, _, id)| {
+                let (resource, _) = archive_names(source);
+                format!("/{resource} {id} 0 R ")
+            })
+            .collect()
+    }
+
     pub(super) fn write(&self, pdf: &mut PdfWriter<impl Write>, id: u32) -> AppResult<()> {
+        for (source, face, id) in self.font_objects(id) {
+            let (_, name) = archive_names(source);
+            face.write(pdf, id, name)?;
+        }
+        Ok(())
+    }
+
+    fn font_objects(&self, first: u32) -> impl Iterator<Item = (StandardFont, &Face, u32)> {
+        self.faces.iter().scan(first, |next_id, (&source, face)| {
+            let id = *next_id;
+            // Font dictionary, ToUnicode, .notdef, then one stream per used code.
+            *next_id += 3 + face.glyphs.iter().flatten().count() as u32;
+            Some((source, face, id))
+        })
+    }
+}
+
+fn archive_names(source: StandardFont) -> (&'static str, &'static str) {
+    match source {
+        StandardFont::Helvetica => ("SEL", "ArchiveSelection"),
+        StandardFont::Courier => ("SELC", "ArchiveCourierSelection"),
+        StandardFont::TimesRoman => ("SELT", "ArchiveTimesSelection"),
+    }
+}
+
+impl Face {
+    fn write(&self, pdf: &mut PdfWriter<impl Write>, id: u32, name: &str) -> AppResult<()> {
         let used: Vec<_> = (u8::MIN..=u8::MAX)
             .filter_map(|code| self.glyphs[usize::from(code)].map(|metric| (code, metric)))
             .collect();
@@ -107,7 +153,7 @@ impl Font {
         let mut dictionary = Vec::new();
         write!(
             dictionary,
-            "<< /Type /Font /Subtype /Type3 /Name /{FONT_NAME} \
+            "<< /Type /Font /Subtype /Type3 /Name /{name} \
              /FontBBox [{left:.6} {bottom:.6} {right:.6} {top:.6}] \
              /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar {first} /LastChar {last} /Widths ["
         )?;
@@ -127,7 +173,7 @@ impl Font {
         write!(dictionary, "] >> /Resources << >> /ToUnicode {cmap} 0 R >>")?;
         let dictionary = std::str::from_utf8(&dictionary).map_err(|_| invalid())?;
         pdf.object(format_args!("{dictionary}"))?;
-        pdf.stream(format_args!(""), &unicode_cmap(&used)?)?;
+        pdf.stream(format_args!(""), &unicode_cmap(name, &used)?)?;
         pdf.stream(format_args!(""), b"0 0 d0\n")?;
         for (_, metric) in used {
             let [left, bottom, right, top] = metric.bounds;
@@ -142,20 +188,37 @@ impl Font {
 }
 
 impl Metric {
-    fn matches(self, other: Self, size: f64) -> bool {
-        let delta = (self.width - other.width).abs();
-        self.bounds
+    fn merge(&mut self, other: Self, size: f64) -> bool {
+        let measured_delta = if self.measured_advance && other.measured_advance {
+            (self.width - other.width).abs()
+        } else {
+            0.
+        };
+        let terminal_delta = self
+            .terminal_width
+            .zip(other.terminal_width)
+            .map_or(0., |(left, right)| (left - right).abs());
+        let delta = self
+            .bounds
             .into_iter()
             .zip(other.bounds)
             .map(|(old, new)| (old - new).abs())
-            .fold(delta, f64::max)
-            * size
-            / UNITS_PER_EM
-            <= METRIC_TOLERANCE
+            .fold(measured_delta.max(terminal_delta), f64::max);
+        if delta * size / UNITS_PER_EM > METRIC_TOLERANCE {
+            return false;
+        }
+        // A trailing glyph has no next origin. Its loose box supplies a
+        // bounded fallback width, which can differ from its true advance.
+        self.terminal_width = self.terminal_width.or(other.terminal_width);
+        if other.measured_advance && !self.measured_advance {
+            self.width = other.width;
+            self.measured_advance = true;
+        }
+        true
     }
 }
 
-fn measure(glyph: &VisibleGlyph, size: f64) -> AppResult<Metric> {
+fn measure(glyph: &VisibleGlyph, size: f64, measured_advance: bool) -> AppResult<Metric> {
     let [left, bottom, right, top] = glyph.bounds;
     let scale = UNITS_PER_EM / size;
     let width = (glyph.advance * scale).round();
@@ -177,7 +240,12 @@ fn measure(glyph: &VisibleGlyph, size: f64) -> AppResult<Metric> {
     {
         return Err(invalid());
     }
-    Ok(Metric { width, bounds })
+    Ok(Metric {
+        width,
+        bounds,
+        measured_advance,
+        terminal_width: (!measured_advance).then_some(width),
+    })
 }
 
 fn checked_line(line: &VisibleLine, width: f32, height: f32) -> AppResult<&[VisibleGlyph]> {
@@ -221,13 +289,13 @@ fn contains([left, bottom, right, top]: [f64; 4], width: f64, height: f64) -> bo
         && (bottom..=height + POSITION_TOLERANCE).contains(&top)
 }
 
-fn unicode_cmap(used: &[(u8, Metric)]) -> AppResult<Vec<u8>> {
+fn unicode_cmap(font_name: &str, used: &[(u8, Metric)]) -> AppResult<Vec<u8>> {
     let mut cmap = Vec::new();
     writeln!(
         cmap,
         "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
          /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
-         /CMapName /{FONT_NAME}-UCS def\n/CMapType 2 def\n\
+         /CMapName /{font_name}-UCS def\n/CMapType 2 def\n\
          1 begincodespacerange\n<00> <FF>\nendcodespacerange"
     )?;
     for chunk in used.chunks(100) {
@@ -269,6 +337,7 @@ mod tests {
                 text: "É A".into(),
                 bounds: [16., 21., 38., 33.],
                 font_size: 10.,
+                font: StandardFont::Helvetica,
                 glyphs: vec![
                     glyph(0xC9, 17., 6.),
                     glyph(b' ', 23., 3.),
@@ -301,13 +370,17 @@ mod tests {
         assert_eq!(items[1].as_float().unwrap(), -200.);
         assert_eq!(items[2].as_str().unwrap(), b"A");
 
-        let space = font.glyphs[usize::from(b' ')].unwrap();
+        let face = &font.faces[&StandardFont::Helvetica];
+        let space = face.glyphs[usize::from(b' ')].unwrap();
         assert_eq!(space.bounds, [0., 0., 300., 1.]);
-        let cmap = unicode_cmap(&[
-            (b' ', space),
-            (b'A', font.glyphs[usize::from(b'A')].unwrap()),
-            (0xC9, font.glyphs[0xC9].unwrap()),
-        ])
+        let cmap = unicode_cmap(
+            "ArchiveSelection",
+            &[
+                (b' ', space),
+                (b'A', face.glyphs[usize::from(b'A')].unwrap()),
+                (0xC9, face.glyphs[0xC9].unwrap()),
+            ],
+        )
         .unwrap();
         let cmap = std::str::from_utf8(&cmap).unwrap();
         assert!(cmap.contains("3 beginbfchar\n<20> <0020>\n<41> <0041>\n<C9> <00C9>\n"));
@@ -331,5 +404,45 @@ mod tests {
         let mut bad = page();
         bad.lines[0].glyphs[0].bounds[3] += 1.;
         assert!(Font::new(&[page(), bad]).is_err());
+    }
+
+    #[test]
+    fn prefers_confirmed_advances_without_loosening_metric_checks() {
+        let times = |advance, successor| {
+            let mut glyphs = vec![VisibleGlyph {
+                bounds: [17.108, 25., 23.102, 33.28],
+                ..glyph(b'r', 17., advance)
+            }];
+            let text = if successor {
+                glyphs.push(glyph(b'A', 17. + advance, 9.));
+                "rA"
+            } else {
+                "r"
+            };
+            VisiblePage {
+                lines: vec![VisibleLine {
+                    text: text.into(),
+                    bounds: [17., 24., 36., 34.],
+                    font: StandardFont::TimesRoman,
+                    font_size: 18.,
+                    glyphs,
+                }],
+                copy_text: text.into(),
+                width: 100.,
+                height: 100.,
+            }
+        };
+        let width = |font: &Font| {
+            font.faces[&StandardFont::TimesRoman].glyphs[usize::from(b'r')]
+                .unwrap()
+                .width
+        };
+        let terminal = || times(6.102, false);
+        let measured = || times(5.994, true);
+        assert_eq!(width(&Font::new(&[terminal()]).unwrap()), 339.);
+        assert_eq!(width(&Font::new(&[terminal(), measured()]).unwrap()), 333.);
+        assert_eq!(width(&Font::new(&[measured(), terminal()]).unwrap()), 333.);
+        assert!(Font::new(&[measured(), times(6.3, true)]).is_err());
+        assert!(Font::new(&[terminal(), times(6.3, false)]).is_err());
     }
 }

@@ -1942,8 +1942,13 @@ test('preserves original text only after explicit selection and consent on a com
   const dialog = await openPdfa(page)
   const preserve = dialog.getByRole('radio', { name: 'Preserve original selectable text' })
   await expect(preserve).not.toBeChecked()
+  await expect(dialog).toContainText(
+    'regular Helvetica, Courier or Times-Roman with explicit WinAnsi'
+  )
   await expect(dialog.getByRole('button', { name: 'Create image-only copy' })).toHaveCount(0)
   await preserve.check()
+  await expect(dialog).toContainText('The app checks visible text and ink.')
+  await expect(dialog).toContainText('150 dpi page images and a new text layer.')
   await expect(dialog).toContainText('No OCR is used.')
   const consent = dialog.getByRole('checkbox', {
     name: 'I understand this copy uses page images and a new text layer.',

@@ -1192,6 +1192,9 @@ test command with `TMPDIR="$PWD/.tmp"`.
 - For eligible digital text, verify the visible characters and reconstruct
   their positions over the same page image used for image-only export.
   Require the reopened text check and veraPDF before publication.
+- Keep character widths separate across regular Helvetica, Courier and
+  Times-Roman with explicit WinAnsi encoding. Check a mixed-font page
+  alongside pages using each new face alone.
 - Test exact amounts, accented words and search positions with recognition
   disabled. If a page cannot be verified, keep [the alternative conversion
   methods](PDFA.md#save-a-new-copy) explicit.
