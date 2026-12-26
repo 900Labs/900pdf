@@ -2,33 +2,41 @@
 //! and writing parse the same revision and expose IDs only for supported runs.
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
-use std::sync::Mutex;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 
 use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
+use pdfium_render::prelude::PdfRect;
 
+use super::fonts::{EmbeddedFont, FontSet};
 use super::{
     direct_bounds_in_page_space, include_path_point, local_bounds_from_page_space,
     lock_page_edit_destination, matrix_operands, open_document_with_page_count,
     page_box_for_direct_edit, page_rotation, pdf_name_string, pdf_number, point_operands,
-    publish_direct_copy, publish_staged_direct_copy, rect_operands, resolve_page_resources,
-    stage_direct_copy, validate_direct_bounds, validate_direct_edit_output_path,
-    validate_direct_edit_unrotated_page, validate_page_indices, DirectEditBounds as Bounds,
-    DirectObjectEdit, DirectPageObject, DirectPageObjectKind as Kind, DirectTextEditResult,
-    LopdfSource, DIRECT_EDIT_MAX_ITEMS, DIRECT_EDIT_MAX_TEXT_BYTES,
+    publish_staged_direct_copy, rect_operands, resolve_page_resources, stage_direct_copy,
+    validate_direct_bounds, validate_direct_edit_output_path, validate_direct_edit_unrotated_page,
+    validate_page_indices, DirectEditBounds as Bounds, DirectObjectEdit, DirectPageObject,
+    DirectPageObjectKind as Kind, DirectTextEditResult, LopdfSource, DIRECT_EDIT_MAX_ITEMS,
+    DIRECT_EDIT_MAX_TEXT_BYTES,
 };
 use crate::commands::policy::{enforce_path_allowed, enforce_resolved_path_allowed};
-use crate::pdf_engine::text::extract_text;
+use crate::pdf_engine::DocumentHandle;
 use crate::utils::error::{AppError, AppResult};
 use crate::AppState;
 
-static EDIT_BATCH_LOCK: Mutex<()> = Mutex::new(());
+static EDIT_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy)]
 pub(super) enum Edit<'a> {
     Transform(&'a str, &'a Bounds),
     Delete(&'a str),
-    Replace(&'a str, &'a str, Option<&'a Bounds>),
+    Replace {
+        search: &'a str,
+        replacement: &'a str,
+        selection: Option<&'a Bounds>,
+        font_path: Option<&'a str>,
+    },
 }
 
 type ResolvedEdits<'a> = BTreeMap<usize, Edit<'a>>;
@@ -43,6 +51,20 @@ pub(super) struct Hit {
     pub object: DirectPageObject,
     first: usize,
     courier: bool,
+    font_origin: Option<FontOrigin>,
+}
+
+#[derive(Clone, Copy)]
+struct FontOrigin {
+    x: f64,
+    y: f64,
+    size: f64,
+}
+
+struct TextRun {
+    bounds: Bounds,
+    courier: bool,
+    font_origin: Option<FontOrigin>,
 }
 
 fn unsupported() -> AppError {
@@ -68,28 +90,41 @@ pub(super) fn write_copy(
     edit: Edit<'_>,
     output_path: String,
 ) -> AppResult<DirectTextEditResult> {
-    let (_guard, destination) = lock_page_edit_destination(state, doc_id, &output_path)?;
+    let _edit = lock_edits()?;
+    let (guard, destination) = lock_page_edit_destination(state, doc_id, &output_path)?;
     let (handle, count) = open_document_with_page_count(state, doc_id)?;
     validate_page_indices(&[page_index], count, "direct object edit")?;
     validate_direct_edit_output_path(&handle.path, &destination)?;
+    enforce_path_allowed(&state.app_data_dir, &handle.path, "direct edit source")?;
     enforce_resolved_path_allowed(&state.app_data_dir, &destination, "direct edit output")?;
+    drop(guard);
+
     let source = LopdfSource::Direct(&handle, state);
     let mut document = source.load_for_write()?;
+    let mut fonts = FontSet::new(source);
     let pages = document.get_pages();
     let (id, page_box, page) =
         read_editable_page(&document, &pages, count, page_index, handle.content_id)?;
-    if let Edit::Replace(search, _, _) = edit {
-        // Also count text exposed through a form or a composite text run.
-        // An identical visible run elsewhere would make the request ambiguous.
-        if !printable(search) || !unique_text(&extract_text(&handle, page_index)?, search) {
+    if let Edit::Replace { search, .. } = edit {
+        // PDFium can see text in forms and composite runs that aren't editable.
+        if !printable(search)
+            || !unique_text(&visible_page_text(&handle, page_index, page_box)?, search)
+        {
             return Ok(not_found());
         }
     }
-    if !page.apply(&mut document, id, page_box, edit)? {
+    if !page.apply(&mut document, id, page_box, edit, &mut fonts)? {
         return Ok(not_found());
     }
-    publish_direct_copy(&mut document, source, &destination)?;
-    Ok(saved_copy(output_path))
+    finish_copy(
+        state,
+        doc_id,
+        source,
+        &fonts,
+        output_path,
+        &destination,
+        document,
+    )
 }
 
 pub(super) fn write_batch(
@@ -99,10 +134,7 @@ pub(super) fn write_batch(
     output_path: String,
 ) -> AppResult<DirectTextEditResult> {
     let grouped = group_edits(edits)?;
-    // Keep expensive edits serialized without blocking unrelated document opens.
-    let _batch = EDIT_BATCH_LOCK
-        .lock()
-        .map_err(|_| AppError::PdfEngine("Could not start the direct object edit batch.".into()))?;
+    let _edit = lock_edits()?;
     let (guard, destination) = lock_page_edit_destination(state, doc_id, &output_path)?;
     let (handle, count) = open_document_with_page_count(state, doc_id)?;
     validate_direct_edit_output_path(&handle.path, &destination)?;
@@ -112,6 +144,7 @@ pub(super) fn write_batch(
 
     let source = LopdfSource::Direct(&handle, state);
     let mut document = source.load_for_write()?;
+    let mut fonts = FontSet::new(source);
     let pages = document.get_pages();
     for (page_index, requests) in grouped {
         validate_page_indices(&[page_index], count, "direct object edit")?;
@@ -120,7 +153,7 @@ pub(super) fn write_batch(
         let visible_text = requests
             .iter()
             .any(|request| matches!(request, DirectObjectEdit::Replace { .. }))
-            .then(|| extract_text(&handle, page_index))
+            .then(|| visible_page_text(&handle, page_index, page_box))
             .transpose()?;
         let Some(resolved) = page.resolve_batch(&requests, page_box, visible_text.as_deref())?
         else {
@@ -129,10 +162,37 @@ pub(super) fn write_batch(
                 ..not_found()
             });
         };
-        page.apply_resolved(&mut document, id, page_box, &resolved)?;
+        page.apply_resolved(&mut document, id, page_box, &resolved, &mut fonts)?;
     }
     document.prune_objects();
-    let staging = stage_direct_copy(&mut document, &destination)?;
+    finish_copy(
+        state,
+        doc_id,
+        source,
+        &fonts,
+        output_path,
+        &destination,
+        document,
+    )
+}
+
+fn lock_edits() -> AppResult<MutexGuard<'static, ()>> {
+    // Limit simultaneous shaping/embedding without blocking document opens.
+    EDIT_LOCK
+        .lock()
+        .map_err(|_| AppError::PdfEngine("Could not start the direct object edit.".into()))
+}
+
+fn finish_copy(
+    state: &tauri::State<'_, AppState>,
+    doc_id: &str,
+    source: LopdfSource<'_>,
+    fonts: &FontSet<'_>,
+    output_path: String,
+    destination: &Path,
+    mut document: Document,
+) -> AppResult<DirectTextEditResult> {
+    let staging = stage_direct_copy(&mut document, destination)?;
     drop(document);
 
     let (_guard, resolved) = lock_page_edit_destination(state, doc_id, &output_path)?;
@@ -141,9 +201,22 @@ pub(super) fn write_batch(
             "The destination changed during editing. Choose a new PDF path and try again.".into(),
         ));
     }
-    validate_direct_edit_output_path(&handle.path, &destination)?;
-    publish_staged_direct_copy(staging, source, &destination)?;
+    validate_direct_edit_output_path(source.path(), destination)?;
+    fonts.enforce_current_policy()?;
+    publish_staged_direct_copy(staging, source, destination)?;
     Ok(saved_copy(output_path))
+}
+
+fn visible_page_text(handle: &DocumentHandle, index: u32, page_box: [f64; 4]) -> AppResult<String> {
+    let [left, bottom, right, top] = page_box.map(|value| value as f32);
+    let index = u16::try_from(index).map_err(|_| unsupported())?;
+    // PDFium's default text query uses a zero-origin rectangle. The source
+    // crop may have an offset, including when a duplicate sits inside a form.
+    handle.with_document(move |document| {
+        let page = document.pages().get(index)?;
+        let text = page.text()?;
+        Ok(text.inside_rect(PdfRect::new_from_values(bottom, left, top, right)))
+    })
 }
 
 fn group_edits(edits: &[DirectObjectEdit]) -> AppResult<BTreeMap<u32, Vec<&DirectObjectEdit>>> {
@@ -347,6 +420,7 @@ fn scan(
             target: None,
         };
         let mut courier = false;
+        let mut font_origin = None;
         let first = i;
         let bounds = match ops[i].operator.as_str() {
             "cm" if i > 0
@@ -383,21 +457,16 @@ fn scan(
                     height,
                 }
             }
-            "BDC" if i >= 2 && ops[i - 2].operator == "q" && ops[i - 1].operator == "rg" => {
-                // A shaped text box is one tagged read-only run. Leave it
-                // intact while editing its independently drawn neighbours.
-                let end = i + ops[i..].iter().position(|op| op.operator == "EMC")?;
-                if ops.get(end + 1)?.operator != "Q"
-                    || !ops[i + 1..end].iter().all(|op| {
-                        matches!(
-                            op.operator.as_str(),
-                            "BT" | "ET" | "Tf" | "Tm" | "Tj" | "Tr" | "Tz" | "Ts"
-                        )
-                    })
-                {
-                    return None;
-                }
-                i = end + 1;
+            "BDC"
+                if i > 0
+                    && (ops[i - 1].operator == "q"
+                        || (i >= 2
+                            && ops[i - 2].operator == "q"
+                            && ops[i - 1].operator == "rg")) =>
+            {
+                // App-generated shaped runs are read-only. Their graphics
+                // state is isolated so neighbouring objects remain editable.
+                i = tagged_text_end(ops, i)? + 1;
                 continue;
             }
             "BT" => {
@@ -413,14 +482,15 @@ fn scan(
                     return None;
                 }
                 i = end;
-                let Some((bounds, monospace)) = text_run(doc, resources, run, &mut object) else {
+                let Some(run) = text_run(doc, resources, run, &mut object) else {
                     i += 1;
                     continue;
                 };
-                courier = monospace;
+                courier = run.courier;
+                font_origin = run.font_origin;
                 // The selected operation is Tj. BT and ET remain balanced.
                 i -= 1;
-                bounds
+                run.bounds
             }
             "re" => {
                 let [x, y, right, top] = rect_operands(&ops[i].operands)?;
@@ -487,12 +557,59 @@ fn scan(
                     object,
                     first,
                     courier,
+                    font_origin,
                 },
             ));
         }
         i += if text { 2 } else { 1 };
     }
     (depth == 0).then_some(hits)
+}
+
+fn tagged_text_end(ops: &[Operation], start: usize) -> Option<usize> {
+    let properties = span_properties(&ops[start])?;
+    let replacement = ops[start - 1].operator == "q";
+    if (replacement && !properties.is_empty())
+        || (!replacement && !has_actual_text(properties))
+        || ops.get(start + 1)?.operator != "BT"
+    {
+        return None;
+    }
+
+    let mut cluster = false;
+    for (index, op) in ops.iter().enumerate().skip(start + 2) {
+        match op.operator.as_str() {
+            "Tf" | "Tm" | "Tj" | "Tr" | "Tz" | "Ts" | "Tc" | "Tw" | "TL" => {}
+            "BDC"
+                if replacement && !cluster && span_properties(op).is_some_and(has_actual_text) =>
+            {
+                cluster = true;
+            }
+            "EMC" if cluster => cluster = false,
+            "ET" if !cluster => {
+                return (ops.get(index + 1)?.operator == "EMC"
+                    && ops.get(index + 2)?.operator == "Q")
+                    .then_some(index + 1);
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn span_properties(op: &Operation) -> Option<&Dictionary> {
+    let [tag, properties] = op.operands.as_slice() else {
+        return None;
+    };
+    (tag.as_name().ok()? == b"Span").then_some(properties.as_dict().ok()?)
+}
+
+fn has_actual_text(properties: &Dictionary) -> bool {
+    properties
+        .get(b"ActualText")
+        .ok()
+        .and_then(|text| text.as_str().ok())
+        .is_some_and(|text| text.starts_with(&[0xFE, 0xFF]))
 }
 
 fn printable(text: &str) -> bool {
@@ -506,7 +623,7 @@ fn text_run(
     resources: &Dictionary,
     run: &[Operation],
     object: &mut DirectPageObject,
-) -> Option<(Bounds, bool)> {
+) -> Option<TextRun> {
     let [font, position, show] = run else {
         return None;
     };
@@ -559,15 +676,17 @@ fn text_run(
     object.label = Some(text.into());
     object.font_name = pdf_name_string(name);
     object.font_size = Some(size * d);
-    Some((
-        Bounds {
+    Some(TextRun {
+        bounds: Bounds {
             x,
             y,
             width: text_width(text, courier) * size * a,
             height: size * d,
         },
         courier,
-    ))
+        font_origin: (a == 1. && d == 1. && f64::from(x as f32) == x && f64::from(y as f32) == y)
+            .then_some(FontOrigin { x, y, size }),
+    })
 }
 
 // Advance widths for printable ASCII in the two supported standard PDF fonts.
@@ -599,11 +718,12 @@ impl Page {
         id: ObjectId,
         page_box: [f64; 4],
         edit: Edit<'_>,
+        fonts: &mut FontSet<'_>,
     ) -> AppResult<bool> {
         let Some(end) = self.resolve(page_box, edit)? else {
             return Ok(false);
         };
-        self.apply_resolved(doc, id, page_box, &BTreeMap::from([(end, edit)]))?;
+        self.apply_resolved(doc, id, page_box, &BTreeMap::from([(end, edit)]), fonts)?;
         doc.prune_objects();
         Ok(true)
     }
@@ -626,10 +746,23 @@ impl Page {
     fn resolve(&self, page_box: [f64; 4], edit: Edit<'_>) -> AppResult<Option<usize>> {
         match edit {
             Edit::Transform(key, _) | Edit::Delete(key) => self.index_for_id(key).map(Some),
-            Edit::Replace(search, replacement, selection) => {
-                if !printable(search) || !printable(replacement) {
+            Edit::Replace {
+                search,
+                replacement,
+                selection,
+                font_path,
+            } => {
+                if !printable(search) || (font_path.is_none() && !printable(replacement)) {
                     return Err(AppError::InvalidInput(
                         "Choose non-blank, single-line printable ASCII text.".into(),
+                    ));
+                }
+                if font_path.is_some()
+                    && (replacement.trim().is_empty()
+                        || replacement.len() > DIRECT_EDIT_MAX_TEXT_BYTES)
+                {
+                    return Err(AppError::InvalidInput(
+                        format!("Enter a non-blank replacement of at most {DIRECT_EDIT_MAX_TEXT_BYTES} UTF-8 bytes."),
                     ));
                 }
                 let mut matching = self.operations.iter().enumerate().filter(|(_, op)| {
@@ -643,7 +776,10 @@ impl Page {
                 let Some(hit) = self.hits.get(&index) else {
                     return Ok(None);
                 };
-                if matching.next().is_some() || hit.object.kind != Kind::Text {
+                if matching.next().is_some()
+                    || hit.object.kind != Kind::Text
+                    || (font_path.is_some() && hit.font_origin.is_none())
+                {
                     return Ok(None);
                 }
                 if let Some(selected) = selection {
@@ -682,9 +818,15 @@ impl Page {
                 DirectObjectEdit::Replace {
                     search_text,
                     replacement_text,
+                    font_path,
                     ..
                 } => {
-                    let edit = Edit::Replace(search_text, replacement_text, None);
+                    let edit = Edit::Replace {
+                        search: search_text,
+                        replacement: replacement_text,
+                        selection: None,
+                        font_path: font_path.as_deref(),
+                    };
                     // PDFium also sees form and composite text the parser does not expose
                     // as editable objects. Both views must identify a unique source run.
                     if self.resolve(page_box, edit)? != Some(index)
@@ -706,6 +848,7 @@ impl Page {
         id: ObjectId,
         page_box: [f64; 4],
         edits: &ResolvedEdits<'_>,
+        fonts: &mut FontSet<'_>,
     ) -> AppResult<()> {
         let mut operations = self.operations.into_iter();
         for (stream, range) in &mut self.streams {
@@ -720,14 +863,27 @@ impl Page {
             // later operations, so handle this stream from the end back.
             for (&end, &edit) in changes.rev() {
                 let hit = self.hits.get(&end).ok_or_else(unsupported)?;
-                apply_operation(
-                    &mut stream_operations,
-                    hit.first - range.start,
-                    end - range.start,
-                    hit,
-                    page_box,
-                    edit,
-                )?;
+                if let Edit::Replace {
+                    replacement,
+                    font_path: Some(path),
+                    ..
+                } = edit
+                {
+                    let origin = hit.font_origin.ok_or_else(unsupported)?;
+                    let font = fonts.load(doc, path)?;
+                    let ops = font_replacement(doc, id, font, replacement, origin, page_box)?;
+                    let show = end - range.start;
+                    insert_font_replacement(&mut stream_operations, show, ops);
+                } else {
+                    apply_operation(
+                        &mut stream_operations,
+                        hit.first - range.start,
+                        end - range.start,
+                        hit,
+                        page_box,
+                        edit,
+                    )?;
+                }
             }
             let mut bytes = Content {
                 operations: stream_operations,
@@ -754,6 +910,41 @@ impl Page {
     }
 }
 
+fn font_replacement(
+    doc: &mut Document,
+    page: ObjectId,
+    font: &EmbeddedFont,
+    text: &str,
+    origin: FontOrigin,
+    crop: [f64; 4],
+) -> AppResult<Vec<Operation>> {
+    let FontOrigin { x, y, size } = origin;
+    let replacement = font.shape_replacement(text, size)?;
+    let [left, bottom, right, top] = replacement.positioned_bounds(x, y);
+    let [crop_left, crop_bottom, crop_right, crop_top] = crop;
+    if !(left >= crop_left && bottom >= crop_bottom && right <= crop_right && top <= crop_top) {
+        return Err(AppError::InvalidInput(
+            "The replacement would extend beyond the visible page at the original font size."
+                .into(),
+        ));
+    }
+    font.replacement_operations(doc, page, replacement, [1., 0., 0., 1., x, y])
+}
+
+fn insert_font_replacement(
+    operations: &mut Vec<Operation>,
+    show: usize,
+    replacement: Vec<Operation>,
+) {
+    // Retain the original BT/Tf/position/ET to keep the font and text
+    // state inherited by later runs. Put the isolated drawing after ET.
+    let end_text = operations[show + 1].clone();
+    operations.splice(
+        show..=show + 1,
+        std::iter::once(end_text).chain(replacement),
+    );
+}
+
 fn apply_operation(
     operations: &mut Vec<Operation>,
     first: usize,
@@ -773,7 +964,11 @@ fn apply_operation(
             };
             operations.drain(start..=last);
         }
-        Edit::Replace(search, replacement, _) => {
+        Edit::Replace {
+            search,
+            replacement,
+            ..
+        } => {
             let width =
                 old.width * text_width(replacement, hit.courier) / text_width(search, hit.courier);
             if !fits(
@@ -872,6 +1067,19 @@ mod tests {
         read(doc, id, 0, BOX, uuid::Uuid::new_v4()).unwrap()
     }
 
+    fn unused_fonts() -> FontSet<'static> {
+        FontSet::new(LopdfSource::Path("fixture.pdf"))
+    }
+
+    fn plain_replacement<'a>(search: &'a str, replacement: &'a str) -> Edit<'a> {
+        Edit::Replace {
+            search,
+            replacement,
+            selection: None,
+            font_path: None,
+        }
+    }
+
     #[test]
     fn addition_ipc_accepts_camel_case_and_round_trips_legacy_field_aliases() {
         let bounds = json!({"x":1.0,"y":2.0,"width":20.0,"height":10.0});
@@ -911,6 +1119,7 @@ mod tests {
             json!({"action":"transform","bounds":{"x":1.0,"y":2.0,"width":20.0,"height":10.0}}),
             json!({"action":"delete"}),
             json!({"action":"replace","searchText":"First","replacementText":"Next"}),
+            json!({"action":"replace","searchText":"First","replacementText":"Étage","fontPath":"font.ttf"}),
         ];
         for mut request in cases {
             request
@@ -945,6 +1154,7 @@ mod tests {
                 .unwrap(),
             search_text: search.into(),
             replacement_text: replacement.into(),
+            font_path: None,
         };
         assert!(page
             .resolve_batch(&[&edit(0, "Second", "Next")], BOX, Some("First Second"))
@@ -965,7 +1175,8 @@ mod tests {
             .resolve_batch(&[&first, &second], BOX, Some("First Second"))
             .unwrap()
             .unwrap();
-        page.apply_resolved(&mut doc, id, BOX, &resolved).unwrap();
+        page.apply_resolved(&mut doc, id, BOX, &resolved, &mut unused_fonts())
+            .unwrap();
         let doc = reopen(doc);
         assert_eq!(doc.get_page_content(other).trim_ascii(), original);
         let updated = inspect(&doc, id);
@@ -1003,7 +1214,13 @@ mod tests {
             height: 42.,
         };
         assert!(page
-            .apply(&mut doc, id, BOX, Edit::Transform(&key, &target))
+            .apply(
+                &mut doc,
+                id,
+                BOX,
+                Edit::Transform(&key, &target),
+                &mut unused_fonts()
+            )
             .unwrap());
         let mut doc = reopen(doc);
         let page = inspect(&doc, id);
@@ -1011,7 +1228,9 @@ mod tests {
         assert_eq!(hit.bounds.as_ref().unwrap().x, 75.);
         assert_eq!(hit.bounds.as_ref().unwrap().height, 42.);
         let key = hit.object_id.clone().unwrap();
-        assert!(page.apply(&mut doc, id, BOX, Edit::Delete(&key)).unwrap());
+        assert!(page
+            .apply(&mut doc, id, BOX, Edit::Delete(&key), &mut unused_fonts())
+            .unwrap());
         let doc = reopen(doc);
         assert!(inspect(&doc, id).hits.is_empty());
         assert_eq!(doc.get_page_content(other).trim_ascii(), original);
@@ -1027,7 +1246,13 @@ mod tests {
         let (mut doc, id, other) = fixture(original);
         let page = inspect(&doc, id);
         assert!(page
-            .apply(&mut doc, id, BOX, Edit::Replace("First", "Next", None))
+            .apply(
+                &mut doc,
+                id,
+                BOX,
+                plain_replacement("First", "Next"),
+                &mut unused_fonts()
+            )
             .unwrap());
         let doc = reopen(doc);
         assert_eq!(doc.get_page_content(other).trim_ascii(), original);
@@ -1050,9 +1275,80 @@ mod tests {
             let (mut doc, id, _) = fixture(original.as_bytes());
             let page = inspect(&doc, id);
             assert!(!page
-                .apply(&mut doc, id, BOX, Edit::Replace("Same", "Next", None))
+                .apply(
+                    &mut doc,
+                    id,
+                    BOX,
+                    plain_replacement("Same", "Next"),
+                    &mut unused_fonts()
+                )
                 .unwrap());
             assert_eq!(doc.get_page_content(id).trim_ascii(), original.as_bytes());
         }
+    }
+    #[test]
+    fn font_replacement_targets_only_unique_unscaled_standard_font_runs() {
+        for (transform, supported) in [
+            ("12 20 Td", true),
+            ("1 0 0 1 12 20 Tm", true),
+            ("1.5 0 0 1 12 20 Tm", false),
+            ("1 0.1 0 1 12 20 Tm", false),
+        ] {
+            let original = format!("BT /F1 14 Tf {transform} (Source) Tj ET");
+            let (doc, id, _) = fixture(original.as_bytes());
+            let page = inspect(&doc, id);
+            let edit = Edit::Replace {
+                search: "Source",
+                replacement: "Étage",
+                selection: None,
+                font_path: Some("selected.ttf"),
+            };
+            assert_eq!(page.resolve(BOX, edit).unwrap().is_some(), supported);
+            assert!(page
+                .resolve(BOX, plain_replacement("Source", "Étage"))
+                .is_err());
+        }
+    }
+
+    #[test]
+    fn isolated_replacement_preserves_following_text_state_and_editable_objects() {
+        const ORIGINAL: &[u8] = b"1 0 0 rg BT /F1 14 Tf 10 20 Td (First) Tj ET BT 10 50 Td (Inherits) Tj ET BT /F1 13 Tf 10 70 Td (Neighbor) Tj ET";
+        let (doc, id, _) = fixture(ORIGINAL);
+        let mut operations = inspect(&doc, id).operations;
+        let original = operations.clone();
+        let replacement = Content::decode_strict(
+            b"q /Span << >> BDC BT /EmbeddedText 14 Tf 0 Tr 100 Tz 0 Ts 0 Tc 0 Tw 0 TL \
+                1 0 0 1 10 20 Tm <0001> Tj /Span << /ActualText <FEFF00650301> >> BDC \
+                1 0 0 1 17 20 Tm <0002> Tj 1 0 0 1 18 20 Tm <0003> Tj EMC ET EMC Q",
+        )
+        .unwrap()
+        .operations;
+        let original_show = 4;
+        let replacement_end = original_show + 1 + replacement.len();
+        insert_font_replacement(&mut operations, original_show, replacement.clone());
+        let encode = |ops: &[Operation]| {
+            Content {
+                operations: ops.to_vec(),
+            }
+            .encode()
+            .unwrap()
+        };
+        assert_eq!(
+            encode(&operations[..original_show]),
+            encode(&original[..original_show])
+        );
+        assert_eq!(operations[original_show].operator, "ET");
+        assert_eq!(
+            encode(&operations[original_show + 1..replacement_end]),
+            encode(&replacement)
+        );
+        assert_eq!(
+            encode(&operations[replacement_end..]),
+            encode(&original[original_show + 2..])
+        );
+        let resources = resolve_page_resources(&doc, id).unwrap();
+        let hits = scan(&doc, &resources, &operations, 0, BOX).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].1.object.label.as_deref(), Some("Neighbor"));
     }
 }

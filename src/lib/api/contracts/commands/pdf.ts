@@ -232,6 +232,7 @@ export interface PdfApiCommandMap {
       searchText: string
       replacementText: string
       outputPath: string
+      fontPath?: string
     }
     result: PdfDirectTextEditResult
   }

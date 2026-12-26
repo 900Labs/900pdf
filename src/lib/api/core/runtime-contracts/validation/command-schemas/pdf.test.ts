@@ -981,3 +981,60 @@ it('accepts only a boolean optional mixed-page OCR flag', () => {
     false
   )
 })
+
+it('allows a font only on replacement edits and preserves the existing ASCII request', () => {
+  const direct = {
+    docId: 'document',
+    pageIndex: 0,
+    bounds: null,
+    searchText: 'Before',
+    replacementText: 'After',
+    outputPath: 'copy.pdf',
+  }
+  expect(PDF_COMMAND_SCHEMAS.replace_direct_text.args(direct)).toBe(true)
+  expect(
+    PDF_COMMAND_SCHEMAS.replace_direct_text.args({
+      ...direct,
+      replacementText: 'Café',
+      fontPath: 'Selected.ttf',
+    })
+  ).toBe(true)
+  const replacement = {
+    pageIndex: 0,
+    objectId: 'text-1',
+    action: 'replace',
+    searchText: 'Before',
+    replacementText: 'Café',
+  }
+  const batch = { docId: 'document', outputPath: 'copy.pdf', edits: [replacement] }
+  expect(PDF_COMMAND_SCHEMAS.apply_direct_object_edits.args(batch)).toBe(true)
+  expect(
+    PDF_COMMAND_SCHEMAS.apply_direct_object_edits.args({
+      ...batch,
+      edits: [{ ...replacement, fontPath: 'Selected.ttf' }],
+    })
+  ).toBe(true)
+  for (const fontPath of [null, 1, false, {}, []]) {
+    expect(PDF_COMMAND_SCHEMAS.replace_direct_text.args({ ...direct, fontPath })).toBe(false)
+    expect(
+      PDF_COMMAND_SCHEMAS.apply_direct_object_edits.args({
+        ...batch,
+        edits: [{ ...replacement, fontPath }],
+      })
+    ).toBe(false)
+  }
+  for (const edit of [
+    { pageIndex: 0, objectId: 'shape', action: 'delete', fontPath: 'Selected.ttf' },
+    {
+      pageIndex: 0,
+      objectId: 'shape',
+      action: 'transform',
+      bounds: { x: 1, y: 1, width: 10, height: 10 },
+      fontPath: 'Selected.ttf',
+    },
+  ]) {
+    expect(PDF_COMMAND_SCHEMAS.apply_direct_object_edits.args({ ...batch, edits: [edit] })).toBe(
+      false
+    )
+  }
+})

@@ -413,8 +413,11 @@ fn extract_text_from_page(page: &PdfPage<'_>) -> AppResult<String> {
         Err(_) => return Ok(String::new()),
     };
 
-    let text = text_page.all();
-    Ok(text)
+    // PDFium expects the query in unrotated PDF coordinates. A zero-origin
+    // rectangle can omit visible text or include words beyond an offset crop.
+    let geometry = PageGeometry::from_page(page)?;
+    let visible = PdfRect::new_from_values(0., 0., 1., 1.).transform(geometry.image_matrix);
+    Ok(text_page.inside_rect(visible))
 }
 
 /// Collects all characters from a pdfium page together with their bounding boxes.

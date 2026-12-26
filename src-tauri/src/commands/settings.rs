@@ -9,8 +9,8 @@ use crate::storage::settings;
 use crate::utils::error::{AppError, AppResult};
 use crate::AppState;
 
-const API_COMMAND_CONTRACT_VERSION: u32 = 8;
-const API_PDF_CONTRACT_VERSION: u32 = 9;
+const API_COMMAND_CONTRACT_VERSION: u32 = 9;
+const API_PDF_CONTRACT_VERSION: u32 = 10;
 const API_RUNTIME_PROTOCOL_VERSION: u32 = 1;
 
 #[derive(serde::Serialize)]
@@ -93,13 +93,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn manifest_advertises_the_searchable_pdfa_contract() {
+    fn manifest_advertises_the_unicode_replacement_contract() {
         let manifest = serde_json::to_value(get_api_contract_manifest()).unwrap();
         assert_eq!(
             manifest,
             serde_json::json!({
-                "commandContractVersion": 8,
-                "pdfContractVersion": 9,
+                "commandContractVersion": 9,
+                "pdfContractVersion": 10,
                 "runtimeProtocolVersion": 1,
             })
         );

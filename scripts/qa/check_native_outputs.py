@@ -262,6 +262,65 @@ def check_object_batch(directory):
     print("Poppler verified a multi-page copy with shared artwork, two deletions and new text")
 
 
+def check_unicode_replacements(directory):
+    if "NINEHUNDREDPDF_TEST_FONT" not in os.environ:
+        return
+    source, direct, queued = (
+        directory / f"unicode-direct-{suffix}.pdf" for suffix in ("source", "replaced", "queued")
+    )
+    before = [raster(source, n) for n in (1, 2)]
+    after = [raster(queued, n) for n in (1, 2)]
+    single = raster(direct, 1)
+    require(raster(direct, 2) == before[1], "Single replacement changed another page")
+    require(all(image[:2] == (380, 280) for image in [*before, *after, single]),
+            "Unicode replacement lost the page crop")
+    for path in (direct, queued):
+        fonts = poppler("pdffonts", path).decode("utf-8")
+        require(re.search(r"CID TrueType\s+Identity-H\s+yes\s+(?:yes|no)\s+yes\b", fonts),
+                "Missing embedded TrueType font with Unicode mapping in replacement")
+        lines = [" ".join(text.split()) for text in page_text(path, "-cropbox", "-layout")]
+        bravo = "café déjà ü" if path == queued else "Wide original sample Bravo"
+        charlie = "Zürich ÅÄÖ" if path == queued else "Wide original sample Charlie"
+        require(lines == [f"ÅÄÖ café ü KEEP RIGHT {bravo} KEEP LOWER", charlie],
+                "Incorrect Unicode replacement, missing neighbor or duplicated original text")
+
+    def only_changes(original, changed, regions):
+        for index, (old, new) in enumerate(zip(original[2], changed[2])):
+            if old == new:
+                continue
+            y, x = divmod(index // 3, 380)
+            require(any(left <= x < right and top <= y < bottom
+                        for left, top, right, bottom in regions),
+                    "A replacement affected pixels outside its intended area")
+
+    neighbor = directory / "unicode-direct-neighbor.pdf"
+    edited = raster(neighbor, 1)
+    require(edited[:2] == single[:2] and raster(neighbor, 2) == before[1],
+            "Reopening a replacement changed the crop or an untouched page")
+    require(" ".join(page_text(neighbor, "-cropbox", "-layout")[0].split())
+            == "ÅÄÖ café ü KEEP RIGHT Wide original sample Bravo NEIGHBOR EDIT",
+            "A later edit changed or lost the Unicode replacement")
+    only_changes(single, edited, [(32, 182, 152, 205)])
+    only_changes(before[0], single, [(32, 54, 272, 86)])
+    only_changes(single, after[0], [(32, 108, 272, 140), (35, 229, 67, 251)])
+    only_changes(before[1], after[1], [(32, 54, 272, 86)])
+    green = lambda r, g, b: g > 120 and max(r, b) < 70
+    require(len(color_positions(single, green)) > 500 and not color_positions(after[0], green),
+            "Queued shape deletion missing or applied to single replacement")
+    for image, baseline, color in (
+        (single, 78, lambda r, g, b: r > 165 and max(g, b) < 100),
+        (after[0], 132, lambda r, g, b: b > 165 and max(r, g) < 110),
+        (after[1], 78, lambda r, g, b: max(r, g, b) < 95),
+    ):
+        ink = color_positions(image, color)
+        require(len(ink) > 160, "Missing glyph ink or changed text color")
+        left, top, right, bottom = bounds(ink)
+        require(35 <= left <= 39 and 110 <= right <= 166
+                and 13 <= baseline - top <= 21 and -1 <= bottom - baseline <= 4,
+                "Unicode replacement changed origin, baseline or type size")
+    print("Poppler verified Unicode replacement text, embedded fonts, placement, color and neighbors")
+
+
 def check_unicode_boxes(directory):
     for variable, name, expected in (
         ("NINEHUNDREDPDF_TEST_FONT", "box-unicode.pdf", "Ångström Ωμέγα Привет"),
@@ -637,6 +696,7 @@ if __name__ == "__main__":
         else:
             for check in (
                 check_office_workflow, check_password_copies, check_direct_objects, check_object_batch, check_unicode_boxes,
+                check_unicode_replacements,
                 check_searchable_ocr, check_annotation, check_form, check_redaction, check_docx, check_pdfa,
             ):
                 check(directory)

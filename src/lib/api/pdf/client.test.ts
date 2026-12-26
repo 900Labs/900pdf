@@ -496,3 +496,42 @@ it('preserves the default searchable OCR request and forwards an explicit mixed-
   })
   expect(runner.mock.calls[0][1]).not.toHaveProperty('mixedPages')
 })
+
+it('forwards a replacement font and does not add one to legacy ASCII requests', async () => {
+  const runner = vi.fn(async (_command: string, _args: unknown) => ({
+    supported: true,
+    outputPath: 'copy.pdf',
+    reason: '',
+  }))
+  const client = createPdfApiClient(runner as ApiCommandRunner)
+  const direct = {
+    docId: 'document',
+    pageIndex: 0,
+    bounds: null,
+    searchText: 'Before',
+    replacementText: 'After',
+    outputPath: 'copy.pdf',
+  }
+  await client.replaceDirectText(direct)
+  await client.replaceDirectText({ ...direct, replacementText: 'Café', fontPath: 'Selected.ttf' })
+  const edit = {
+    pageIndex: 0,
+    objectId: 'text-1',
+    action: 'replace' as const,
+    searchText: 'Before',
+    replacementText: 'Café',
+    fontPath: 'Selected.ttf',
+  }
+  await client.applyDirectObjectEdits({ docId: 'document', edits: [edit], outputPath: 'copy.pdf' })
+  expect(runner.mock.calls[0][1]).not.toHaveProperty('fontPath')
+  expect(runner).toHaveBeenNthCalledWith(2, 'replace_direct_text', {
+    ...direct,
+    replacementText: 'Café',
+    fontPath: 'Selected.ttf',
+  })
+  expect(runner).toHaveBeenNthCalledWith(3, 'apply_direct_object_edits', {
+    docId: 'document',
+    edits: [edit],
+    outputPath: 'copy.pdf',
+  })
+})

@@ -206,6 +206,21 @@ pub(super) fn run(state: tauri::State<'_, AppState>, temp_dir: &Path) {
                 path_string(&fresh),
             ),
         );
+        if let Some(font) = std::env::var_os("NINEHUNDREDPDF_TEST_FONT") {
+            assert_rejected(
+                "Replace Unicode text",
+                edit::replace_direct_text_with_font(
+                    state.clone(),
+                    doc(),
+                    0,
+                    None,
+                    FIRST_PAGE.into(),
+                    "ÅÄÖ café ü".into(),
+                    path_string(&fresh),
+                    Some(path_string(Path::new(&font))),
+                ),
+            );
+        }
         assert_rejected(
             "Delete object",
             edit::edit_direct_page_object(

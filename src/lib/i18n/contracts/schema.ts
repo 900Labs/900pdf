@@ -513,6 +513,7 @@ export const TRANSLATION_KEYS = [
   'toolbar.insert.removeQueued',
   'toolbar.insert.replaceText',
   'toolbar.insert.replacement',
+  'toolbar.insert.replacementFontHelp',
   'toolbar.insert.saved',
   'toolbar.insert.shape',
   'toolbar.insert.signInitials',

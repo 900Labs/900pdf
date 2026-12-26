@@ -55,6 +55,8 @@ mod revisions;
 mod searchable_ocr;
 #[path = "native_pdf_smoke/unicode_boxes.rs"]
 mod unicode_boxes;
+#[path = "native_pdf_smoke/unicode_direct.rs"]
+mod unicode_direct;
 #[path = "native_pdf_smoke/unicode_forms.rs"]
 mod unicode_forms;
 #[path = "native_pdf_smoke/unicode_output.rs"]
@@ -856,6 +858,7 @@ fn native_pdf_command_smoke_opens_renders_searches_and_exports_real_pdf() {
     run_edit_smoke(state.clone(), &temp_dir, &edit_source, &edit_appendix);
     unicode_boxes::run(state.clone(), &temp_dir);
     direct_objects::run(state.clone(), &temp_dir);
+    unicode_direct::run(state.clone(), &temp_dir);
     output_safety::run(state.clone(), &temp_dir);
     run_freehand_roundtrip(state.clone(), &temp_dir);
     run_annotation_and_bookmark_smoke(state, &temp_dir);
