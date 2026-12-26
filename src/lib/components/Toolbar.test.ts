@@ -1941,6 +1941,296 @@ describe('Toolbar password copies', () => {
   })
 })
 
+describe('Toolbar direct insertions', () => {
+  const controls = {
+    text: 'toolbar.insert.textBox',
+    image: 'toolbar.insert.image',
+    link: 'toolbar.insert.link',
+    rectangle: 'toolbar.tools.rectangle',
+    oval: 'toolbar.annotate.oval',
+    line: 'toolbar.insert.line',
+  } as const
+
+  async function editor(kind: keyof typeof controls, width: number, height: number) {
+    Object.assign(documentStoreMock.activeDocument, { filePath: 'source.pdf' })
+    documentStoreMock.currentPage = 2
+    pdfApiMocks.getPageDimensions.mockResolvedValueOnce({ width, height })
+    pdfApiMocks.applyDirectContentEdits.mockResolvedValue({
+      outputPath: 'edited.pdf',
+      addedContentObjectCount: kind === 'link' ? 0 : 1,
+      addedLinkAnnotationCount: kind === 'link' ? 1 : 0,
+    })
+    saveDialogMock.mockResolvedValue('edited.pdf')
+    const component = mountToolbar()
+    const button = [
+      ...document.querySelectorAll<HTMLButtonElement>('button.menu-action[aria-haspopup="dialog"]'),
+    ].find(item => item.textContent?.trim() === controls[kind])
+    expect(button).toBeDefined()
+    button!.click()
+    await flushPromises()
+    expect(document.querySelector('dialog[open]')).not.toBeNull()
+    expect(pdfApiMocks.getPageDimensions).toHaveBeenCalledWith('doc-1', 1)
+    return component
+  }
+
+  const cases = (['text', 'image', 'link', 'rectangle', 'oval', 'line'] as const).flatMap(kind => [
+    { kind, rotation: 90, width: 240, height: 360 },
+    { kind, rotation: 180, width: 360, height: 240 },
+    { kind, rotation: 270, width: 240, height: 360 },
+  ])
+
+  it.each(cases)(
+    'submits $kind at entered displayed coordinates for $rotation degree pages',
+    async ({ kind, width, height }) => {
+      const component = await editor(kind, width, height)
+      if (kind === 'text') setInputValue('#edit-text', 'Example')
+      if (kind === 'image') {
+        openDialogMock.mockResolvedValueOnce('fixtures/example.png')
+        findButton('toolbar.insert.chooseImage').click()
+        await flushPromises()
+        expect(document.querySelector('dialog')?.textContent).toContain('example.png')
+        expect(document.querySelector('dialog')?.textContent).not.toContain('fixtures/')
+      }
+      if (kind === 'link') setInputValue('#insert-link-url', 'https://example.test/page')
+      setInputValue('.bounds label:nth-child(1) input', '17')
+      setInputValue('.bounds label:nth-child(2) input', '19')
+      setInputValue('.bounds label:nth-child(3) input', '65')
+      setInputValue('.bounds label:nth-child(4) input', '34')
+      await tick()
+      const saveCopy = findButton('security.saveCopy')
+      expect(saveCopy.disabled).toBe(false)
+      saveCopy.click()
+      await flushPromises()
+      const request = pdfApiMocks.applyDirectContentEdits.mock.calls[0][0]
+      expect(request).toMatchObject({ docId: 'doc-1', outputPath: 'edited.pdf', linkDeletions: [] })
+      const addition = request.additions[0]
+      expect(addition).toMatchObject({
+        pageIndex: 1,
+        bounds: { x: 17, y: 19, width: 65, height: 34 },
+      })
+      if (kind === 'text') expect(addition).toMatchObject({ kind: 'textBox', text: 'Example' })
+      else if (kind === 'image')
+        expect(addition).toMatchObject({ kind: 'image', imagePath: 'fixtures/example.png' })
+      else if (kind === 'link')
+        expect(addition).toMatchObject({ kind: 'link', url: 'https://example.test/page' })
+      else
+        expect(addition).toMatchObject({ kind: 'shape', shape: kind === 'oval' ? 'ellipse' : kind })
+      expect(toastStoreMock.toastSuccess).toHaveBeenCalledWith('toolbar.insert.saved')
+      await unmount(component)
+    }
+  )
+
+  it.each([
+    { kind: 'text', expected: [72, 72, 240, 48] },
+    { kind: 'image', expected: [72, 72, 180, 120] },
+    { kind: 'link', expected: [72, 72, 240, 36] },
+    { kind: 'rectangle', expected: [72, 144, 180, 96] },
+    { kind: 'oval', expected: [72, 144, 180, 96] },
+    { kind: 'line', expected: [72, 144, 180, 72] },
+  ] as const)('preserves the familiar large-page default for $kind', async ({ kind, expected }) => {
+    const component = await editor(kind, 480, 720)
+    expect(
+      [...document.querySelectorAll<HTMLInputElement>('.bounds input')].map(input =>
+        Number(input.value)
+      )
+    ).toEqual(expected)
+    await unmount(component)
+  })
+
+  it.each(['text', 'image', 'link', 'rectangle', 'oval', 'line'] as const)(
+    'fits the default %s box inside a small visible page',
+    async kind => {
+      const component = await editor(kind, 120, 90)
+      const values = [...document.querySelectorAll<HTMLInputElement>('.bounds input')].map(input =>
+        Number(input.value)
+      )
+      const [x, y, width, height] = values
+      expect(x).toBeGreaterThanOrEqual(0)
+      expect(y).toBeGreaterThanOrEqual(0)
+      expect(width).toBeGreaterThan(0)
+      expect(height).toBeGreaterThan(0)
+      expect(x + width).toBeLessThanOrEqual(120)
+      expect(y + height).toBeLessThanOrEqual(90)
+      if (kind === 'rectangle' || kind === 'oval' || kind === 'line') {
+        expect(x).toBeGreaterThanOrEqual(1)
+        expect(y).toBeGreaterThanOrEqual(1)
+        expect(x + width).toBeLessThanOrEqual(119)
+        expect(y + height).toBeLessThanOrEqual(89)
+      }
+      await unmount(component)
+    }
+  )
+
+  it('rejects invalid URLs and boxes outside the visible page', async () => {
+    const component = await editor('link', 240, 360)
+    const saveCopy = findButton('security.saveCopy')
+    for (const invalid of [
+      '',
+      'javascript:example',
+      'https://',
+      'https://example.test/a b',
+      'mailto:invalid',
+      'https://example.test/a\u0000b',
+      'https://example.test/a\u202eb',
+    ]) {
+      setInputValue('#insert-link-url', invalid)
+      await tick()
+      expect(saveCopy.disabled).toBe(true)
+    }
+    setInputValue('#insert-link-url', 'mailto:hello@example.test')
+    setInputValue('.bounds label:nth-child(1) input', '201')
+    setInputValue('.bounds label:nth-child(3) input', '40')
+    await tick()
+    expect(saveCopy.disabled).toBe(true)
+    setInputValue('.bounds label:nth-child(1) input', '200')
+    await tick()
+    expect(saveCopy.disabled).toBe(false)
+    saveCopy.click()
+    await flushPromises()
+    expect(pdfApiMocks.applyDirectContentEdits.mock.calls[0][0].additions[0]).toMatchObject({
+      kind: 'link',
+      url: 'mailto:hello@example.test',
+      bounds: { x: 200, width: 40 },
+    })
+    await unmount(component)
+  })
+
+  it('rejects multiline URL paste without changing the existing address', async () => {
+    const component = await editor('link', 240, 360)
+    setInputValue('#insert-link-url', 'https://example.test')
+    await tick()
+    const input = document.querySelector<HTMLInputElement>('#insert-link-url')!
+    const event = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'clipboardData', {
+      value: { getData: () => 'https://one.test\nhttps://two.test' },
+    })
+    input.dispatchEvent(event)
+    await tick()
+    expect(event.defaultPrevented).toBe(true)
+    expect(input.value).toBe('https://example.test')
+    expect(document.querySelector('dialog [role=alert]')?.textContent).toBe(
+      'toolbar.insert.linkUrlHelp'
+    )
+    await unmount(component)
+  })
+
+  it('warns about clipping while permitting intentional shape placement at a page edge', async () => {
+    const component = await editor('rectangle', 240, 360)
+    expect(document.querySelector('#insert-shape-help')?.textContent).toBe(
+      'toolbar.insert.shapeStrokeHelp'
+    )
+    const input = document.querySelector<HTMLInputElement>('.bounds input')!
+    expect(input.getAttribute('aria-describedby')).toBe('insert-shape-help')
+    setInputValue('.bounds label:nth-child(1) input', '0')
+    setInputValue('.bounds label:nth-child(2) input', '0')
+    await tick()
+    const saveCopy = findButton('security.saveCopy')
+    expect(saveCopy.disabled).toBe(false)
+    saveCopy.click()
+    await flushPromises()
+    expect(pdfApiMocks.applyDirectContentEdits.mock.calls[0][0].additions[0]).toMatchObject({
+      kind: 'shape',
+      bounds: { x: 0, y: 0 },
+    })
+    await unmount(component)
+  })
+
+  it('refuses to overwrite a selected image and lets the user retry', async () => {
+    const component = await editor('image', 240, 360)
+    openDialogMock.mockResolvedValueOnce('fixtures/example.png')
+    findButton('toolbar.insert.chooseImage').click()
+    await flushPromises()
+    saveDialogMock.mockResolvedValueOnce('fixtures/example.png')
+    findButton('security.saveCopy').click()
+    await flushPromises()
+    expect(document.querySelector('dialog [role=alert]')?.textContent).toBe('security.chooseCopy')
+    expect(pdfApiMocks.applyDirectContentEdits).not.toHaveBeenCalled()
+    findButton('security.saveCopy').click()
+    await flushPromises()
+    expect(pdfApiMocks.applyDirectContentEdits).toHaveBeenCalledOnce()
+    await unmount(component)
+  })
+
+  it('does not insert an image after the source tab changes during its picker', async () => {
+    let notify!: (id: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return () => {}
+    })
+    openDialogMock.mockImplementationOnce(async () => {
+      notify('doc-2')
+      notify('doc-1')
+      return 'fixtures/example.png'
+    })
+    const component = await editor('image', 240, 360)
+    findButton('toolbar.insert.chooseImage').click()
+    await flushPromises()
+    expect(document.querySelector('dialog')).toBeNull()
+    expect(toastStoreMock.toastError).toHaveBeenCalledWith('toolbar.insert.changed')
+    expect(pdfApiMocks.applyDirectContentEdits).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('locks the selected position while the output picker is open', async () => {
+    let finishPicker!: (value: string | null) => void
+    const component = await editor('rectangle', 240, 360)
+    setInputValue('.bounds label:nth-child(1) input', '13')
+    await tick()
+    saveDialogMock.mockReturnValueOnce(new Promise(resolve => (finishPicker = resolve)))
+    findButton('security.saveCopy').click()
+    await flushPromises()
+    const x = document.querySelector<HTMLInputElement>('.bounds label:nth-child(1) input')!
+    expect(x.closest('fieldset')?.disabled).toBe(true)
+    x.value = '60'
+    x.dispatchEvent(new Event('input', { bubbles: true }))
+    finishPicker('edited.pdf')
+    await flushPromises()
+    expect(pdfApiMocks.applyDirectContentEdits.mock.calls[0][0].additions[0]).toMatchObject({
+      kind: 'shape',
+      bounds: { x: 13 },
+    })
+    await unmount(component)
+  })
+
+  it('does not insert after the source page changes during the output picker', async () => {
+    const component = await editor('rectangle', 240, 360)
+    saveDialogMock.mockImplementationOnce(async () => {
+      documentStoreMock.currentPage = 3
+      return 'edited.pdf'
+    })
+    findButton('security.saveCopy').click()
+    await flushPromises()
+    expect(document.querySelector('dialog')).toBeNull()
+    expect(toastStoreMock.toastError).toHaveBeenCalledWith('toolbar.insert.changed')
+    expect(pdfApiMocks.applyDirectContentEdits).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it.each([0, -1, Number.NaN])(
+    'blocks insertion when display geometry is invalid: %s',
+    async width => {
+      const component = await editor('image', width, 360)
+      expect(document.querySelector('dialog [role=alert]')?.textContent).toBe(
+        'toolbar.insert.loadFailed'
+      )
+      expect(findButton('security.saveCopy').disabled).toBe(true)
+      expect(pdfApiMocks.applyDirectContentEdits).not.toHaveBeenCalled()
+      await unmount(component)
+    }
+  )
+
+  it('refuses a shape default that cannot fit its stroke within the page', async () => {
+    const component = await editor('rectangle', 2, 20)
+    expect(document.querySelector('dialog [role=alert]')?.textContent).toBe(
+      'toolbar.insert.boundsError'
+    )
+    expect(findButton('security.saveCopy').disabled).toBe(true)
+    expect(pdfApiMocks.applyDirectContentEdits).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+})
+
 describe('Toolbar page editor', () => {
   const outputPath = 'edited.pdf'
   const bounds = { x: 12, y: 30, width: 130, height: 24 }

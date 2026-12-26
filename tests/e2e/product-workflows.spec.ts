@@ -153,6 +153,7 @@ async function openSample(
                 return null
               case 'plugin:dialog|open':
                 if ((args.options as { directory?: boolean })?.directory) return 'pages'
+                if (JSON.stringify(args.options).includes('png')) return 'fixture.png'
                 if (fontPaths && JSON.stringify(args.options).includes('ttf')) {
                   return fontPaths.shift() ?? null
                 }
@@ -467,6 +468,266 @@ test('requires a font for a Unicode text box and passes the selection to the wri
     ])
   await expect(page.getByText('Edited PDF copy saved.', { exact: true })).toBeVisible()
 })
+
+// Visible dimensions of an asymmetric cropped page at 0, 90, 180 and 270 degrees.
+// This fixture verifies the UI contract; native tests verify the actual transforms.
+const insertionPages = [
+  { width: 160, height: 95 },
+  { width: 95, height: 160 },
+  { width: 160, height: 95 },
+  { width: 95, height: 160 },
+]
+
+for (const [pageIndex, geometry] of insertionPages.entries()) {
+  test(`inserts a text box in visible coordinates on rotated page ${pageIndex + 1}`, async ({
+    page,
+  }) => {
+    const outputPath = 'text-copy.pdf'
+    await page.setViewportSize({ width: 800, height: 500 })
+    await openSample(page, outputPath, {
+      workflowPageCount: insertionPages.length,
+      workflowPageDimensions: Object.fromEntries(
+        insertionPages.map((size, index) => [index, size])
+      ),
+      apply_direct_content_edits: {
+        outputPath,
+        addedContentObjectCount: 1,
+        addedLinkAnnotationCount: 0,
+        deletedLinkAnnotationCount: 0,
+        unsupportedDeletionCount: 0,
+        warnings: [],
+      },
+    })
+    const pageInput = page.getByRole('textbox', { name: 'Page', exact: true })
+    await pageInput.fill(String(pageIndex + 1))
+    await pageInput.press('Enter')
+    await expect(
+      page.locator(`.page-wrapper[data-page-index="${pageIndex}"] .page-image`)
+    ).toBeVisible()
+    const dialog = await openEditor(page, 'Text box')
+    await expect(dialog).toContainText(
+      `Page ${pageIndex + 1} · ${geometry.width} × ${geometry.height} pt`
+    )
+    await dialog.getByLabel('Text', { exact: true }).fill('Note')
+    const x = dialog.getByLabel('X', { exact: true })
+    const y = dialog.getByLabel('Y', { exact: true })
+    const width = dialog.getByLabel('Width', { exact: true })
+    const height = dialog.getByLabel('Height', { exact: true })
+    const save = dialog.getByRole('button', { name: 'Save copy' })
+    await width.fill('60')
+    await height.fill('25')
+    await x.fill(String(geometry.width - 5))
+    await expect(save).toBeDisabled()
+    await expect(dialog.getByRole('alert')).toContainText(
+      'Keep the whole box inside the visible page'
+    )
+    await x.fill('31.5')
+    await y.fill(String(geometry.height - 5))
+    await expect(save).toBeDisabled()
+    await y.fill('47')
+    await expect(save).toBeEnabled()
+    await save.click()
+    await expect
+      .poll(() => calls(page, 'apply_direct_content_edits'))
+      .toEqual([
+        {
+          docId: id,
+          outputPath,
+          linkDeletions: [],
+          additions: [
+            {
+              kind: 'textBox',
+              pageIndex,
+              bounds: { x: 31.5, y: 47, width: 60, height: 25 },
+              text: 'Note',
+              style: { fontSize: 14, color: '#111111' },
+            },
+          ],
+        },
+      ])
+    await expect(page.getByText('Edited PDF copy saved.', { exact: true })).toBeVisible()
+  })
+}
+
+test('saves an insertion to its original document before a queued native open', async ({
+  page,
+}) => {
+  const outputPath = 'text-copy.pdf'
+  await openSample(page, outputPath, {
+    workflowPageCount: insertionPages.length,
+    workflowPageDimensions: Object.fromEntries(insertionPages.map((size, index) => [index, size])),
+    apply_direct_content_edits: {
+      outputPath,
+      addedContentObjectCount: 1,
+      addedLinkAnnotationCount: 0,
+      deletedLinkAnnotationCount: 0,
+      unsupportedDeletionCount: 0,
+      warnings: [],
+    },
+  })
+  const dialog = await openEditor(page, 'Text box')
+  await dialog.getByLabel('Text', { exact: true }).fill('Original document')
+  await page.evaluate(() => {
+    ;(
+      window as Window & { workflowNativeEvent: (event: string, payload: string[]) => void }
+    ).workflowNativeEvent('desktop-open-paths', ['Second.pdf'])
+  })
+  expect((await calls(page, 'open_file'))?.some(call => call.path === 'Second.pdf')).toBe(false)
+  await dialog.getByRole('button', { name: 'Save copy' }).click()
+  await expect
+    .poll(() => calls(page, 'apply_direct_content_edits'))
+    .toMatchObject([
+      { docId: id, outputPath, additions: [{ pageIndex: 0, text: 'Original document' }] },
+    ])
+  await expect
+    .poll(() => calls(page, 'open_file'))
+    .toContainEqual({ path: 'Second.pdf', password: null })
+  await expect(page.getByRole('tab', { name: 'Second.pdf' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+})
+
+const largeInsertionPages = [
+  { width: 480, height: 720 },
+  { width: 720, height: 480 },
+  { width: 480, height: 720 },
+  { width: 720, height: 480 },
+]
+
+const immediateInsertions = [
+  {
+    label: 'Rectangle',
+    pageIndex: 0,
+    addition: {
+      kind: 'shape',
+      bounds: { x: 72, y: 144, width: 180, height: 96 },
+      shape: 'rectangle',
+      strokeColor: '#1d4ed8',
+      fillColor: '#dbeafe',
+      lineWidth: 2,
+    },
+  },
+  {
+    label: 'Oval',
+    pageIndex: 1,
+    addition: {
+      kind: 'shape',
+      bounds: { x: 72, y: 144, width: 180, height: 96 },
+      shape: 'ellipse',
+      strokeColor: '#1d4ed8',
+      fillColor: '#dbeafe',
+      lineWidth: 2,
+    },
+  },
+  {
+    label: 'Line',
+    pageIndex: 2,
+    addition: {
+      kind: 'shape',
+      bounds: { x: 72, y: 144, width: 180, height: 72 },
+      shape: 'line',
+      strokeColor: '#1d4ed8',
+      fillColor: null,
+      lineWidth: 2,
+    },
+  },
+  {
+    label: 'Link',
+    pageIndex: 3,
+    addition: {
+      kind: 'link',
+      bounds: { x: 72, y: 72, width: 240, height: 36 },
+      url: 'https://example.test/guide',
+    },
+  },
+  {
+    label: 'Image',
+    pageIndex: 1,
+    addition: {
+      kind: 'image',
+      bounds: { x: 72, y: 72, width: 180, height: 120 },
+      imageData: null,
+      imagePath: 'fixture.png',
+      altText: 'fixture',
+    },
+  },
+]
+
+for (const { label, pageIndex, addition } of immediateInsertions) {
+  for (const [sizeName, dimensions] of [
+    ['large', largeInsertionPages],
+    ['small', insertionPages],
+  ] as const) {
+    test(`positions ${label} on a ${sizeName} visible page ${pageIndex + 1}`, async ({ page }) => {
+      const outputPath = 'insert-copy.pdf'
+      await page.setViewportSize({ width: 800, height: 500 })
+      await openSample(page, outputPath, {
+        workflowPageCount: dimensions.length,
+        workflowPageDimensions: Object.fromEntries(dimensions.map((size, index) => [index, size])),
+        apply_direct_content_edits: {
+          outputPath,
+          addedContentObjectCount: label === 'Link' ? 0 : 1,
+          addedLinkAnnotationCount: label === 'Link' ? 1 : 0,
+          deletedLinkAnnotationCount: 0,
+          unsupportedDeletionCount: 0,
+          warnings: [],
+        },
+      })
+      const pageInput = page.getByRole('textbox', { name: 'Page', exact: true })
+      await pageInput.fill(String(pageIndex + 1))
+      await pageInput.press('Enter')
+      await expect(
+        page.locator(`.page-wrapper[data-page-index="${pageIndex}"] .page-image`)
+      ).toBeVisible()
+      const dialog = await openEditor(page, label)
+      const geometry = dimensions[pageIndex]
+      await expect(dialog).toContainText(
+        `Page ${pageIndex + 1} · ${geometry.width} × ${geometry.height} pt`
+      )
+      if (label === 'Link') await dialog.getByLabel('Link URL').fill('https://example.test/guide')
+      if (label === 'Image') {
+        await dialog.getByRole('button', { name: /choose image/i }).click()
+        await expect(dialog.getByText('fixture.png')).toBeVisible()
+      }
+      const x = dialog.getByLabel('X', { exact: true })
+      const y = dialog.getByLabel('Y', { exact: true })
+      const width = dialog.getByLabel('Width', { exact: true })
+      const height = dialog.getByLabel('Height', { exact: true })
+      const initial = await Promise.all(
+        [x, y, width, height].map(async field => Number(await field.inputValue()))
+      )
+      expect(initial[0]).toBeGreaterThanOrEqual(0)
+      expect(initial[1]).toBeGreaterThanOrEqual(0)
+      expect(initial[2]).toBeGreaterThan(0)
+      expect(initial[3]).toBeGreaterThan(0)
+      expect(initial[0] + initial[2]).toBeLessThanOrEqual(geometry.width)
+      expect(initial[1] + initial[3]).toBeLessThanOrEqual(geometry.height)
+      if (sizeName === 'large') expect(initial).toEqual(Object.values(addition.bounds))
+      await width.fill('40')
+      await height.fill('30')
+      await x.fill(String(geometry.width - 5))
+      const save = dialog.getByRole('button', { name: 'Save copy' })
+      await expect(save).toBeDisabled()
+      await x.fill('30')
+      await y.fill('20')
+      await expect(save).toBeEnabled()
+      await save.click()
+      await expect
+        .poll(() => calls(page, 'apply_direct_content_edits'))
+        .toEqual([
+          {
+            docId: id,
+            outputPath,
+            additions: [
+              { ...addition, pageIndex, bounds: { x: 30, y: 20, width: 40, height: 30 } },
+            ],
+            linkDeletions: [],
+          },
+        ])
+    })
+  }
+}
 
 const box = { x: 38, y: 56, width: 82, height: 19 }
 const objectInfo = {

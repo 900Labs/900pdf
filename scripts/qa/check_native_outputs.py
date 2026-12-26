@@ -262,6 +262,92 @@ def check_object_batch(directory):
     print("Poppler verified a multi-page copy with shared artwork, two deletions and new text")
 
 
+def check_rotated_insertions(directory):
+    def fixture(stage):
+        return directory / f"rotated-insertions-{stage}.pdf"
+
+    source = fixture("source")
+    added = fixture("added")
+    removed = fixture("links-deleted")
+    font = fixture("font") if "NINEHUNDREDPDF_TEST_FONT" in os.environ else None
+    paths = [source, added, removed] + ([font] if font else [])
+    labels = {path: page_text(path, "-cropbox", "-raw") for path in paths}
+    require(all(len(pages) == 5 for pages in labels.values()), "Insertion changed page count")
+
+    def check_box(points, target, name, tolerance=1):
+        require(points, f"Missing {name}")
+        actual = bounds(points)
+        require(all(abs(a - b) <= tolerance for a, b in zip(actual, target)),
+                f"{name} at {actual}, expected {target}")
+
+    for page, rotation in enumerate((0, 90, 180, 270, 90), 1):
+        original = raster(source, page)
+        width, height = original[:2]
+        require((width, height) == ((210, 310) if rotation % 180 else (310, 210)),
+                "Wrong visible page size")
+        images = {path: raster(path, page) for path in paths[1:]}
+        for path, image in images.items():
+            require(image[:2] == original[:2], "Insertion changed the visible page size")
+            urls = poppler("pdfinfo", "-url", "-f", str(page), "-l", str(page), path).decode("utf-8")
+            expected = ["https://example.test/keep"]
+            if page < 5 and not (path == removed and page in (2, 4)):
+                expected.append(f"https://example.test/inserted-{rotation}")
+            require(sorted(re.findall(r"https://\S+", urls)) == sorted(expected),
+                    f"Unexpected link targets on page {page} of {path.name}")
+            words = " ".join(labels[path][page - 1].split())
+            expected_words = "KEEP INSERTION"
+            if page == 5:
+                require(image == original, "Untouched page changed during insertion")
+            else:
+                expected_words += " Upright insert"
+                if path == font:
+                    expected_words += " ÅÄÖ café ü"
+            require(words == expected_words, f"Unexpected text on page {page} of {path.name}")
+        if page == 5:
+            continue
+        image = images[added]
+        require(images[removed] == image, "Removing links changed the page artwork")
+
+        # Examine the rendered copy in display coordinates at one pixel per point.
+        def displayed(matches):
+            return [(x, height - 1 - y) for x, y in color_positions(image, matches)]
+
+        green = displayed(lambda r, g, b: g > 200 and max(r, b) < 60)
+        check_box(green, (121, 95, 166, 124), "rectangle")
+        ink = displayed(lambda r, g, b: max(r, g, b) < 100)
+        check_box([(x, y) for x, y in ink if 148 <= y < 188 and 34 <= x < 176],
+                  (39, 159, 143, 175), "upright text", 4)
+        line = [(x, y) for x, y in displayed(lambda r, g, b: r > 200 and max(g, b) < 60) if y >= 130]
+        check_box(line, (24, 131, 96, 143), "line")
+        require(any(x < 30 and y < 135 for x, y in line) and any(x > 91 and y > 140 for x, y in line),
+                "Inserted line was reflected")
+        picture = [(x, y) for x, y in displayed(lambda r, g, b: max(r, g, b) - min(r, g, b) > 180)
+                   if x < 110 and y < 130]
+        check_box(picture, (28, 94, 91, 125), "picture")
+        for x, y, color in [(44, 118, (255, 0, 0)), (76, 118, (255, 255, 0)),
+                            (44, 102, (0, 0, 255)), (76, 102, (0, 255, 255))]:
+            offset = ((height - 1 - y) * width + x) * 3
+            require(tuple(image[2][offset:offset + 3]) == color, "Inserted picture orientation changed")
+        def unchanged_outside(before, after, areas):
+            for index, (a, b) in enumerate(zip(before[2], after[2])):
+                if a != b:
+                    row, x = divmod(index // 3, width)
+                    y = height - row - 1
+                    require(any(left <= x <= right and bottom <= y <= top
+                                for left, bottom, right, top in areas),
+                            f"Unrelated pixels changed at {x}, {y} on page {page}")
+
+        unchanged_outside(original, image, [(27, 93, 93, 127), (120, 94, 168, 126),
+                                            (22, 130, 99, 145), (34, 148, 176, 188)])
+        if font:
+            unchanged_outside(image, images[font], [(34, 44, 176, 84)])
+            blue = color_positions(images[font], lambda r, g, b: b > 170 and max(r, g) < 90)
+            glyphs = [(x, height - 1 - y) for x, y in blue if 44 <= height - 1 - y < 84]
+            require(len(glyphs) > 160, "Missing embedded glyphs")
+            check_box(glyphs, (38, 55, 136, 72), "upright embedded text", 3)
+    print("Poppler verified rotated insertions, image orientation, text and link targets")
+
+
 def check_rotated_objects(directory):
     source = directory / "rotated-objects-source.pdf"
     direct = directory / "rotated-objects-direct.pdf"
@@ -792,7 +878,7 @@ if __name__ == "__main__":
         else:
             for check in (
                 check_office_workflow, check_password_copies, check_direct_objects, check_object_batch, check_unicode_boxes,
-                check_unicode_replacements, check_rotated_objects,
+                check_unicode_replacements, check_rotated_objects, check_rotated_insertions,
                 check_searchable_ocr, check_annotation, check_form, check_redaction, check_docx, check_pdfa,
             ):
                 check(directory)

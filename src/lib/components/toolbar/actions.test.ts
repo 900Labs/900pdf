@@ -2,9 +2,6 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  addDirectImageToCurrentPage,
-  addDirectLinkToCurrentPage,
-  addDirectShapeToCurrentPage,
   convertImageFilesToPdf,
   convertTextLikeFileToPdf,
   exportCurrentPageAsImage,
@@ -25,7 +22,6 @@ import {
 import { PRINT_PREPARE_EVENT, PRINT_READY_EVENT } from '../print-events.js'
 
 const {
-  applyDirectContentEdits,
   convertImagesToPdf,
   convertTextFileToPdf,
   exportPageAsImage,
@@ -37,7 +33,6 @@ const {
   openDialog,
   saveDialog,
 } = vi.hoisted(() => ({
-  applyDirectContentEdits: vi.fn(),
   convertImagesToPdf: vi.fn(),
   convertTextFileToPdf: vi.fn(),
   exportPageAsImage: vi.fn(),
@@ -56,7 +51,6 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
 }))
 
 vi.mock('$lib/api/pdf/index.js', () => ({
-  applyDirectContentEdits,
   convertImagesToPdf,
   convertTextFileToPdf,
   exportPageAsImage,
@@ -168,14 +162,6 @@ beforeEach(() => {
     afterBytes: 1800,
     bytesSaved: 200,
     supported: true,
-    warnings: [],
-  })
-  applyDirectContentEdits.mockResolvedValue({
-    outputPath: '/tmp/direct.pdf',
-    addedContentObjectCount: 1,
-    addedLinkAnnotationCount: 0,
-    deletedLinkAnnotationCount: 0,
-    unsupportedDeletionCount: 0,
     warnings: [],
   })
   rotatePages.mockResolvedValue(undefined)
@@ -353,72 +339,6 @@ describe('toolbar actions', () => {
     expect(optimizePdfLossless).toHaveBeenCalledWith({
       docId: 'doc-1',
       outputPath: '/tmp/optimized.pdf',
-    })
-  })
-
-  it('adds direct shape and link objects through the same persisted edit command', async () => {
-    const { context } = createExportActionContext()
-    saveDialog.mockResolvedValueOnce('/tmp/direct-shape.pdf')
-
-    await addDirectShapeToCurrentPage(context, 'rectangle')
-
-    expect(applyDirectContentEdits).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        additions: [
-          expect.objectContaining({
-            kind: 'shape',
-            shape: 'rectangle',
-            pageIndex: 1,
-          }),
-        ],
-      })
-    )
-
-    const promptSpy = vi.spyOn(window, 'prompt').mockReturnValueOnce('https://example.com')
-    saveDialog.mockResolvedValueOnce('/tmp/direct-link.pdf')
-
-    await addDirectLinkToCurrentPage(context)
-
-    expect(applyDirectContentEdits).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        additions: [
-          expect.objectContaining({
-            kind: 'link',
-            url: 'https://example.com',
-            pageIndex: 1,
-          }),
-        ],
-      })
-    )
-    promptSpy.mockRestore()
-  })
-
-  it('adds a direct image object from a selected file path', async () => {
-    const { context } = createExportActionContext()
-    openDialog.mockResolvedValueOnce('/tmp/stamp.png')
-    saveDialog.mockResolvedValueOnce('/tmp/direct-image.pdf')
-
-    await addDirectImageToCurrentPage(context)
-
-    expect(openDialog).toHaveBeenCalledWith({
-      multiple: false,
-      filters: [{ name: 'Image Files', extensions: ['png', 'jpg', 'jpeg'] }],
-      title: 'Choose PNG or JPEG image',
-    })
-    expect(applyDirectContentEdits).toHaveBeenCalledWith({
-      docId: 'doc-1',
-      additions: [
-        {
-          kind: 'image',
-          pageIndex: 1,
-          bounds: { x: 72, y: 72, width: 180, height: 120 },
-          imageData: null,
-          imagePath: '/tmp/stamp.png',
-          altText: 'stamp',
-        },
-      ],
-      linkDeletions: [],
-      outputPath: '/tmp/direct-image.pdf',
     })
   })
 

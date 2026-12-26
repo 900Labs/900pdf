@@ -4,18 +4,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::fs;
 use std::io::Read;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use lopdf::{
-    content::Operation, dictionary, Dictionary, Document, Object, ObjectId, Stream, StringFormat,
+    content::{Content, Operation},
+    dictionary, Dictionary, Document, Object, ObjectId, Stream, StringFormat,
 };
 use rustybuzz::ttf_parser::{name_id, GlyphId, Tag};
 use rustybuzz::{BufferClusterLevel, Direction, Face, GlyphBuffer, UnicodeBuffer};
 use unicode_script::{Script, UnicodeScript};
 
 use super::{
-    direct_color_to_rgb, fmt, set_page_resource_reference, DirectEditBounds, DirectEditTextStyle,
-    LopdfSource, DIRECT_EDIT_MAX_TEXT_BYTES,
+    direct_color_to_rgb, fmt, pdf_number, set_page_resource_reference, DirectEditBounds,
+    DirectEditTextStyle, LopdfSource, DIRECT_EDIT_MAX_TEXT_BYTES,
 };
 use crate::commands::policy::enforce_resolved_path_allowed;
 use crate::utils::error::{AppError, AppResult};
@@ -71,27 +73,34 @@ fn validate_replacement_line(text: &str, size: f64) -> AppResult<()> {
         ));
     }
     validate_line(text, size)?;
+    if !supports_positioned_text(text, false) {
+        return Err(replacement_script_error());
+    }
+    Ok(())
+}
+
+fn supports_positioned_text(text: &str, allow_mixed: bool) -> bool {
     let mut script = None;
     let mut after_letter = false;
     for character in text.chars() {
         let current = character.script();
         match current {
             Script::Latin | Script::Greek | Script::Cyrillic => {
-                if script.is_some_and(|script| script != current) {
-                    return Err(replacement_script_error());
+                if !allow_mixed && script.is_some_and(|script| script != current) {
+                    return false;
                 }
                 script = Some(current);
                 after_letter = true;
             }
             Script::Inherited if after_letter && matches!(character, '\u{0300}'..='\u{036f}') => {}
-            Script::Common if replacement_neutral(character) => after_letter = false,
-            _ => return Err(replacement_script_error()),
+            Script::Common if western_neutral(character) => after_letter = false,
+            _ => return false,
         }
     }
-    Ok(())
+    true
 }
 
-fn replacement_neutral(character: char) -> bool {
+fn western_neutral(character: char) -> bool {
     matches!(character,
         ' '..='~' | '\u{00a0}'..='\u{00ac}' | '\u{00ae}'..='\u{00bf}' | '×' | '÷' |
         '\u{2009}' | '\u{202f}' | '\u{2010}'..='\u{2015}' | '\u{2018}'..='\u{201f}' |
@@ -261,11 +270,17 @@ impl EmbeddedFont {
         let face = Face::from_slice(&self.data, 0).ok_or_else(invalid_font)?;
         let mut buffer = UnicodeBuffer::new();
         buffer.push_str(text);
-        buffer.set_cluster_level(BufferClusterLevel::MonotoneCharacters);
         buffer.guess_segment_properties();
         if buffer.direction() == Direction::RightToLeft && text.chars().any(char::is_numeric) {
             return Err(invalid_run());
         }
+        let positioned_search =
+            buffer.direction() == Direction::LeftToRight && supports_positioned_text(text, true);
+        buffer.set_cluster_level(if positioned_search {
+            BufferClusterLevel::MonotoneGraphemes
+        } else {
+            BufferClusterLevel::MonotoneCharacters
+        });
         let shaped = rustybuzz::shape(&face, &[], buffer);
         let line = Line::new(&face, &shaped, text, false)?;
         let scale = style.font_size / face.units_per_em() as f64;
@@ -278,26 +293,26 @@ impl EmbeddedFont {
         }
         let left = bounds.x + space_x.min(4.0) - line.left * scale;
         let baseline = bounds.y + space_y * 0.5 - line.bottom * scale;
-        let resource = self.attach_line_font(document, page, line.encoding)?;
+        let positioned = if positioned_search {
+            line.text_box_horizontal_run(left, baseline, scale, style.font_size)?
+        } else {
+            None
+        };
+        let integer_widths = positioned.is_some();
+        let (properties, glyphs) = match positioned {
+            Some(glyphs) => (String::new(), glyphs),
+            None => (
+                // Whole-run ActualText preserves order for complex and RTL runs.
+                format!(" /ActualText <FEFF{}> ", utf16_hex(text)),
+                line.text_box_glyphs(left, baseline, scale),
+            ),
+        };
+        let resource = self.attach_line_font(document, page, line.encoding, integer_widths)?;
         let (r, g, b) = direct_color_to_rgb(&style.color).ok_or_else(invalid_text)?;
-        // ActualText preserves the logical sequence of ligatures and RTL runs.
-        // Set the text matrix per glyph to retain shaping offsets and kerning.
-        let mut commands = format!(
-            "q\n{} {} {} rg\n/Span << /ActualText <FEFF{}> >> BDC\nBT\n/{} {} Tf\n0 Tr\n100 Tz\n0 Ts\n",
-            fmt(r), fmt(g), fmt(b), utf16_hex(text), resource, fmt(style.font_size)
-        );
-        for (index, (x, y)) in line.positions.into_iter().enumerate() {
-            writeln!(
-                commands,
-                "1 0 0 1 {} {} Tm <{:04X}> Tj",
-                fmt(left + x * scale),
-                fmt(baseline + y * scale),
-                index + 1
-            )
-            .unwrap();
-        }
-        commands.push_str("ET\nEMC\nQ\n");
-        Ok(commands)
+        Ok(format!(
+            "q\n{} {} {} rg\n/Span <<{properties}>> BDC\nBT\n/{} {} Tf\n0 Tr\n100 Tz\n0 Ts\n{glyphs}ET\nEMC\nQ\n",
+            fmt(r), fmt(g), fmt(b), resource, fmt(style.font_size)
+        ))
     }
 
     pub(super) fn shape_replacement(&self, text: &str, size: f64) -> AppResult<ReplacementRun> {
@@ -334,15 +349,24 @@ impl EmbeddedFont {
             return Err(invalid_replacement_position());
         }
         let positioned = replacement.positioned_operations(matrix)?;
-        let resource = self.attach_line_font(document, page, replacement.line.encoding)?;
+        let integer_widths = positioned.get(1).is_some_and(|op| op.operator == "TJ");
+        let properties = if rotated_text_basis(matrix) && !integer_widths {
+            let text = replacement
+                .line
+                .glyph_clusters()
+                .map(|(_, text)| text)
+                .collect::<String>();
+            actual_text_properties(&text)
+        } else {
+            Dictionary::new()
+        };
+        let resource =
+            self.attach_line_font(document, page, replacement.line.encoding, integer_widths)?;
         // The surrounding PDF still provides the original fill color. Limit
         // changes to the replacement's isolated, explicitly reset text state.
         let mut operations = vec![
             Operation::new("q", vec![]),
-            Operation::new(
-                "BDC",
-                vec!["Span".into(), Object::Dictionary(Dictionary::new())],
-            ),
+            Operation::new("BDC", vec!["Span".into(), Object::Dictionary(properties)]),
             Operation::new("BT", vec![]),
             Operation::new(
                 "Tf",
@@ -364,8 +388,16 @@ impl EmbeddedFont {
         &self,
         document: &mut Document,
         page: ObjectId,
-        encoding: GlyphEncoding,
+        mut encoding: GlyphEncoding,
+        integer_widths: bool,
     ) -> AppResult<String> {
+        if integer_widths {
+            // Both the stored CID widths and TJ adjustments must use the
+            // same precision. PDFium rounds fractional advances to integers.
+            for width in &mut encoding.widths {
+                *width = Object::Integer(integer_cid_width(width).ok_or_else(invalid_font)?);
+            }
+        }
         let gid_map = add_stream(document, Dictionary::new(), encoding.gids);
         let unicode = add_stream(
             document,
@@ -396,12 +428,40 @@ fn invalid_replacement_position() -> AppError {
     AppError::InvalidInput("The replacement could not preserve the original text position.".into())
 }
 
-fn glyph_matrix([a, b, c, d, e, f]: [f64; 6], x: f64, y: f64) -> AppResult<Vec<Object>> {
-    let values = [a, b, c, d, e + a * x + c * y, f + b * x + d * y].map(|value| value as f32);
+fn glyph_matrix(matrix: [f64; 6], x: f64, y: f64) -> AppResult<Vec<Object>> {
+    let [a, b, c, d, _, _] = matrix;
+    let [x, y] = glyph_origin(matrix, x, y);
+    let values = [a, b, c, d, x, y].map(|value| value as f32);
     if values.iter().any(|value| !value.is_finite()) {
         return Err(invalid_replacement_position());
     }
     Ok(values.into_iter().map(Object::Real).collect())
+}
+
+fn glyph_origin([a, b, c, d, e, f]: [f64; 6], x: f64, y: f64) -> [f64; 2] {
+    [e + a * x + c * y, f + b * x + d * y]
+}
+
+fn rotated_text_basis([a, b, c, d, _, _]: [f64; 6]) -> bool {
+    matches!(
+        [a, b, c, d],
+        [0., 1., -1., 0.] | [-1., 0., 0., -1.] | [0., -1., 1., 0.]
+    )
+}
+
+fn actual_text_properties(text: &str) -> Dictionary {
+    let bytes = [0xfeff]
+        .into_iter()
+        .chain(text.encode_utf16())
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    dictionary! { "ActualText" => Object::String(bytes, StringFormat::Hexadecimal) }
+}
+
+fn integer_cid_width(width: &Object) -> Option<i64> {
+    pdf_number(width)
+        .filter(|width| width.is_finite())
+        .map(|width| width.round() as i64)
 }
 
 pub(super) struct ReplacementRun {
@@ -411,71 +471,113 @@ pub(super) struct ReplacementRun {
 }
 
 impl ReplacementRun {
-    pub(super) fn positioned_bounds(&self, x: f64, y: f64) -> [f64; 4] {
-        // The serialized glyph origins are PDF real operands. Include the
-        // actual rounding displacement when checking ink against the crop.
+    pub(super) fn positioned_bounds(&self, matrix: [f64; 6]) -> [f64; 4] {
+        // Project the whole local ink/advance rectangle through the original
+        // text matrix, including rotated text boxes that remain editable.
+        let [left, bottom, right, top] = [
+            self.line.left,
+            self.line.bottom,
+            self.line.right,
+            self.line.top,
+        ]
+        .map(|value| value * self.scale);
+        let mut edges = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for (x, y) in [(left, bottom), (left, top), (right, bottom), (right, top)] {
+            let [x, y] = glyph_origin(matrix, x, y);
+            edges = [
+                edges[0].min(x),
+                edges[1].min(y),
+                edges[2].max(x),
+                edges[3].max(y),
+            ];
+        }
+
+        // Include actual rounding displacement of the serialized glyph origins.
         let roundoff = |position: f64| f64::from(position as f32) - position;
         let [mut left, mut bottom, mut right, mut top] = [0.0_f64; 4];
         for &(glyph_x, glyph_y) in &self.line.positions {
-            let dx = roundoff(x + glyph_x * self.scale);
-            let dy = roundoff(y + glyph_y * self.scale);
+            let [x, y] = glyph_origin(matrix, glyph_x * self.scale, glyph_y * self.scale);
+            let dx = roundoff(x);
+            let dy = roundoff(y);
             left = left.min(dx);
             bottom = bottom.min(dy);
             right = right.max(dx);
             top = top.max(dy);
         }
         [
-            x + self.line.left * self.scale + left,
-            y + self.line.bottom * self.scale + bottom,
-            x + self.line.right * self.scale + right,
-            y + self.line.top * self.scale + top,
+            edges[0] + left,
+            edges[1] + bottom,
+            edges[2] + right,
+            edges[3] + top,
         ]
     }
 
     fn positioned_operations(&self, matrix: [f64; 6]) -> AppResult<Vec<Operation>> {
         let mut operations = Vec::new();
-        let mut mappings = self.line.encoding.mappings.iter().peekable();
-        while let Some((cid, text)) = mappings.next() {
-            let first = usize::from(*cid) - 1;
-            let end = mappings
-                .peek()
-                .map_or(self.line.positions.len(), |(cid, _)| usize::from(*cid) - 1);
+        if rotated_text_basis(matrix) {
+            let show = self
+                .line
+                .horizontal_show(self.size, |x| Some(x * self.scale));
+            if let (Some(show), Some(&(x, y))) = (show, self.line.positions.first()) {
+                return Ok(vec![
+                    Operation::new("Tm", glyph_matrix(matrix, x * self.scale, y * self.scale)?),
+                    show,
+                ]);
+            }
+            // Separate rotated glyph draws can be read as separate lines.
+            // The caller supplies one ActualText override in this fallback.
+            for index in 0..self.line.positions.len() {
+                self.append_glyph_operations(&mut operations, matrix, index)?;
+            }
+            return Ok(operations);
+        }
+        for (glyphs, text) in self.line.glyph_clusters() {
             // ToUnicode gives PDF viewers distinct searchable glyph geometry.
             // Use ActualText only for a cluster whose text spans several glyphs.
-            let multi_glyph = end - first > 1;
+            let multi_glyph = glyphs.len() > 1;
             if multi_glyph {
-                let actual = [0xfeff]
-                    .into_iter()
-                    .chain(text.encode_utf16())
-                    .flat_map(u16::to_be_bytes)
-                    .collect();
                 operations.push(Operation::new(
                     "BDC",
                     vec![
                         "Span".into(),
-                        Object::Dictionary(dictionary! { "ActualText" => Object::String(actual, StringFormat::Hexadecimal) }),
+                        Object::Dictionary(actual_text_properties(text)),
                     ],
                 ));
             }
-            for index in first..end {
-                let (x, y) = self.line.positions[index];
-                operations.push(Operation::new(
-                    "Tm",
-                    glyph_matrix(matrix, x * self.scale, y * self.scale)?,
-                ));
-                operations.push(Operation::new(
-                    "Tj",
-                    vec![Object::String(
-                        ((index + 1) as u16).to_be_bytes().to_vec(),
-                        StringFormat::Hexadecimal,
-                    )],
-                ));
+            for index in glyphs {
+                self.append_glyph_operations(&mut operations, matrix, index)?;
             }
             if multi_glyph {
                 operations.push(Operation::new("EMC", vec![]));
             }
         }
         Ok(operations)
+    }
+
+    fn append_glyph_operations(
+        &self,
+        operations: &mut Vec<Operation>,
+        matrix: [f64; 6],
+        index: usize,
+    ) -> AppResult<()> {
+        let (x, y) = self.line.positions[index];
+        operations.push(Operation::new(
+            "Tm",
+            glyph_matrix(matrix, x * self.scale, y * self.scale)?,
+        ));
+        operations.push(Operation::new(
+            "Tj",
+            vec![Object::String(
+                ((index + 1) as u16).to_be_bytes().to_vec(),
+                StringFormat::Hexadecimal,
+            )],
+        ));
+        Ok(())
     }
 }
 
@@ -497,6 +599,103 @@ struct GlyphEncoding {
 }
 
 impl Line {
+    fn glyph_clusters(&self) -> impl Iterator<Item = (Range<usize>, &str)> {
+        self.encoding
+            .mappings
+            .iter()
+            .enumerate()
+            .map(|(index, (cid, text))| {
+                let first = usize::from(*cid) - 1;
+                let end = self
+                    .encoding
+                    .mappings
+                    .get(index + 1)
+                    .map_or(self.positions.len(), |(cid, _)| usize::from(*cid) - 1);
+                (first..end, text.as_str())
+            })
+    }
+
+    fn text_box_glyphs(&self, left: f64, baseline: f64, scale: f64) -> String {
+        let mut commands = String::new();
+        for (index, &(x, y)) in self.positions.iter().enumerate() {
+            writeln!(
+                commands,
+                "1 0 0 1 {} {} Tm <{:04X}> Tj",
+                fmt(left + x * scale),
+                fmt(baseline + y * scale),
+                index + 1
+            )
+            .unwrap();
+        }
+        commands
+    }
+
+    fn text_box_horizontal_run(
+        &self,
+        left: f64,
+        baseline: f64,
+        scale: f64,
+        font_size: f64,
+    ) -> AppResult<Option<String>> {
+        let pdf_size = fmt(font_size).parse().map_err(|_| invalid_text())?;
+        // Match the existing text box coordinates as written, including its
+        // three-decimal origin precision and separately serialized font size.
+        let position = |x| fmt(left + x * scale).parse().ok();
+        let Some(show) = self.horizontal_show(pdf_size, position) else {
+            return Ok(None);
+        };
+        let [(x, y), ..] = self.positions.as_slice() else {
+            return Ok(None);
+        };
+        let glyphs = Content {
+            operations: vec![show],
+        }
+        .encode()
+        .map_err(|_| invalid_text())?;
+        let glyphs = String::from_utf8(glyphs).map_err(|_| invalid_text())?;
+        Ok(Some(format!(
+            "1 0 0 1 {} {} Tm\n{glyphs}\n",
+            fmt(left + x * scale),
+            fmt(baseline + y * scale),
+        )))
+    }
+
+    // PDFium breaks up separate per-glyph draws on rotated baselines. A
+    // single TJ keeps independently mapped CIDs in one positioned text object.
+    fn horizontal_show(
+        &self,
+        size: f64,
+        position: impl Fn(f64) -> Option<f64>,
+    ) -> Option<Operation> {
+        let &(first_x, baseline) = self.positions.first()?;
+        if self.encoding.mappings.len() != self.positions.len() {
+            return None;
+        }
+        let mut current = position(first_x)?;
+        let mut array = vec![Object::String(
+            1u16.to_be_bytes().to_vec(),
+            StringFormat::Hexadecimal,
+        )];
+        for (index, &(x, y)) in self.positions.iter().enumerate().skip(1) {
+            let next = position(x)?;
+            if y != baseline || next < current {
+                return None;
+            }
+            let advance = integer_cid_width(self.encoding.widths.get(index - 1)?)? as f64;
+            let adjustment = (advance - (next - current) * 1000. / size) as f32;
+            if !adjustment.is_finite() {
+                return None;
+            }
+            array.push(Object::Real(adjustment));
+            array.push(Object::String(
+                ((index + 1) as u16).to_be_bytes().to_vec(),
+                StringFormat::Hexadecimal,
+            ));
+            current = next;
+        }
+        Some(Operation::new("TJ", vec![Object::Array(array)]))
+    }
+
     fn new(
         face: &Face<'_>,
         shaped: &GlyphBuffer,
@@ -635,6 +834,24 @@ mod tests {
     }
 
     #[test]
+    fn text_boxes_only_localize_actual_text_for_simple_left_to_right_scripts() {
+        for simple in [
+            "ÅÄÖ café ü",
+            "Ωμέγα",
+            "Привет",
+            "Ångström Ωμέγα Привет",
+            "e\u{301}",
+            "8.75 €",
+        ] {
+            assert!(supports_positioned_text(simple, true));
+        }
+        for legacy in ["مرحبا", "বাংলা", "አማርኛ", "東京", "\u{301}a"] {
+            validate_line(legacy, 12.0).unwrap();
+            assert!(!supports_positioned_text(legacy, true));
+        }
+    }
+
+    #[test]
     fn replacements_accept_one_european_script_or_neutral_text() {
         for supported in [
             "ÅÄÖ café ü",
@@ -705,14 +922,19 @@ mod tests {
             scale: 0.5,
         };
         assert_eq!(
-            replacement.positioned_bounds(72.25, 30.75),
+            replacement.positioned_bounds([1., 0., 0., 1., 72.25, 30.75]),
             [71.25, 29.25, 78.25, 35.25],
         );
         assert_eq!(
-            replacement.positioned_bounds(8_388_608.25, 8_388_608.25),
+            replacement.positioned_bounds([1., 0., 0., 1., 8_388_608.25, 8_388_608.25]),
             [8_388_607., 8_388_606.5, 8_388_614.25, 8_388_613.],
         );
+        assert_eq!(
+            replacement.positioned_bounds([0., 1., -1., 0., 72.25, 30.75]),
+            [67.75, 29.75, 73.75, 36.75],
+        );
         let matrix = [2., 0.5, -0.5, 1.5, 72.25, 30.75];
+        assert_eq!(replacement.positioned_bounds(matrix), [68., 28., 85., 40.5]);
         let operations = font
             .replacement_operations(&mut document, page, replacement, matrix)
             .unwrap();
@@ -800,6 +1022,71 @@ mod tests {
             properties.get(b"ActualText").unwrap().as_str().unwrap(),
             b"\xfe\xff\x00f\x03\x08",
         );
+        assert!(run
+            .line
+            .text_box_horizontal_run(25., 30., 0.5, 12.)
+            .unwrap()
+            .is_none());
+        let legacy = run.line.text_box_glyphs(25., 30., 0.5);
+        assert!(!legacy.contains("BDC"));
+        assert_eq!(legacy.matches("Tj").count(), 4);
+    }
+
+    #[test]
+    fn horizontal_text_boxes_keep_shaped_placement_in_one_text_show() {
+        let mut run = ReplacementRun {
+            line: Line {
+                positions: vec![(0., 0.), (6., 0.), (15., 0.)],
+                encoding: GlyphEncoding {
+                    widths: vec![Object::Real(500.6), Object::Real(400.4), 500.into()],
+                    mappings: vec![(1, "Å".into()), (2, "ffi".into()), (3, "é".into())],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            size: 12.,
+            scale: 0.5,
+        };
+        let assert_show = |show: &Operation| {
+            assert_eq!(show.operator, "TJ");
+            let array = show.operands[0].as_array().unwrap();
+            assert_eq!(array.len(), 5);
+            assert_eq!(array[0].as_str().unwrap(), b"\x00\x01");
+            assert_eq!(pdf_number(&array[1]), Some(251.));
+            assert_eq!(array[2].as_str().unwrap(), b"\x00\x02");
+            assert_eq!(pdf_number(&array[3]), Some(25.));
+            assert_eq!(array[4].as_str().unwrap(), b"\x00\x03");
+        };
+        let text_box = run
+            .line
+            .text_box_horizontal_run(25., 30., 0.5, 12.)
+            .unwrap()
+            .unwrap();
+        let glyphs = Content::decode_strict(text_box.as_bytes()).unwrap();
+        assert_eq!(glyphs.operations.len(), 2);
+        assert_show(&glyphs.operations[1]);
+        let unrotated = run
+            .positioned_operations([1., 0., 0., 1., 25., 30.])
+            .unwrap();
+        assert_eq!(unrotated.iter().filter(|op| op.operator == "Tj").count(), 3);
+        assert!(unrotated.iter().all(|op| op.operator != "TJ"));
+        for matrix in [
+            [0., 1., -1., 0., 25., 30.],
+            [-1., 0., 0., -1., 25., 30.],
+            [0., -1., 1., 0., 25., 30.],
+        ] {
+            let rotated = run.positioned_operations(matrix).unwrap();
+            assert_eq!(rotated.len(), 2);
+            assert_eq!(rotated[0].operator, "Tm");
+            assert_show(&rotated[1]);
+        }
+
+        run.line.positions[1].1 = 1.;
+        assert!(run
+            .line
+            .text_box_horizontal_run(25., 30., 0.5, 12.)
+            .unwrap()
+            .is_none());
     }
 
     #[test]

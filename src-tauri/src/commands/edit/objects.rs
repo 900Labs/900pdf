@@ -2,8 +2,10 @@
 //! and writing parse the same revision and expose IDs only for supported runs.
 
 mod geometry;
+mod placement;
 
 pub(super) use geometry::PageSpace;
+pub(super) use placement::map_insertion_content;
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
@@ -20,7 +22,7 @@ use super::{
     resolve_page_resources, stage_direct_copy, validate_direct_edit_output_path,
     validate_page_indices, DirectEditBounds as Bounds, DirectObjectEdit, DirectPageObject,
     DirectPageObjectKind as Kind, DirectTextEditResult, LopdfSource, DIRECT_EDIT_MAX_ITEMS,
-    DIRECT_EDIT_MAX_TEXT_BYTES,
+    DIRECT_EDIT_MAX_PAGE_CONTENT_BYTES, DIRECT_EDIT_MAX_TEXT_BYTES,
 };
 use crate::commands::policy::{enforce_path_allowed, enforce_resolved_path_allowed};
 use crate::pdf_engine::DocumentHandle;
@@ -53,6 +55,7 @@ pub(super) struct Page {
 pub(super) struct Hit {
     pub object: DirectPageObject,
     raw_bounds: Bounds,
+    placement: Option<MatrixPlacement>,
     first: usize,
     courier: bool,
     font_origin: Option<FontOrigin>,
@@ -60,15 +63,108 @@ pub(super) struct Hit {
 
 #[derive(Clone, Copy)]
 struct FontOrigin {
-    x: f64,
-    y: f64,
+    matrix: [f64; 6],
     size: f64,
 }
 
 struct TextRun {
-    bounds: Bounds,
+    placement: MatrixPlacement,
     courier: bool,
     font_origin: Option<FontOrigin>,
+}
+
+#[derive(Clone, Copy)]
+struct MatrixPlacement {
+    matrix: [f64; 6],
+    axes: [f64; 4],
+    local_size: [f64; 2],
+}
+
+impl MatrixPlacement {
+    fn new(matrix: [f64; 6], local_size: [f64; 2], space: PageSpace) -> Option<Self> {
+        if !matrix.into_iter().all(f64::is_finite) {
+            return None;
+        }
+        let [a, b, c, d, _, _] = matrix;
+        let axes = if b == 0. && c == 0. && a > 0. && d > 0. {
+            [1., 0., 0., 1.]
+        } else {
+            let [ux, uy, vx, vy, _, _] = space.display_to_raw_matrix();
+            let horizontal = a * ux + b * uy;
+            let vertical = c * vx + d * vy;
+            if horizontal <= 0.
+                || vertical <= 0.
+                || [a, b, c, d]
+                    != [
+                        ux * horizontal,
+                        uy * horizontal,
+                        vx * vertical,
+                        vy * vertical,
+                    ]
+            {
+                return None;
+            }
+            [ux, uy, vx, vy]
+        };
+        Some(Self {
+            matrix,
+            axes,
+            local_size,
+        })
+    }
+
+    fn bounds(self) -> Bounds {
+        matrix_bounds(self.matrix, self.local_size)
+    }
+
+    fn resize(self, bounds: &Bounds, space: PageSpace) -> AppResult<[f64; 6]> {
+        let [ux, uy, vx, vy] = self.axes;
+        let [width, height] = self.local_size;
+        let [left, bottom, right, top] = space.raw_crop();
+        let x = if ux < 0. || vx < 0. {
+            bounds.x + bounds.width
+        } else {
+            bounds.x
+        };
+        let y = if uy < 0. || vy < 0. {
+            bounds.y + bounds.height
+        } else {
+            bounds.y
+        };
+        let x = f64::from(x as f32);
+        let y = f64::from(y as f32);
+        let fit_axis = |x_dir, y_dir, local_extent| {
+            let (extent, available) = if x_dir > 0. {
+                (bounds.width, right - x)
+            } else if x_dir < 0. {
+                (bounds.width, x - left)
+            } else if y_dir > 0. {
+                (bounds.height, top - y)
+            } else {
+                (bounds.height, y - bottom)
+            };
+            fitted_scale(extent / local_extent, local_extent, available)
+        };
+        let sx = fit_axis(ux, uy, width);
+        let sy = fit_axis(vx, vy, height);
+        let matrix = [ux * sx, uy * sx, vx * sy, vy * sy, x, y];
+        if !space.fits_raw(&matrix_bounds(matrix, self.local_size)) {
+            return Err(AppError::InvalidInput(
+                "The object must fit inside the visible page.".into(),
+            ));
+        }
+        Ok(matrix)
+    }
+}
+
+pub(super) fn matrix_bounds([a, b, c, d, x, y]: [f64; 6], [width, height]: [f64; 2]) -> Bounds {
+    let (a, b, c, d) = (a * width, b * width, c * height, d * height);
+    Bounds {
+        x: x + a.min(0.) + c.min(0.),
+        y: y + b.min(0.) + d.min(0.),
+        width: a.abs() + c.abs(),
+        height: b.abs() + d.abs(),
+    }
 }
 
 fn unsupported() -> AppError {
@@ -304,7 +400,8 @@ pub(super) fn read(
     let resources = resolve_page_resources(document, id)?;
     let mut safe = !crate::commands::pdf_write::has_pdf_encryption(document);
     let mut isolated = Vec::new();
-    let mut remaining = 8 * 1024 * 1024;
+    let mut pending_clip = false;
+    let mut remaining = DIRECT_EDIT_MAX_PAGE_CONTENT_BYTES;
     for stream_id in ids {
         let stream = document
             .get_object(stream_id)
@@ -316,17 +413,21 @@ pub(super) fn read(
         remaining -= bytes.len();
         let content = Content::decode_strict(&bytes).map_err(|_| unsupported())?;
         let start = parsed.operations.len();
-        // The addition writer brackets original streams with q and Q n.
-        // Restore editability only at a balanced graphics-state boundary.
+        // Added content brackets the source with q and n Q. Older copies
+        // used Q n. Restore editability at either balanced boundary.
         let ops = &content.operations;
         if stream.dict.has(b"F") {
             return Err(unsupported());
         }
         if matches!(ops.as_slice(), [op] if op.operator == "q") {
             isolated.push(safe);
-        } else if matches!(ops.as_slice(), [restore, clear] if restore.operator == "Q" && clear.operator == "n")
+        } else if matches!(ops.as_slice(), [first, second]
+            if matches!((first.operator.as_str(), second.operator.as_str()), ("n", "Q") | ("Q", "n")))
         {
-            safe = isolated.pop().ok_or_else(unsupported)?;
+            // A legacy Q n can apply an unfinished clip after restoring
+            // the enclosing graphics state. Its later objects stay read-only.
+            let outer_safe = isolated.pop().ok_or_else(unsupported)?;
+            safe = outer_safe && !(pending_clip && ops[0].operator == "Q");
         } else {
             if !isolated.is_empty() && !balanced(ops) {
                 return Err(unsupported());
@@ -343,6 +444,15 @@ pub(super) fn read(
                     // A clip or transform can affect every following stream.
                     safe = false;
                 }
+            }
+        }
+        for op in ops {
+            match op.operator.as_str() {
+                "W" | "W*" => pending_clip = true,
+                "n" | "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
+                    pending_clip = false
+                }
+                _ => {}
             }
         }
         parsed.operations.extend(content.operations);
@@ -413,6 +523,7 @@ fn scan(
         };
         let mut courier = false;
         let mut font_origin = None;
+        let mut placement = None;
         let first = i;
         let raw_bounds = match ops[i].operator.as_str() {
             "cm" if i > 0
@@ -420,34 +531,30 @@ fn scan(
                 && ops.get(i + 1)?.operator == "Do"
                 && ops.get(i + 2)?.operator == "Q" =>
             {
-                let [width, b, c, height, x, y] = matrix_operands(&ops[i].operands)?;
+                let matrix = matrix_operands(&ops[i].operands)?;
                 i += 1;
                 let name = ops[i].operands.first()?.as_name().ok()?;
-                if b != 0.
-                    || c != 0.
-                    || width <= 0.
-                    || height <= 0.
-                    || resource(doc, resources, b"XObject", name)?
-                        .as_stream()
-                        .ok()?
-                        .dict
-                        .get(b"Subtype")
-                        .ok()?
-                        .as_name()
-                        .ok()?
-                        != b"Image"
+                let Some(image) = MatrixPlacement::new(matrix, [1., 1.], space) else {
+                    i += 1;
+                    continue;
+                };
+                if resource(doc, resources, b"XObject", name)?
+                    .as_stream()
+                    .ok()?
+                    .dict
+                    .get(b"Subtype")
+                    .ok()?
+                    .as_name()
+                    .ok()?
+                    != b"Image"
                 {
                     i += 1;
                     continue;
                 }
                 object.kind = Kind::Image;
                 object.label = Some(String::from_utf8_lossy(name).into_owned());
-                Bounds {
-                    x,
-                    y,
-                    width,
-                    height,
-                }
+                placement = Some(image);
+                image.bounds()
             }
             "BDC"
                 if i > 0
@@ -474,15 +581,16 @@ fn scan(
                     return None;
                 }
                 i = end;
-                let Some(run) = text_run(doc, resources, run, &mut object) else {
+                let Some(run) = text_run(doc, resources, run, &mut object, space) else {
                     i += 1;
                     continue;
                 };
                 courier = run.courier;
                 font_origin = run.font_origin;
+                placement = Some(run.placement);
                 // The selected operation is Tj. BT and ET remain balanced.
                 i -= 1;
-                run.bounds
+                run.placement.bounds()
             }
             "re" => {
                 let [x, y, right, top] = rect_operands(&ops[i].operands)?;
@@ -551,6 +659,7 @@ fn scan(
                 Hit {
                     object,
                     raw_bounds,
+                    placement,
                     first,
                     courier,
                     font_origin,
@@ -564,11 +673,8 @@ fn scan(
 
 fn tagged_text_end(ops: &[Operation], start: usize) -> Option<usize> {
     let properties = span_properties(&ops[start])?;
-    let replacement = ops[start - 1].operator == "q";
-    if (replacement && !properties.is_empty())
-        || (!replacement && !has_actual_text(properties))
-        || ops.get(start + 1)?.operator != "BT"
-    {
+    let scoped_text = properties.is_empty();
+    if (!scoped_text && !has_actual_text(properties)) || ops.get(start + 1)?.operator != "BT" {
         return None;
     }
 
@@ -576,8 +682,11 @@ fn tagged_text_end(ops: &[Operation], start: usize) -> Option<usize> {
     for (index, op) in ops.iter().enumerate().skip(start + 2) {
         match op.operator.as_str() {
             "Tf" | "Tm" | "Tj" | "Tr" | "Tz" | "Ts" | "Tc" | "Tw" | "TL" => {}
+            "TJ" if scoped_text
+                && !cluster
+                && matches!(op.operands.as_slice(), [Object::Array(_)]) => {}
             "BDC"
-                if replacement && !cluster && span_properties(op).is_some_and(has_actual_text) =>
+                if scoped_text && !cluster && span_properties(op).is_some_and(has_actual_text) =>
             {
                 cluster = true;
             }
@@ -619,6 +728,7 @@ fn text_run(
     resources: &Dictionary,
     run: &[Operation],
     object: &mut DirectPageObject,
+    space: PageSpace,
 ) -> Option<TextRun> {
     let [font, position, show] = run else {
         return None;
@@ -650,17 +760,11 @@ fn text_run(
         return None;
     }
     let size = pdf_number(size)?;
-    let (x, y, a, d) = match position.operator.as_str() {
-        "Tm" => {
-            let [a, b, c, d, x, y] = matrix_operands(&position.operands)?;
-            if b != 0. || c != 0. || a <= 0. || d <= 0. {
-                return None;
-            }
-            (x, y, a, d)
-        }
+    let matrix = match position.operator.as_str() {
+        "Tm" => matrix_operands(&position.operands)?,
         "Td" if position.operands.len() == 2 => {
             let (x, y) = point_operands(&position.operands)?;
-            (x, y, 1., 1.)
+            [1., 0., 0., 1., x, y]
         }
         _ => return None,
     };
@@ -668,20 +772,19 @@ fn text_run(
     if !printable(text) || size <= 0. {
         return None;
     }
+    let placement = MatrixPlacement::new(matrix, [text_width(text, courier) * size, size], space)?;
+    let [a, b, c, d, x, y] = matrix;
     object.kind = Kind::Text;
     object.label = Some(text.into());
     object.font_name = pdf_name_string(name);
-    object.font_size = Some(size * d);
+    object.font_size = Some(size * (c.abs() + d.abs()));
     Some(TextRun {
-        bounds: Bounds {
-            x,
-            y,
-            width: text_width(text, courier) * size * a,
-            height: size * d,
-        },
+        placement,
         courier,
-        font_origin: (a == 1. && d == 1. && f64::from(x as f32) == x && f64::from(y as f32) == y)
-            .then_some(FontOrigin { x, y, size }),
+        font_origin: ([a, b, c, d] == placement.axes
+            && f64::from(x as f32) == x
+            && f64::from(y as f32) == y)
+            .then_some(FontOrigin { matrix, size }),
     })
 }
 
@@ -918,9 +1021,9 @@ fn font_replacement(
     origin: FontOrigin,
     crop: [f64; 4],
 ) -> AppResult<Vec<Operation>> {
-    let FontOrigin { x, y, size } = origin;
+    let FontOrigin { matrix, size } = origin;
     let replacement = font.shape_replacement(text, size)?;
-    let [left, bottom, right, top] = replacement.positioned_bounds(x, y);
+    let [left, bottom, right, top] = replacement.positioned_bounds(matrix);
     let [crop_left, crop_bottom, crop_right, crop_top] = crop;
     if !(left >= crop_left && bottom >= crop_bottom && right <= crop_right && top <= crop_top) {
         return Err(AppError::InvalidInput(
@@ -928,7 +1031,7 @@ fn font_replacement(
                 .into(),
         ));
     }
-    font.replacement_operations(doc, page, replacement, [1., 0., 0., 1., x, y])
+    font.replacement_operations(doc, page, replacement, matrix)
 }
 
 fn insert_font_replacement(
@@ -964,17 +1067,11 @@ fn apply_operation(
             };
             operations.drain(start..=last);
         }
-        Edit::Replace {
-            search,
-            replacement,
-            ..
-        } => {
-            let width =
-                old.width * text_width(replacement, hit.courier) / text_width(search, hit.courier);
-            if !space.fits_raw(&Bounds {
-                width,
-                ..old.clone()
-            }) {
+        Edit::Replace { replacement, .. } => {
+            let mut placement = hit.placement.ok_or_else(unsupported)?;
+            let size = placement.local_size[1];
+            placement.local_size[0] = text_width(replacement, hit.courier) * size;
+            if !space.fits_raw(&placement.bounds()) {
                 return Err(AppError::InvalidInput(
                     "The replacement would extend beyond the page.".into(),
                 ));
@@ -982,52 +1079,22 @@ fn apply_operation(
             operations[last].operands[0] = Object::string_literal(replacement);
         }
         Edit::Transform(_, bounds) => {
-            let new = if hit.object.kind == Kind::Text {
-                space.bounds_to_raw(bounds)?
-            } else {
-                space.bounds_to_editable_raw(bounds)?
-            };
-            let (sx, sy) = (new.width / old.width, new.height / old.height);
-            let matrix = |name, width, height| {
-                Operation::new(
-                    name,
-                    [width, 0., 0., height, new.x, new.y]
-                        .map(Object::from)
-                        .to_vec(),
-                )
-            };
-            match hit.object.kind {
-                Kind::Image => operations[first] = matrix("cm", new.width, new.height),
-                Kind::Text => {
-                    let position = &mut operations[first + 2];
-                    let previous =
-                        matrix_operands(&position.operands).unwrap_or([1., 0., 0., 1., 0., 0.]);
-                    let [_, _, right, top] = space.raw_crop();
-                    let x = f64::from(new.x as f32);
-                    let y = f64::from(new.y as f32);
-                    let base_width = old.width / previous[0];
-                    let base_height = old.height / previous[3];
-                    let a = fitted_text_scale(previous[0] * sx, base_width, right - x);
-                    let d = fitted_text_scale(previous[3] * sy, base_height, top - y);
-                    let actual = Bounds {
-                        x,
-                        y,
-                        width: base_width * a,
-                        height: base_height * d,
-                    };
-                    if !space.fits_raw(&actual) {
-                        return Err(AppError::InvalidInput(
-                            "The object must fit inside the visible page.".into(),
-                        ));
-                    }
-                    *position = matrix("Tm", a, d);
+            if let Some(placement) = hit.placement {
+                let new = space.bounds_to_raw(bounds)?;
+                let matrix = placement.resize(&new, space)?.map(Object::from).to_vec();
+                match hit.object.kind {
+                    Kind::Image => operations[first] = Operation::new("cm", matrix),
+                    Kind::Text => operations[first + 2] = Operation::new("Tm", matrix),
+                    _ => return Err(unsupported()),
                 }
-                Kind::Shape if operations[first].operator == "re" => {
+            } else if hit.object.kind == Kind::Shape {
+                let new = space.bounds_to_editable_raw(bounds)?;
+                if operations[first].operator == "re" {
                     operations[first].operands = [new.x, new.y, new.width, new.height]
                         .map(Object::from)
                         .to_vec();
-                }
-                Kind::Shape => {
+                } else {
+                    let (sx, sy) = (new.width / old.width, new.height / old.height);
                     for operation in &mut operations[first..last] {
                         for point in operation.operands.as_chunks_mut::<2>().0 {
                             let (x, y) = point_operands(point).ok_or_else(unsupported)?;
@@ -1036,20 +1103,21 @@ fn apply_operation(
                         }
                     }
                 }
-                Kind::Link => return Err(unsupported()),
+            } else {
+                return Err(unsupported());
             }
         }
     }
     Ok(())
 }
 
-fn fitted_text_scale(scale: f64, base_extent: f64, available: f64) -> f64 {
+fn fitted_scale(scale: f64, base_extent: f64, available: f64) -> f64 {
     let nearest = f64::from(scale as f32);
     if base_extent * nearest <= available {
         return nearest;
     }
     // The requested bounds already fit. Round a matrix operand inward only
-    // when its serialized value would put the text beyond the crop.
+    // when its serialized value would put the object beyond the crop.
     let limit = (available / base_extent) as f32;
     if base_extent * f64::from(limit) > available {
         f64::from(limit.next_down())
@@ -1445,5 +1513,75 @@ mod tests {
         assert_eq!((displayed.x, displayed.width), (166., 24.));
         assert!((0. ..0.0001).contains(&displayed.y));
         assert_eq!(doc.get_page_content(other).trim_ascii(), original);
+    }
+    #[test]
+    fn reopening_upright_text_accepts_its_page_basis_and_rejects_other_turns() {
+        let original = b"BT /F1 14 Tf 0 1 -1 0 250 65 Tm (Upright) Tj ET BT /F1 14 Tf 0 -1 1 0 150 140 Tm (Other turn) Tj ET";
+        let (mut doc, id, _) = fixture(original);
+        let page_dict = doc.get_dictionary_mut(id).unwrap();
+        page_dict.set("Rotate", 90);
+        page_dict.set(
+            "CropBox",
+            vec![40.into(), 30.into(), 270.into(), 220.into()],
+        );
+        let page = inspect(&doc, id);
+        assert_eq!(page.hits.len(), 1);
+        let hit = page.hits.values().next().unwrap();
+        assert_eq!(hit.object.label.as_deref(), Some("Upright"));
+        let original_matrix = hit.font_origin.unwrap().matrix;
+        assert_eq!(original_matrix, [0., 1., -1., 0., 250., 65.]);
+
+        let key = hit.object.object_id.clone().unwrap();
+        let bounds = Bounds {
+            x: 80.,
+            y: 45.,
+            width: 50.,
+            height: 16.,
+        };
+        assert!(page
+            .apply(
+                &mut doc,
+                id,
+                Edit::Transform(&key, &bounds),
+                &mut unused_fonts()
+            )
+            .unwrap());
+        let doc = reopen(doc);
+        let page = inspect(&doc, id);
+        let hit = page.hits.values().next().unwrap();
+        let [a, b, c, d, x, y] = hit.placement.unwrap().matrix;
+        assert_eq!([a, d, x, y], [0., 0., 225., 110.]);
+        assert!(b > 0. && c < 0.);
+        let reopened = hit.object.bounds.as_ref().unwrap();
+        for difference in [
+            reopened.x - bounds.x,
+            reopened.y - bounds.y,
+            reopened.width - bounds.width,
+            reopened.height - bounds.height,
+        ] {
+            assert!(difference.abs() < 0.0001);
+        }
+    }
+    #[test]
+    fn only_a_clip_cleared_inside_its_scope_leaves_later_objects_editable() {
+        for (original, ending, editable) in [
+            (b"0 0 15 15 re W n".as_slice(), b"Q n".as_slice(), true),
+            (b"0 0 15 15 re W".as_slice(), b"Q n".as_slice(), false),
+            (b"0 0 15 15 re W".as_slice(), b"n Q".as_slice(), true),
+        ] {
+            let (mut doc, id, _) = fixture(b"");
+            let contents = [b"q".as_slice(), original, ending, b"80 90 14 12 re f"]
+                .into_iter()
+                .map(|bytes| {
+                    Object::Reference(
+                        doc.add_object(Stream::new(Dictionary::new(), bytes.to_vec())),
+                    )
+                })
+                .collect::<Vec<_>>();
+            doc.get_dictionary_mut(id)
+                .unwrap()
+                .set("Contents", contents);
+            assert_eq!(inspect(&doc, id).hits.len(), usize::from(editable));
+        }
     }
 }

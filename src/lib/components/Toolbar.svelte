@@ -24,9 +24,6 @@
     updateDocumentMetadata,
   } from '$lib/api/pdf/index.js'
   import {
-    addDirectImageToCurrentPage as runAddDirectImageToCurrentPage,
-    addDirectLinkToCurrentPage as runAddDirectLinkToCurrentPage,
-    addDirectShapeToCurrentPage as runAddDirectShapeToCurrentPage,
     convertImageFilesToPdf as runConvertImageFilesToPdf,
     convertTextLikeFileToPdf as runConvertTextLikeFileToPdf,
     exportCurrentPageAsImage as runExportCurrentPageAsImage,
@@ -260,26 +257,6 @@
 
   async function convertTextLikeFileToPdf(format: PdfTextPdfInputFormat): Promise<void> {
     await runConvertTextLikeFileToPdf(createToolbarActionContext(), format)
-  }
-
-  async function addDirectImage(): Promise<void> {
-    await runAddDirectImageToCurrentPage(createToolbarActionContext())
-  }
-
-  async function addDirectLink(): Promise<void> {
-    await runAddDirectLinkToCurrentPage(createToolbarActionContext())
-  }
-
-  async function addDirectRectangle(): Promise<void> {
-    await runAddDirectShapeToCurrentPage(createToolbarActionContext(), 'rectangle')
-  }
-
-  async function addDirectOval(): Promise<void> {
-    await runAddDirectShapeToCurrentPage(createToolbarActionContext(), 'ellipse')
-  }
-
-  async function addDirectLine(): Promise<void> {
-    await runAddDirectShapeToCurrentPage(createToolbarActionContext(), 'line')
   }
 
   async function rotateCurrentPageClockwise(): Promise<void> {
@@ -1092,6 +1069,21 @@
     }
   }
 
+  function isPageEditorMode(
+    mode: 'ocr' | 'docx' | 'pdfa' | PasswordMode | PageEditorMode
+  ): mode is PageEditorMode {
+    return (
+      mode === 'add' ||
+      mode === 'addImage' ||
+      mode === 'addLink' ||
+      mode === 'addRectangle' ||
+      mode === 'addOval' ||
+      mode === 'addLine' ||
+      mode === 'objects' ||
+      mode === 'replace'
+    )
+  }
+
   function openCopyDialog(
     event: MouseEvent,
     mode: 'ocr' | 'docx' | 'pdfa' | PasswordMode | PageEditorMode
@@ -1104,7 +1096,7 @@
       ((mode === 'docx' || mode === 'pdfa') && isExporting)
     )
       return
-    if (mode === 'add' || mode === 'objects' || mode === 'replace') {
+    if (isPageEditorMode(mode)) {
       if (!canEditPage || documentStore.isOpening) return
       onPageEditorChange?.(true)
     }
@@ -1338,10 +1330,30 @@
           >
             {t('toolbar.insert.textBox')}
           </button>
-          <button class="menu-action" onclick={addDirectImage} disabled={!hasDoc || isExporting}>
+          <button
+            class="menu-action"
+            aria-haspopup="dialog"
+            onclick={event => openCopyDialog(event, 'addImage')}
+            disabled={!hasDoc ||
+              !canEditPage ||
+              documentStore.isOpening ||
+              isExporting ||
+              isOcrRunning ||
+              !!copyDialog}
+          >
             {t('toolbar.insert.image')}
           </button>
-          <button class="menu-action" onclick={addDirectLink} disabled={!hasDoc || isExporting}>
+          <button
+            class="menu-action"
+            aria-haspopup="dialog"
+            onclick={event => openCopyDialog(event, 'addLink')}
+            disabled={!hasDoc ||
+              !canEditPage ||
+              documentStore.isOpening ||
+              isExporting ||
+              isOcrRunning ||
+              !!copyDialog}
+          >
             {t('toolbar.insert.link')}
           </button>
           <button
@@ -1382,15 +1394,41 @@
           <span class="menu-heading">{t('toolbar.insert.directShapes')}</span>
           <button
             class="menu-action"
-            onclick={addDirectRectangle}
-            disabled={!hasDoc || isExporting}
+            aria-haspopup="dialog"
+            onclick={event => openCopyDialog(event, 'addRectangle')}
+            disabled={!hasDoc ||
+              !canEditPage ||
+              documentStore.isOpening ||
+              isExporting ||
+              isOcrRunning ||
+              !!copyDialog}
           >
             {t('toolbar.tools.rectangle')}
           </button>
-          <button class="menu-action" onclick={addDirectOval} disabled={!hasDoc || isExporting}>
+          <button
+            class="menu-action"
+            aria-haspopup="dialog"
+            onclick={event => openCopyDialog(event, 'addOval')}
+            disabled={!hasDoc ||
+              !canEditPage ||
+              documentStore.isOpening ||
+              isExporting ||
+              isOcrRunning ||
+              !!copyDialog}
+          >
             {t('toolbar.annotate.oval')}
           </button>
-          <button class="menu-action" onclick={addDirectLine} disabled={!hasDoc || isExporting}>
+          <button
+            class="menu-action"
+            aria-haspopup="dialog"
+            onclick={event => openCopyDialog(event, 'addLine')}
+            disabled={!hasDoc ||
+              !canEditPage ||
+              documentStore.isOpening ||
+              isExporting ||
+              isOcrRunning ||
+              !!copyDialog}
+          >
             {t('toolbar.insert.line')}
           </button>
         </section>
@@ -1867,7 +1905,7 @@
     onclose={() => (copyDialog = null)}
     onBusyChange={busy => (isExporting = busy)}
   />
-{:else if copyDialog && (copyDialog.mode === 'add' || copyDialog.mode === 'objects' || copyDialog.mode === 'replace')}
+{:else if copyDialog && isPageEditorMode(copyDialog.mode)}
   <PageEditor
     mode={copyDialog.mode}
     source={copyDialog.source}

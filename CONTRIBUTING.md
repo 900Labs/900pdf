@@ -506,11 +506,13 @@ leaves no partial copy. Use the independent Poppler check below to verify
 the final text and geometry across pages. Keep the frontend and native
 command revisions in sync.
 
-For existing objects, inspection and edit requests use points from the
+For inspection, edits and new objects, measure in points from the
 lower left of the displayed crop. At 90° and 270° the displayed width and
 height swap. Pass these bounds through the UI unchanged. The native suite
 uses synthetic pages at all four orientations. Check the rendered image
 orientation, rectangle edges and neighboring text after reopening each copy.
+Use the insertion fixture to check upright glyphs, link targets and removal
+of selected links without losing existing annotations.
 
 With English OCR enabled, add `NINEHUNDREDPDF_CHECK_LARGE_OCR=1` for a
 128-page synthetic scan with a different image and marker on each page.

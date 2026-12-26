@@ -59,7 +59,9 @@ For several edits, choose **Add change** after each one. Switch pages inside the
 
 For new text in other scripts, choose **Insert → Text box** and select a local static TrueType font that covers the characters. Use one line and one writing direction per box. Text boxes and replacements embed the full selected fonts, up to 16 MiB each and 32 MiB in total. Check the font licenses before sharing the PDF.
 
-Adding a new text box, image, shape or link still requires an unrotated page. **Deleting an object is not secure redaction.** Use the [redaction workflow](#redaction-limits) to remove sensitive information.
+Use **Insert** to add a text box, image, shape or link. Check its position and size before saving the copy. These controls use the same visible page coordinates on cropped and rotated pages. Text and pictures appear upright as you view the page.
+
+**Deleting an object is not secure redaction.** Use the [redaction workflow](#redaction-limits) to remove sensitive information.
 
 ### Passwords and permissions
 
