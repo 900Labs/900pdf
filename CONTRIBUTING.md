@@ -519,6 +519,9 @@ This is a virtual limit. Testing on older physical hardware remains open.
 The mixed fixture also exercises combined English and Swedish recognition
 when both language models are installed. The independent Poppler check
 compares rendered pages, text positions and page geometry before and after OCR.
+The mixed-page fixture combines selectable headers and footers with scans
+at four rotations. A second export must retain one searchable copy of each
+word, including on the page omitted from the first selection.
 
 Set `NINEHUNDREDPDF_TEST_FONT` to an embeddable DejaVu Sans TrueType file
 to run the Unicode text-box round trip. Set `NINEHUNDREDPDF_TEST_BENGALI`

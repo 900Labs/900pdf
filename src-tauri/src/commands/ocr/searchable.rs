@@ -1,15 +1,18 @@
 //! Searchable copies retain the original pages. Only the recognition input is rasterized.
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use lopdf::Document;
+use lopdf::{Document, Object, ObjectId};
+use pdfium_render::prelude::PdfRect;
 
 use super::{
     get_open_document, inspect_tesseract, layer, raster, resolve_page_indices, run_tesseract,
-    searchable_job::cancellation_error, text, AppError, AppResult, AppState, OcrOptions,
-    OcrScratch, OcrSearchablePdfResult, PendingOutput, RecognitionEngine, SearchablePdfJob,
+    searchable_job::cancellation_error, AppError, AppResult, AppState, OcrOptions, OcrScratch,
+    OcrSearchablePdfResult, PendingOutput, RecognitionEngine, SearchablePdfJob,
+    SearchablePdfOptions,
 };
 use crate::commands::file::{
     lock_document_file_operation_cancelable, lock_file_operation_cancelable,
@@ -38,8 +41,9 @@ pub(super) fn export(
     page_indices: Option<&[u32]>,
     options: &OcrOptions,
     output_path: Option<String>,
-    job: Option<&SearchablePdfJob<'_>>,
+    export_options: SearchablePdfOptions<'_>,
 ) -> AppResult<OcrSearchablePdfResult> {
+    let SearchablePdfOptions { mixed_pages, job } = export_options;
     if matches!(options.page_segmentation_mode, Some(0 | 2)) {
         return Err(AppError::InvalidInput(
             "Choose a page segmentation mode that recognizes text.".into(),
@@ -115,7 +119,9 @@ pub(super) fn export(
     let mut document = load_open_unencrypted_pdf_for_write(&handle)?;
     check_job(job)?;
     let pages = document.page_iter().collect::<Vec<_>>();
-    if pages.len() != handle.page_count()? as usize {
+    if pages.len() != handle.page_count()? as usize
+        || (mixed_pages && pages.iter().collect::<HashSet<_>>().len() != pages.len())
+    {
         return Err(AppError::PdfEngine(
             "Could not match PDF pages to the scan.".into(),
         ));
@@ -127,9 +133,13 @@ pub(super) fn export(
     let mut font = None;
     for (completed, index) in selected.into_iter().enumerate() {
         check_job(job)?;
-        if !text::extract_text(&handle, index)?.trim().is_empty() {
+        if !mixed_pages && has_visible_selectable_text(&handle, index)? {
             skipped += 1;
         } else {
+            let page = pages[index as usize];
+            if mixed_pages {
+                verify_original_contents(&document, page)?;
+            }
             let (geometry, recognized) = recognize(
                 &handle,
                 &state.app_data_dir,
@@ -137,10 +147,11 @@ pub(super) fn export(
                 options,
                 &recognition,
                 job,
+                mixed_pages,
             )?;
             if layer::insert(
                 &mut document,
-                pages[index as usize],
+                page,
                 geometry.image_matrix,
                 recognized,
                 &mut font,
@@ -155,7 +166,12 @@ pub(super) fn export(
         }
     }
     if added == 0 {
-        return Ok(no_output(true, format!("No new text recognized. Skipped {skipped} pages with selectable text. No copy was written.")));
+        let reason = if mixed_pages {
+            "No new text recognized. No copy was written.".into()
+        } else {
+            format!("No new text recognized. Skipped {skipped} pages with selectable text. No copy was written.")
+        };
+        return Ok(no_output(true, reason));
     }
 
     let target = pending.path();
@@ -190,11 +206,68 @@ pub(super) fn export(
     Ok(OcrSearchablePdfResult {
         output_path,
         supported: true,
-        reason: format!(
-            "Added searchable text to {added} pages. Skipped {skipped} pages with existing text."
-        ),
+        reason: if mixed_pages {
+            format!("Added searchable text to {added} pages.")
+        } else {
+            format!("Added searchable text to {added} pages. Skipped {skipped} pages with existing text.")
+        },
         canceled: false,
     })
+}
+
+fn has_visible_selectable_text(handle: &DocumentHandle, index: u32) -> AppResult<bool> {
+    handle.with_document(move |document| {
+        let page = document.pages().get(index as u16)?;
+        let text = page.text()?;
+        let count = text.len();
+        if count <= 0 {
+            return if count == 0 {
+                Ok(false)
+            } else {
+                Err(AppError::PdfEngine(
+                    "Could not read the selected OCR page's text.".into(),
+                ))
+            };
+        }
+        // Bounded text uses raw PDF page coordinates, while page_size() has a
+        // zero origin and rotated dimensions. Use the same crop as rendering.
+        let geometry = PageGeometry::from_page(&page)?;
+        let visible = PdfRect::new_from_values(0., 0., 1., 1.).transform(geometry.image_matrix);
+        Ok(!text.inside_rect(visible).trim().is_empty())
+    })
+}
+
+// Layer insertion prepends an indirect stream. Make sure its existing-content
+// lookup can preserve every original stream on a page processed in mixed mode.
+fn verify_original_contents(document: &Document, page: ObjectId) -> AppResult<()> {
+    let invalid =
+        || AppError::PdfEngine("Could not safely preserve the selected PDF page content.".into());
+    let dictionary = document.get_dictionary(page).map_err(|_| invalid())?;
+    if !dictionary.has(b"Contents") {
+        return Ok(());
+    }
+
+    let contents = dictionary
+        .get_deref(b"Contents", document)
+        .map_err(|_| invalid())?;
+    let streams = document.get_page_contents(page);
+    let expected = match contents {
+        Object::Null => 0,
+        Object::Array(array) => array.len(),
+        Object::Stream(_) => 1,
+        _ => return Err(invalid()),
+    };
+    if streams.len() != expected
+        || streams.iter().any(|id| {
+            document
+                .get_object(*id)
+                .and_then(Object::as_stream)
+                .is_err()
+        })
+    {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 fn guard_export_outputs(
@@ -263,12 +336,13 @@ fn recognize(
     options: &OcrOptions,
     recognition: &RecognitionEngine<'_>,
     job: Option<&SearchablePdfJob<'_>>,
+    mask_existing_text: bool,
 ) -> AppResult<(PageGeometry, Document)> {
     let dpi = options.dpi;
     check_job(job)?;
     let scratch = OcrScratch::new(app_data_dir)?;
     let png = scratch.0.join("page.png");
-    let geometry = raster::render_searchable_page(handle, index, dpi, &png)?;
+    let geometry = raster::render_searchable_page(handle, index, dpi, &png, mask_existing_text)?;
     let output = scratch.0.join("layer");
     run_tesseract(
         recognition,
@@ -295,4 +369,25 @@ fn recognize(
     }
     let layer = Document::load(pdf).map_err(layer::pdf_error)?;
     Ok((geometry, layer))
+}
+
+#[cfg(test)]
+mod tests {
+    use lopdf::{dictionary, Dictionary, Stream};
+
+    use super::*;
+
+    #[test]
+    fn refuses_indirect_arrays_that_would_drop_original_objects() {
+        let mut document = Document::new();
+        let stream = document.add_object(Stream::new(Dictionary::new(), b"q Q".to_vec()));
+        let contents = document.add_object(vec![Object::Reference(stream)]);
+        let page = document.add_object(dictionary! { "Type" => "Page", "Contents" => contents });
+        verify_original_contents(&document, page).unwrap();
+        document.objects.insert(
+            contents,
+            Object::Array(vec![Object::Reference(stream), Object::Null]),
+        );
+        assert!(verify_original_contents(&document, page).is_err());
+    }
 }

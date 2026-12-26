@@ -99,6 +99,7 @@ export type OcrSearchablePdfExportRequest = {
   language: string | null
   pageSegmentationMode: number | null
   outputPath: string | null
+  mixedPages?: boolean
 }
 
 export interface PdfApiCommandMap {

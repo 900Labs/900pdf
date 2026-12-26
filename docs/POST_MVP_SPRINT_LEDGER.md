@@ -1159,8 +1159,8 @@ test command with `TMPDIR="$PWD/.tmp"`.
 - Use **OCR → Save searchable PDF** with a local Tesseract installation that
   includes PDF support and trained data. The selection controls which pages
   receive recognition. The copy keeps the full document.
-- Existing selectable text, including a short caption, skips the entire page.
-  This prevents duplicate text but can leave other text in a scan unrecognized.
+- Existing selectable text skips the entire page by default.
+  For a caption above a scan, try [mixed-page recognition](OCR.md#scans-with-existing-text).
   Apply pending redactions and reopen the resulting PDF before running OCR.
 - Recognition renders one page at a time at 200 dpi, up to 16 million pixels
   and 16,384 pixels per side. The engine timeout is 25 seconds per page.

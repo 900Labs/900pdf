@@ -240,21 +240,7 @@ fn write_mixed_scan(path: &Path, raster: &Path) {
         .as_reference()
         .unwrap();
     let mut kids = vec![Object::Reference(first)];
-    // The top strip of the 144 dpi fixture contains all three printed words.
-    let pixels = image::open(raster)
-        .unwrap()
-        .crop_imm(0, 0, 800, 260)
-        .to_rgb8();
-    let mut image = Stream::new(
-        dictionary! {
-            "Type" => "XObject", "Subtype" => "Image",
-            "Width" => 800, "Height" => 260, "ColorSpace" => "DeviceRGB",
-            "BitsPerComponent" => 8,
-        },
-        pixels.into_raw(),
-    );
-    image.compress().unwrap();
-    let scan = pdf.add_object(image);
+    let scan = add_scan_strip(&mut pdf, raster);
     // Apply the inverse rotation so every crop displays the same upright 400 x 130 strip.
     for (rotation, right, top, matrix) in [
         (0, 425, 167, "400 0 0 130 25 37"),
@@ -279,6 +265,24 @@ fn write_mixed_scan(path: &Path, raster: &Path) {
     pages.set("Count", kids.len() as i64);
     pages.set("Kids", kids);
     pdf.save(path).unwrap();
+}
+
+pub(super) fn add_scan_strip(pdf: &mut LopdfDocument, raster: &Path) -> lopdf::ObjectId {
+    // The top strip of the 144 dpi fixture contains all three printed words.
+    let pixels = image::open(raster)
+        .unwrap()
+        .crop_imm(0, 0, 800, 260)
+        .to_rgb8();
+    let mut image = Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image",
+            "Width" => 800, "Height" => 260, "ColorSpace" => "DeviceRGB",
+            "BitsPerComponent" => 8,
+        },
+        pixels.into_raw(),
+    );
+    image.compress().unwrap();
+    pdf.add_object(image)
 }
 
 pub(super) fn run_large_scan(state: tauri::State<'_, AppState>, dir: &Path) {

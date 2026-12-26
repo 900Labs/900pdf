@@ -1,8 +1,8 @@
 import { createGovernanceContractError } from './failures.js'
 
 export const API_CONTRACT_VERSIONS = {
-  command: 6,
-  pdf: 7,
+  command: 7,
+  pdf: 8,
   runtimeProtocol: 1,
 } as const
 

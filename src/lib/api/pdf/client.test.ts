@@ -460,3 +460,27 @@ describe('pdf API command client', () => {
     })
   })
 })
+
+it('preserves the default searchable OCR request and forwards an explicit mixed-page opt-in', async () => {
+  const runner = vi.fn(async (_command: string, _args: unknown) => ({
+    supported: true,
+    outputPath: 'copy.pdf',
+    reason: '',
+  }))
+  const client = createPdfApiClient(runner as ApiCommandRunner)
+  const request = {
+    docId: 'document',
+    pageIndices: null,
+    language: 'eng',
+    pageSegmentationMode: null,
+    outputPath: 'copy.pdf',
+  }
+  await client.exportOcrSearchablePdf(request)
+  await client.exportOcrSearchablePdf({ ...request, mixedPages: true })
+  expect(runner).toHaveBeenNthCalledWith(1, 'export_ocr_searchable_pdf', request)
+  expect(runner).toHaveBeenNthCalledWith(2, 'export_ocr_searchable_pdf', {
+    ...request,
+    mixedPages: true,
+  })
+  expect(runner.mock.calls[0][1]).not.toHaveProperty('mixedPages')
+})
