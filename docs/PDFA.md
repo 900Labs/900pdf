@@ -43,7 +43,9 @@ Acknowledge the changes, choose a new PDF filename and wait for conversion. You 
 
 ### When original text can be preserved
 
-This first version accepts a narrow set of digital PDFs. Look for unrotated, text-only pages with clearly separated lines of dark text in standard Helvetica using WinAnsi encoding. It can handle accents and numbers. Pages with images, embedded fonts, unusual spacing or very dense text may need a different method. 900PDF checks the source characters, positions and visible ink. It then reopens the proposed copy and compares the text and placement before validation. Check an identifier, an accented word and a number with punctuation in your PDF reader.
+Look for unrotated, text-only pages with clearly separated lines of dark text. The supported fonts are regular **Helvetica**, **Courier** and **Times-Roman** using standard Type 1 definitions with explicit WinAnsi encoding. Different lines can use different supported fonts. A line that switches fonts partway through is unsupported. Embedded fonts, bold or italic variants, custom encodings and images are outside this method. Unusual spacing or very dense text may also require another method.
+
+900PDF checks the source characters, positions and visible ink. It then reopens the proposed copy and compares the text and placement before validation. Check an identifier, an accented word and a number with punctuation in your PDF reader.
 
 If a page has hidden text, clipped words, uncertain character mappings or unsupported artwork, this method can stop the whole conversion. No copy is saved. To proceed, select a different method and confirm the warning again. The app never starts OCR automatically.
 

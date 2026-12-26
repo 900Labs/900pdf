@@ -4,6 +4,8 @@ use ninehundredpdf_lib::commands::pdfa::{check_pdfa, export_pdfa, export_pdfa_wi
 
 #[path = "pdfa/preserve.rs"]
 mod preserve;
+#[path = "pdfa/standard_fonts.rs"]
+mod standard_fonts;
 
 pub(super) fn run(state: tauri::State<'_, AppState>, dir: &Path, form: &Path) {
     let source = dir.join("pdfa-source.pdf");

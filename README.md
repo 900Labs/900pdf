@@ -48,7 +48,7 @@ Use an unencrypted PDF with at most 1,000 pages and a file size of up to 256 MiB
 
 ### Checking an archival PDF
 
-Choose **Export → Check PDF/A-2b** to check the saved file offline with [Java and veraPDF](./docs/PDFA.md). For a simple, unrotated text document in standard Helvetica, try **Preserve original selectable text**. The app checks visible text and its position, builds a new selection layer without OCR and reopens the copy to verify it. If that check fails, you can choose a different method.
+Choose **Export → Check PDF/A-2b** to check the saved file offline with [Java and veraPDF](./docs/PDFA.md). For simple, unrotated text pages using regular Helvetica, Courier or Times-Roman with WinAnsi encoding, try **Preserve original selectable text**. The app checks visible text and its position, builds a new selection layer without OCR and reopens the copy to verify it. If that check fails, you can choose a different method.
 
 For a scan, choose **Make searchable with English OCR** and review the recognized words and numbers. Choose **Image-only copy** if you do not need search. All three methods turn the page artwork into 150 dpi images. They lose original fonts, links and accessibility tags. The app saves a new file only after it passes validation.
 

@@ -575,6 +575,12 @@ Set `NINEHUNDREDPDF_REQUIRE_DOCX_READER=1` with the
 native command above to require this locally. The check looks for
 `libreoffice` or `soffice` on the executable search path.
 
+The selectable PDF/A fixture uses regular Helvetica, Courier and
+Times-Roman with explicit WinAnsi encoding. With OCR off, check accented
+words, exact amounts and selection positions after reopening. Compare
+the selectable copy against the image-only rendering and require veraPDF
+validation before saving.
+
 The desktop CI matrix also requires a JDK (17 or newer), [veraPDF](docs/PDFA.md) and the [signature checker libraries](docs/SIGNATURES.md). Set `JAVA_HOME` to the JDK and use a disposable directory outside the checkout. The helpers also accept `--from-file` for veraPDF and `--from-dir` for the signature checker. On Linux or macOS run these commands from the project root.
 
 ```sh

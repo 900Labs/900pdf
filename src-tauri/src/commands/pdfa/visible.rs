@@ -32,10 +32,18 @@ pub(super) struct VisiblePage {
     pub(super) height: f32,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum StandardFont {
+    Helvetica,
+    Courier,
+    TimesRoman,
+}
+
 /// Coordinates are points in the new visible page, from its bottom-left corner.
 pub(super) struct VisibleLine {
     pub(super) text: String,
     pub(super) bounds: Bounds,
+    pub(super) font: StandardFont,
     pub(super) font_size: f64,
     pub(super) glyphs: Vec<VisibleGlyph>,
 }
@@ -51,12 +59,13 @@ pub(super) struct VisibleGlyph {
 struct SourceLine {
     bytes: Vec<u8>,
     origin: [f64; 2],
+    font: StandardFont,
     font_size: f64,
 }
 
 #[derive(Default)]
 struct TextState {
-    font_size: Option<f64>,
+    font: Option<(StandardFont, f64)>,
     origin: Option<[f64; 2]>,
     leading: f64,
     shown_at_origin: bool,
@@ -179,28 +188,25 @@ fn page_content_encoding(stream: &Stream) -> Option<bool> {
     (filter.as_name().ok()? == b"FlateDecode").then_some(true)
 }
 
-fn safe_helvetica(font: &Dictionary) -> bool {
-    font.get(b"Type")
-        .and_then(Object::as_name)
-        .is_ok_and(|name| name == b"Font")
-        && font
-            .get(b"Subtype")
-            .and_then(Object::as_name)
-            .is_ok_and(|name| name == b"Type1")
-        && font
-            .get(b"BaseFont")
-            .and_then(Object::as_name)
-            .is_ok_and(|name| name == b"Helvetica")
-        && font
-            .get(b"Encoding")
-            .and_then(Object::as_name)
-            .is_ok_and(|name| name == b"WinAnsiEncoding")
-        && font.iter().all(|(key, _)| {
+fn standard_win_ansi_font(font: &Dictionary) -> Option<StandardFont> {
+    if font.get(b"Type").ok()?.as_name().ok()? != b"Font"
+        || font.get(b"Subtype").ok()?.as_name().ok()? != b"Type1"
+        || font.get(b"Encoding").ok()?.as_name().ok()? != b"WinAnsiEncoding"
+        || !font.iter().all(|(key, _)| {
             matches!(
                 key.as_slice(),
                 b"Type" | b"Subtype" | b"BaseFont" | b"Encoding" | b"Name"
             )
         })
+    {
+        return None;
+    }
+    match font.get(b"BaseFont").ok()?.as_name().ok()? {
+        b"Helvetica" => Some(StandardFont::Helvetica),
+        b"Courier" => Some(StandardFont::Courier),
+        b"Times-Roman" => Some(StandardFont::TimesRoman),
+        _ => None,
+    }
 }
 
 fn parse_text(
@@ -215,7 +221,7 @@ fn parse_text(
     let mut depth = 0;
     let mut state = None;
     let mut glyphs = 0;
-    let mut lines = Vec::new();
+    let mut lines: Vec<SourceLine> = Vec::new();
     for operation in operations {
         let args = operation.operands.as_slice();
         let op = operation.operator.as_str();
@@ -232,10 +238,10 @@ fn parse_text(
                 };
                 let font = fonts?.get_deref(name, document).ok()?.as_dict().ok()?;
                 let size = number(size)?;
-                if !(8. ..=120.).contains(&size) || !safe_helvetica(font) {
+                if !(8. ..=120.).contains(&size) {
                     return None;
                 }
-                current.font_size = Some(size);
+                current.font = Some((standard_win_ansi_font(font)?, size));
             }
             (Some(current), "Tm") => {
                 let [a, b, c, d, x, y] = numbers(args)?;
@@ -269,10 +275,19 @@ fn parse_text(
                 {
                     return None;
                 }
+                let origin = current.origin?;
+                if lines
+                    .last()
+                    .is_some_and(|previous| origin[1] + GEOMETRY_TOLERANCE >= previous.origin[1])
+                {
+                    return None;
+                }
+                let (font, font_size) = current.font?;
                 lines.push(SourceLine {
                     bytes: bytes.clone(),
-                    origin: current.origin?,
-                    font_size: current.font_size?,
+                    origin,
+                    font,
+                    font_size,
                 });
                 current.shown_at_origin = true;
             }
@@ -561,6 +576,7 @@ fn visible_line<'a, 'page: 'a>(
     Some(VisibleLine {
         text,
         bounds,
+        font: expected.font,
         font_size: expected.font_size,
         glyphs,
     })
@@ -643,14 +659,14 @@ mod tests {
 
     use super::*;
 
-    fn font() -> Dictionary {
+    fn font(base_font: &str) -> Dictionary {
         dictionary! {
-            "Type" => "Font", "BaseFont" => "Helvetica", "Subtype" => "Type1", "Encoding" => "WinAnsiEncoding",
+            "Type" => "Font", "BaseFont" => base_font, "Subtype" => "Type1", "Encoding" => "WinAnsiEncoding",
         }
     }
 
     fn fonts() -> Dictionary {
-        dictionary! { "F0" => font() }
+        dictionary! { "F0" => font("Helvetica") }
     }
 
     fn text_ops(content: &[u8]) -> Option<Vec<SourceLine>> {
@@ -714,23 +730,82 @@ mod tests {
     }
 
     #[test]
-    fn refuses_encoding_overrides_and_embedded_programs_even_if_font_name_matches() {
-        for key in [
-            "ToUnicode",
-            "FontDescriptor",
-            "FirstChar",
-            "LastChar",
-            "Widths",
-            "CharProcs",
-        ] {
-            let mut font = font();
-            font.set(key, Object::Reference((20, 0)));
-            let fonts = dictionary! { "F0" => font };
-            assert!(parse_text(&Document::new(), Some(&fonts), EXAMPLE).is_none());
+    fn tracks_exact_regular_standard_fonts_across_lines() {
+        let fonts = dictionary! {
+            "F0" => font("Helvetica"),
+            "F1" => font("Courier"),
+            "F2" => font("Times-Roman"),
+        };
+        let program = b"BT /F1 14 Tf 50 265 Td (R\\351sum\\351 1,234.50) Tj 0 -21 Td /F2 12 Tf (R\\351sum\\351 1,234.50) Tj 0 -20 Td /F0 16 Tf (R\\351sum\\351 1,234.50) Tj ET";
+        let lines = parse_text(&Document::new(), Some(&fonts), program).unwrap();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(
+            (lines[0].font, lines[0].font_size),
+            (StandardFont::Courier, 14.)
+        );
+        assert_eq!(
+            (lines[1].font, lines[1].font_size),
+            (StandardFont::TimesRoman, 12.)
+        );
+        assert_eq!(
+            (lines[2].font, lines[2].font_size),
+            (StandardFont::Helvetica, 16.)
+        );
+        for line in &lines {
+            assert_eq!(line.bytes.as_slice(), b"R\xe9sum\xe9 1,234.50");
         }
-        let mut font = font();
-        font.set("Encoding", dictionary! { "BaseEncoding" => "WinAnsiEncoding", "Differences" => vec![65.into(), Object::Name(b"B".to_vec())] });
-        assert!(!safe_helvetica(&font));
+    }
+
+    #[test]
+    fn refuses_multiple_font_runs_on_the_same_baseline() {
+        let fonts = dictionary! { "F0" => font("Courier"), "F1" => font("Times-Roman") };
+        let program =
+            b"BT /F0 14 Tf 50 265 Td (Total) Tj /F1 14 Tf 1 0 0 1 260 265 Tm (1,234.50) Tj ET";
+        assert!(parse_text(&Document::new(), Some(&fonts), program).is_none());
+    }
+
+    #[test]
+    fn refuses_lookalikes_styled_faces_and_nonstandard_type1_dictionaries() {
+        for name in [
+            "CourierNew",
+            "Courier-Bold",
+            "Courier-Oblique",
+            "TimesRoman",
+            "TimesNewRoman",
+            "Times-Italic",
+            "Times-Bold",
+            "ABCDEF+Times-Roman",
+        ] {
+            assert!(standard_win_ansi_font(&font(name)).is_none());
+        }
+        for name in ["Helvetica", "Courier", "Times-Roman"] {
+            for key in [
+                "ToUnicode",
+                "FontDescriptor",
+                "FirstChar",
+                "LastChar",
+                "Widths",
+                "CharProcs",
+            ] {
+                let mut font = font(name);
+                font.set(key, Object::Reference((20, 0)));
+                let fonts = dictionary! { "F0" => font };
+                assert!(parse_text(&Document::new(), Some(&fonts), EXAMPLE).is_none());
+            }
+            for encoding in ["StandardEncoding", "MacRomanEncoding"] {
+                let mut font = font(name);
+                font.set("Encoding", encoding);
+                assert!(standard_win_ansi_font(&font).is_none());
+            }
+            let mut font = font(name);
+            font.remove(b"Encoding");
+            assert!(standard_win_ansi_font(&font).is_none());
+            font.set("Encoding", dictionary! { "BaseEncoding" => "WinAnsiEncoding", "Differences" => vec![65.into(), Object::Name(b"B".to_vec())] });
+            assert!(standard_win_ansi_font(&font).is_none());
+            font.set("Encoding", "WinAnsiEncoding");
+            font.set("Subtype", "TrueType");
+            assert!(standard_win_ansi_font(&font).is_none());
+        }
     }
 
     #[test]
@@ -785,6 +860,7 @@ mod tests {
         };
         let line = VisibleLine {
             text: "A B".into(),
+            font: StandardFont::Helvetica,
             font_size: 12.,
             bounds: [1., 1., 8., 3.],
             glyphs: vec![

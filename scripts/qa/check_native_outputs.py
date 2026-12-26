@@ -169,6 +169,124 @@ def check_preserved_pdfa(directory):
     print("Poppler verified exact digital PDF/A text, word positions, amounts and image agreement")
 
 
+STANDARD_FONT_TEXT = [
+    ["Courier ledger", "Résumé Ångström", "Invoice CN-0417", "Total 1,234.50"],
+    ["Times summary", "Café déjà vu", "Ref TS-090", "Balance -0.75"],
+    ["Mixed font ledger", "Réf MIX-208", "Total 9,876.10", "Charge 17.30"],
+]
+STANDARD_SOURCE_FONTS = (("Courier",), ("Times-Roman",), ("Courier", "Times-Roman", "Helvetica"))
+
+
+class StandardFontError(ValueError):
+    """Fixed, path-free failure in the standard-font QA checks."""
+
+
+def standard_require(condition, message):
+    if not condition:
+        raise StandardFontError(message)
+
+
+def standard_font_poppler(*args):
+    # The CLI can contain paths. Keep subprocess diagnostics out of errors.
+    try:
+        result = subprocess.run(args, capture_output=True, timeout=30, env={**os.environ, "LC_ALL": "C"})
+    except (OSError, subprocess.TimeoutExpired):
+        raise StandardFontError("Standard-font reader could not run") from None
+    standard_require(result.returncode == 0, "Standard-font reader failed")
+    return result.stdout
+
+
+def standard_font_lines(path):
+    pages = standard_font_poppler("pdftotext", "-cropbox", "-raw", "-enc", "UTF-8", path, "-").decode("utf-8").split("\f")
+    standard_require(pages[-1] == "" and len(pages) == 4, "Standard-font page boundaries changed")
+    return [page.strip().splitlines() for page in pages[:-1]]
+
+
+def standard_font_words(path):
+    tree = ET.fromstring(standard_font_poppler("pdftotext", "-cropbox", "-bbox", path, "-"))
+    pages = tree.findall(".//{*}page")
+    standard_require(len(pages) == 3, "Standard-font page count changed")
+    return [page.findall(".//{*}word") for page in pages]
+
+
+def validate_standard_font_listing(report, expected):
+    lines = report.decode("utf-8").splitlines()
+    standard_require(len(lines) >= 2, "Missing standard-font inventory")
+    records = lines[2:]
+    names = []
+    for line in records:
+        match = re.match(r"^\s*(\S+)\s+Type 1\s+WinAnsi\s+", line)
+        standard_require(match is not None, "Source does not use explicit Type 1 WinAnsi fonts")
+        names.append(match.group(1))
+    standard_require(sorted(names) == sorted(expected), "Source font families changed")
+
+
+def validate_archival_font_listing(report):
+    lines = report.decode("utf-8").splitlines()
+    fonts = lines[2:]
+    standard_require(len(fonts) == 3 and all(
+        re.search(r"\bType 3\s+\S+\s+yes\s+\S+\s+yes\b", line) for line in fonts
+    ), "PDF/A selectable fonts or embedded Unicode mappings changed")
+    object_ids = [re.search(r"\s(\d+)\s+(\d+)\s*$", line) for line in fonts]
+    standard_require(all(object_ids) and len({match.groups() for match in object_ids}) == 3,
+                     "PDF/A selectable font objects are not distinct")
+
+
+def standard_font_raster(path, page):
+    ppm = standard_font_poppler("pdftoppm", "-f", str(page), "-l", str(page),
+                                "-singlefile", "-r", "72", "-cropbox", path)
+    header = re.match(rb"P6\n(\d+) (\d+)\n255\n", ppm)
+    standard_require(header is not None, "Unexpected standard-font raster")
+    width, height = map(int, header.groups())
+    rgb = ppm[header.end():]
+    standard_require(len(rgb) == width * height * 3, "Incomplete standard-font raster")
+    return width, height, rgb
+
+
+def compare_standard_font_page(before, after, original, saved, image_only, expected):
+    words = " ".join(expected).split()
+    standard_require([word.text for word in before] == [word.text for word in after] == words,
+            "Standard-font selectable words or order changed")
+    standard_require(original[:2] == saved[:2] == image_only[:2] == (430, 280),
+            "Standard-font visible page dimensions changed")
+    standard_require(saved == image_only, "Standard-font text layer changed visible pixels")
+    ink = color_positions(saved, lambda r, g, b: max(r, g, b) < 150)
+    for old, new in zip(before, after):
+        left, top, right, bottom = (float(old.attrib[key]) for key in ("xMin", "yMin", "xMax", "yMax"))
+        x0, y0, x1, y1 = (float(new.attrib[key]) for key in ("xMin", "yMin", "xMax", "yMax"))
+        standard_require(abs(x0 - left) <= 2 and abs(x1 - right) <= 2
+                and abs(y0 + y1 - top - bottom) <= 6
+                and 8 <= y1 - y0 <= min(30, 2 * (bottom - top) + 1),
+                "Standard-font selectable word position changed")
+        word_ink = [(x, y) for x, y in ink if x0 <= x <= x1 and y0 <= y <= y1]
+        standard_require(bool(word_ink), "Standard-font selectable word misses visible ink")
+        ink_width = max(x for x, _ in word_ink) - min(x for x, _ in word_ink) + 1
+        standard_require(ink_width >= max(1, (x1 - x0) * 0.45 - 2)
+                         and len(word_ink) >= max(1, int((x1 - x0) * 0.25)),
+                         "Standard-font visible word ink is incomplete")
+    difference = sum(abs(a - b) for a, b in zip(original[2], saved[2]))
+    standard_require(difference <= 5 * len(original[2]), "Standard-font page appearance changed")
+
+
+def check_standard_fonts(directory):
+    source = directory / "pdfa-standard-fonts-source.pdf"
+    image_only = directory / "pdfa-standard-fonts-image-only.pdf"
+    archive = directory / "pdfa-standard-fonts-selectable.pdf"
+    standard_require(standard_font_lines(source) == STANDARD_FONT_TEXT, "Source standard-font text changed")
+    standard_require(standard_font_lines(archive) == STANDARD_FONT_TEXT, "PDF/A standard-font text changed")
+    standard_require(standard_font_lines(image_only) == [[], [], []], "Image-only reference contains selectable text")
+    for page, families in enumerate(STANDARD_SOURCE_FONTS, 1):
+        validate_standard_font_listing(standard_font_poppler("pdffonts", "-f", str(page), "-l", str(page), source), families)
+    reference_fonts = standard_font_poppler("pdffonts", image_only).decode("utf-8").splitlines()
+    standard_require(len(reference_fonts) == 2, "Image-only reference unexpectedly contains fonts")
+    validate_archival_font_listing(standard_font_poppler("pdffonts", archive))
+    for page, (before, after) in enumerate(zip(standard_font_words(source), standard_font_words(archive)), 1):
+        compare_standard_font_page(before, after, standard_font_raster(source, page),
+                                   standard_font_raster(archive, page), standard_font_raster(image_only, page),
+                                   STANDARD_FONT_TEXT[page - 1])
+    print("Poppler verified standard-font PDF/A text, word positions, font mappings and pixels")
+
+
 def check_searchable_pdfa(directory):
     source = directory / "pdfa-searchable-source.pdf"
     image_only = directory / "pdfa-searchable-image-only.pdf"
@@ -1042,7 +1160,9 @@ def check_batch(directory, executable):
 if __name__ == "__main__":
     try:
         directory = Path(sys.argv[1])
-        if sys.argv[2] == "--signed-copies-only":
+        if sys.argv[2] == "--standard-fonts-only":
+            check_standard_fonts(directory)
+        elif sys.argv[2] == "--signed-copies-only":
             check_signed_copies(directory)
         elif sys.argv[2] == "--large-ocr-only":
             check_large_searchable_ocr(directory)
@@ -1055,5 +1175,8 @@ if __name__ == "__main__":
                 check(directory)
             check_docx(directory, raster)
             check_batch(directory, Path(sys.argv[2]).resolve(strict=True))
-    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+    except (OSError, ValueError, KeyError, IndexError, subprocess.TimeoutExpired, ET.ParseError) as error:
+        if len(sys.argv) > 2 and sys.argv[2] == "--standard-fonts-only":
+            detail = str(error) if isinstance(error, StandardFontError) else "verification failed"
+            sys.exit(f"Standard-font outputs: {detail}")
         sys.exit(f"Native PDF outputs: {error}")

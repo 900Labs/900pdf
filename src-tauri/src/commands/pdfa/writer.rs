@@ -86,10 +86,10 @@ impl OverlayFont<'_> {
         }
     }
 
-    fn resource_name(&self) -> &'static str {
+    fn resource_entries(&self, id: u32) -> String {
         match self {
-            Self::Ocr(_) => "OCR",
-            Self::Selection(_) => "SEL",
+            Self::Ocr(_) => format!("/OCR {id} 0 R "),
+            Self::Selection(font) => font.resource_entries(id),
         }
     }
 }
@@ -261,8 +261,8 @@ fn write_document<'a>(
         let (width, height) = (page.width_points, page.height_points);
         let layer = overlay(index, &page)?;
         let fonts = layer.as_ref().map_or_else(String::new, |layer| {
-            let resource = layer.font.resource_name();
-            format!("/Font << /{resource} {font_id} 0 R >> ")
+            let resources = layer.font.resource_entries(font_id);
+            format!("/Font << {resources}>> ")
         });
         pdf.object(format_args!(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width:.6} {height:.6}] \
@@ -430,6 +430,7 @@ impl<W: Write> Write for PdfWriter<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::pdfa::visible::{StandardFont, VisibleGlyph, VisibleLine, VisiblePage};
     use lopdf::{content::Content, dictionary, Object, ObjectId};
 
     fn sample_page(_: u16) -> AppResult<RasterPage> {
@@ -491,6 +492,106 @@ mod tests {
         );
         let image = pdf.get_object((8, 0)).unwrap().as_stream().unwrap();
         assert_eq!(image.content, [255, 0, 0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn keeps_overlapping_winansi_codes_in_distinct_selection_faces() {
+        let line = |font, baseline, advance| {
+            let bounds = [10., baseline - 1., 10. + advance - 0.5, baseline + 8.];
+            VisibleLine {
+                text: "É".into(),
+                bounds,
+                font_size: 10.,
+                font,
+                glyphs: vec![VisibleGlyph {
+                    code: 0xC9,
+                    x: 10.,
+                    baseline,
+                    advance,
+                    bounds,
+                }],
+            }
+        };
+        let page = |lines, copy_text: &str| VisiblePage {
+            lines,
+            copy_text: copy_text.into(),
+            width: 72.,
+            height: 144.,
+        };
+        let pages = [
+            page(vec![line(StandardFont::Helvetica, 110., 6.)], "É"),
+            page(
+                vec![
+                    line(StandardFont::TimesRoman, 110., 5.),
+                    line(StandardFont::Courier, 90., 7.),
+                    line(StandardFont::Helvetica, 70., 6.),
+                ],
+                "É\nÉ\nÉ",
+            ),
+        ];
+        let font = selection::Font::new(&pages).unwrap();
+        let mut output = Vec::new();
+        assert!(write_document(
+            &mut output,
+            2,
+            MAX_OUTPUT_BYTES,
+            sample_page,
+            |index, page| Ok(Some(Overlay {
+                font: OverlayFont::Selection(&font),
+                commands: font.build(
+                    &pages[usize::from(index)].lines,
+                    page.width_points,
+                    page.height_points,
+                )?,
+            }))
+        )
+        .unwrap());
+        let document = Document::load_mem(&output).unwrap();
+        let pages: Vec<_> = document.page_iter().collect();
+        let resources = document
+            .get_dictionary(pages[1])
+            .unwrap()
+            .get_deref(b"Resources", &document)
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get_deref(b"Font", &document)
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        assert_eq!(resources.len(), 3);
+        let mut ids = Vec::new();
+        for (resource, name, width) in [
+            (b"SEL".as_slice(), b"ArchiveSelection".as_slice(), 600.),
+            (b"SELC", b"ArchiveCourierSelection", 700.),
+            (b"SELT", b"ArchiveTimesSelection", 500.),
+        ] {
+            let id = resources.get(resource).unwrap().as_reference().unwrap();
+            assert!(!ids.contains(&id));
+            ids.push(id);
+            let face = document.get_dictionary(id).unwrap();
+            assert_eq!(face.get(b"Name").unwrap().as_name().unwrap(), name);
+            let widths = face.get(b"Widths").unwrap().as_array().unwrap();
+            assert_eq!(widths.len(), 1);
+            assert_eq!(widths[0].as_float().unwrap(), width);
+            let cmap = face
+                .get_deref(b"ToUnicode", &document)
+                .unwrap()
+                .as_stream()
+                .unwrap();
+            assert!(std::str::from_utf8(&cmap.content)
+                .unwrap()
+                .contains("<C9> <00C9>"));
+        }
+        let content = Content::decode_strict(&document.get_page_content(pages[1]))
+            .unwrap()
+            .operations;
+        let fonts: Vec<_> = content
+            .iter()
+            .filter(|op| op.operator == "Tf")
+            .map(|op| op.operands[0].as_name().unwrap())
+            .collect();
+        assert_eq!(fonts, [b"SELT".as_slice(), b"SELC", b"SEL"]);
     }
 
     fn sample_recognition(x: f32, digit: u8) -> Document {

@@ -27,10 +27,10 @@ const PAGE_STREAMS: [&[u8]; 2] = [
       BT /F1 14 Tf 1 0 0 1 85 132 Tm (Ref ZX-090) Tj ET\n",
 ];
 
-pub(super) fn run(dir: &Path, validator_available: bool) {
+pub(super) fn build_ocr_disabled_app(dir: &Path) -> tauri::App<tauri::test::MockRuntime> {
     let app = build_fixture_app(&dir.join("pdfa-preserve-policy"));
-    let state = app.state::<AppState>();
-    fs::create_dir_all(&state.app_data_dir).unwrap();
+    let app_data = app.state::<AppState>().app_data_dir.clone();
+    fs::create_dir_all(&app_data).unwrap();
     let policy = serde_json::json!({
         "version": 1,
         "networkDisabled": true,
@@ -38,12 +38,16 @@ pub(super) fn run(dir: &Path, validator_available: bool) {
         "ocrAvailability": { "enabled": false, "locked": true },
     });
     fs::write(
-        state
-            .app_data_dir
-            .join(ninehundredpdf_lib::commands::policy::ADMIN_POLICY_FILE_NAME),
+        app_data.join(ninehundredpdf_lib::commands::policy::ADMIN_POLICY_FILE_NAME),
         policy.to_string(),
     )
     .unwrap();
+    app
+}
+
+pub(super) fn run(dir: &Path, validator_available: bool) {
+    let app = build_ocr_disabled_app(dir);
+    let state = app.state::<AppState>();
     let source = dir.join("pdfa-preserve-source.pdf");
     let image = dir.join("pdfa-preserve-image-only.pdf");
     let output = dir.join("pdfa-preserve-selectable.pdf");
@@ -84,7 +88,7 @@ pub(super) fn run(dir: &Path, validator_available: bool) {
             assert_eq!(checked.page_count, 2);
             assert!(checked.output_path.is_none() && checked.findings.is_empty());
         }
-        check_visible_selection(&state, &id, &selected, &image_only);
+        check_visible_selection(&state, &id, &selected, &image_only, &EXPECTED);
         let archived = fs::read(&output).unwrap();
         assert!(preserve(&state, &id, &output).is_err());
         assert_eq!(fs::read(&output).unwrap(), archived);
@@ -271,13 +275,14 @@ endcmap CMapName currentdict /CMap defineresource pop end end
     }
 }
 
-fn check_visible_selection(
+pub(super) fn check_visible_selection(
     state: &tauri::State<'_, AppState>,
     source: &str,
     selected: &str,
     image_only: &str,
+    expected_pages: &[&[&str]],
 ) {
-    for (index, expected) in EXPECTED.into_iter().enumerate() {
+    for (index, expected) in expected_pages.iter().copied().enumerate() {
         let page = index as u32;
         let original = page_text(state, source, page);
         let saved = page_text(state, selected, page);
@@ -305,14 +310,25 @@ fn check_visible_selection(
             let after =
                 search::search_document(state.clone(), selected.into(), phrase.into(), true)
                     .unwrap();
-            let [old] = before.as_slice() else {
-                panic!("expected one source page containing {phrase:?}")
-            };
-            let [new] = after.as_slice() else {
-                panic!("expected one archive page containing {phrase:?}")
-            };
-            assert_eq!(old.page_index, page);
-            assert_eq!(new.page_index, page);
+            let expected_matches = expected_pages
+                .iter()
+                .filter(|lines| lines.iter().any(|line| line.contains(phrase)))
+                .count();
+            assert_eq!(
+                before.len(),
+                expected_matches,
+                "source pages matching {phrase:?}"
+            );
+            assert_eq!(
+                after.len(),
+                expected_matches,
+                "archive pages matching {phrase:?}"
+            );
+            let old = before
+                .iter()
+                .find(|found| found.page_index == page)
+                .unwrap();
+            let new = after.iter().find(|found| found.page_index == page).unwrap();
             let ([old], [new]) = (old.bounds.as_slice(), new.bounds.as_slice()) else {
                 panic!(
                     "expected one search hit on page {} for {phrase:?}",
