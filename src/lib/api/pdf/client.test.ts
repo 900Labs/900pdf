@@ -22,6 +22,18 @@ describe('pdf API command client', () => {
     })
   })
 
+  it('passes searchable PDF/A opt-in only when requested', async () => {
+    const result = { status: 'compliant', findings: [], outputPath: 'archive.pdf', pageCount: 2 }
+    const runner = vi.fn(async (_command: string, _args: unknown) => result)
+    const client = createPdfApiClient(runner as ApiCommandRunner)
+    const request = { docId: 'doc-1', outputPath: 'archive.pdf' }
+    await client.exportPdfa(request)
+    await client.exportPdfa({ ...request, searchable: true })
+    expect(runner).toHaveBeenNthCalledWith(1, 'export_pdfa', request)
+    expect(runner.mock.calls[0][1]).not.toHaveProperty('searchable')
+    expect(runner).toHaveBeenNthCalledWith(2, 'export_pdfa', { ...request, searchable: true })
+  })
+
   it('routes object edits through the command runner without changing identity or bounds', async () => {
     const runner = vi.fn(async () => undefined) as ApiCommandRunner
     const client = createPdfApiClient(runner)

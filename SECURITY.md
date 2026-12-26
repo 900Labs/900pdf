@@ -53,7 +53,7 @@ Annotations, bookmarks, settings and recent-file records use SQLite. The default
 - macOS: `~/Library/Application Support/org.ninehundredlabs.ninehundredpdf/900pdf.db`
 - Linux: `$XDG_DATA_HOME/org.ninehundredlabs.ninehundredpdf/900pdf.db`, with `~/.local/share` as the default data directory
 
-SQLite can create journal files alongside the database. Saves and exports can create temporary files beside the chosen output. Optional local OCR renders page images in the application cache and passes them to a locally installed Tesseract executable. Interrupted operations can leave temporary files on disk. Treat those files, backups, logs and the original PDF as potentially sensitive.
+SQLite can create journal files alongside the database. Saves and exports can create temporary files beside the chosen output. Optional local OCR stores page images and recognized text in a temporary folder under `ocr` in the application data directory. It uses the bundled or locally installed Tesseract executable. Interrupted operations can leave temporary files on disk. Treat those files, backups, logs and the original PDF as potentially sensitive.
 
 ### Password-protected PDFs
 
@@ -63,7 +63,7 @@ The Protect menu writes separate files. The original, local notes and bookmarks 
 
 Opening a protected copy requires a password. The owner password allows changes to protection. Printing, copying and modification flags rely on reader cooperation. They cannot prevent a reader from reproducing visible information.
 
-The [optional PDF/A check](docs/PDFA.md) passes a temporary snapshot to a local Java process. Keep Java current and set `JAVA_HOME` only to a trusted installation. The app checks the pinned veraPDF JAR before running it. The interface shows a verdict and rule identifiers. It does not display raw validator output. Image-only conversion loses selectable text and document structure. Keep the original and use the redaction workflow to remove sensitive content.
+The [optional PDF/A check](docs/PDFA.md) passes a temporary snapshot to a local Java process. Keep Java current and set `JAVA_HOME` only to a trusted installation. The app checks the pinned veraPDF JAR before running it. The interface shows a verdict and rule identifiers. It does not display raw validator output. Both copy modes discard the original text layer and document structure. Optional English OCR can make any visible information searchable again. Apply redactions first and check the new copy before sharing it.
 
 ### Native access and parsing
 

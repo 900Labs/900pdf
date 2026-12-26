@@ -49,6 +49,7 @@ import type {
   PdfTableCsvExportResult,
   PdfDocxExportResult,
   PdfaResult,
+  PdfaCheckResult,
   PageRange,
   PageRender,
   PageTextLayer,
@@ -403,10 +404,10 @@ export interface PdfApiCommandMap {
   }
   check_pdfa: {
     args: { docId: string }
-    result: PdfaResult
+    result: PdfaCheckResult
   }
   export_pdfa: {
-    args: { docId: string; outputPath: string }
+    args: { docId: string; outputPath: string; searchable?: boolean }
     result: PdfaResult
   }
   run_batch_job: {

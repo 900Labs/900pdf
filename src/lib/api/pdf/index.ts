@@ -73,6 +73,7 @@ export type {
   PdfTableCsvExportResult,
   PdfDocxExportResult,
   PdfaResult,
+  PdfaCheckResult,
   PageRange,
   PageTextLayer,
   PageTextSpan,

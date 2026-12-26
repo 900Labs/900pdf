@@ -1087,7 +1087,7 @@ describe('Toolbar PDF/A-2b', () => {
     expect(document.querySelector('dialog')?.textContent).toContain('6.1.3-1')
     const create = findButton('toolbar.pdfa.create')
     expect(create.disabled).toBe(true)
-    document.querySelector<HTMLInputElement>('dialog input[type=checkbox]')!.click()
+    document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!.click()
     await tick()
     create.click()
     await flushPromises()
@@ -1096,6 +1096,212 @@ describe('Toolbar PDF/A-2b', () => {
     expect(document.querySelector('dialog')?.textContent).not.toContain('toolbar.pdfa.nonCompliant')
     expect(document.querySelector('dialog')?.textContent).not.toContain('6.1.3-1')
     expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('requires renewed acknowledgement when switching OCR mode and exports only on explicit opt-in', async () => {
+    const component = await editor()
+    const searchable = document.querySelector<HTMLInputElement>('#pdfa-searchable')!
+    const acknowledged = document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!
+    expect(searchable.checked).toBe(false)
+    expect(searchable.getAttribute('aria-describedby')).toBe('pdfa-searchable-help')
+    expect(document.querySelector('label[for="pdfa-searchable"]')?.textContent).toContain(
+      'toolbar.pdfa.searchable'
+    )
+    expect(document.querySelector('#pdfa-searchable-help')?.textContent).toBe(
+      'toolbar.pdfa.searchableHelp'
+    )
+    acknowledged.click()
+    await tick()
+    expect(findButton('toolbar.pdfa.create').disabled).toBe(false)
+    searchable.click()
+    await tick()
+    expect(acknowledged.checked).toBe(false)
+    expect(document.querySelector('.warning')?.textContent).toContain(
+      'toolbar.pdfa.warningSearchable'
+    )
+    expect(findButton('toolbar.pdfa.createSearchable').disabled).toBe(true)
+    acknowledged.click()
+    await tick()
+    findButton('toolbar.pdfa.createSearchable').click()
+    await flushPromises()
+    expect(pdfApiMocks.exportPdfa).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      outputPath: 'copy.pdf',
+      searchable: true,
+    })
+    expect(document.querySelector('dialog')?.textContent).toContain('toolbar.pdfa.saved')
+    await unmount(component)
+  })
+
+  it('allows a compliant source to opt in to OCR without offering an image-only copy', async () => {
+    pdfApiMocks.checkPdfa.mockResolvedValue({ ...noCopy, status: 'compliant' })
+    const component = await editor()
+    const searchable = document.querySelector<HTMLInputElement>('#pdfa-searchable')!
+    expect(searchable.checked).toBe(false)
+    expect(document.querySelector('#pdfa-acknowledge')).toBeNull()
+    expect(document.querySelector('dialog')?.textContent).not.toContain('toolbar.pdfa.warning')
+    expect(
+      [...document.querySelectorAll('dialog button')].some(
+        button => button.textContent?.trim() === 'toolbar.pdfa.create'
+      )
+    ).toBe(false)
+    searchable.click()
+    await tick()
+    let acknowledged = document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!
+    expect(acknowledged.checked).toBe(false)
+    expect(findButton('toolbar.pdfa.createSearchable').disabled).toBe(true)
+    acknowledged.click()
+    await tick()
+    searchable.click()
+    await tick()
+    expect(document.querySelector('#pdfa-acknowledge')).toBeNull()
+    expect(
+      [...document.querySelectorAll('dialog button')].some(
+        button => button.textContent?.trim() === 'toolbar.pdfa.create'
+      )
+    ).toBe(false)
+    searchable.click()
+    await tick()
+    acknowledged = document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!
+    expect(acknowledged.checked).toBe(false)
+    acknowledged.click()
+    await tick()
+    findButton('toolbar.pdfa.createSearchable').click()
+    await flushPromises()
+    expect(pdfApiMocks.exportPdfa).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      outputPath: 'copy.pdf',
+      searchable: true,
+    })
+    await unmount(component)
+  })
+
+  it('requires renewed consent after checking a compliant source again', async () => {
+    pdfApiMocks.checkPdfa.mockResolvedValue({ ...noCopy, status: 'compliant' })
+    const component = await editor()
+    document.querySelector<HTMLInputElement>('#pdfa-searchable')!.click()
+    await tick()
+    document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!.click()
+    await tick()
+    expect(findButton('toolbar.pdfa.createSearchable').disabled).toBe(false)
+    findButton('toolbar.pdfa.checkAgain').click()
+    await flushPromises()
+    expect(document.querySelector<HTMLInputElement>('#pdfa-searchable')?.checked).toBe(true)
+    expect(document.querySelector<HTMLInputElement>('#pdfa-acknowledge')?.checked).toBe(false)
+    expect(findButton('toolbar.pdfa.createSearchable').disabled).toBe(true)
+    expect(pdfApiMocks.exportPdfa).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('clears acknowledgement and returns to image-only output when OCR is deselected', async () => {
+    const component = await editor()
+    const searchable = document.querySelector<HTMLInputElement>('#pdfa-searchable')!
+    const acknowledged = document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!
+    searchable.click()
+    await tick()
+    acknowledged.click()
+    await tick()
+    searchable.click()
+    await tick()
+    expect(acknowledged.checked).toBe(false)
+    expect(document.querySelector('.warning')?.textContent).toContain('toolbar.pdfa.warning')
+    expect(findButton('toolbar.pdfa.create').disabled).toBe(true)
+    acknowledged.click()
+    await tick()
+    findButton('toolbar.pdfa.create').click()
+    await flushPromises()
+    expect(pdfApiMocks.exportPdfa).toHaveBeenCalledWith({ docId: 'doc-1', outputPath: 'copy.pdf' })
+    expect(pdfApiMocks.exportPdfa.mock.calls[0][0]).not.toHaveProperty('searchable')
+    await unmount(component)
+  })
+
+  it.each(['noText', 'ocrUnavailable'])(
+    'shows %s without claiming a copy and clears it on a mode change',
+    async status => {
+      pdfApiMocks.exportPdfa.mockResolvedValueOnce({ ...noCopy, status })
+      const component = await editor()
+      const searchable = document.querySelector<HTMLInputElement>('#pdfa-searchable')!
+      const acknowledged = document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!
+      searchable.click()
+      await tick()
+      acknowledged.click()
+      await tick()
+      findButton('toolbar.pdfa.createSearchable').click()
+      await flushPromises()
+      expect(document.querySelector('[role=alert]')?.textContent).toContain(
+        'toolbar.pdfa.' + status
+      )
+      expect(document.activeElement).toBe(document.querySelector('[role=alert]'))
+      expect(document.querySelector('[role=alert]')?.textContent).toContain('toolbar.pdfa.noCopy')
+      expect(document.querySelector('dialog')?.textContent).not.toContain('toolbar.pdfa.saved')
+      searchable.click()
+      await tick()
+      expect(document.querySelector('[role=alert]')).toBeNull()
+      expect(acknowledged.checked).toBe(false)
+      await unmount(component)
+    }
+  )
+
+  it.each(['noText', 'ocrUnavailable'])(
+    'rejects export-only status %s from a source check',
+    async status => {
+      pdfApiMocks.checkPdfa.mockResolvedValueOnce({ ...noCopy, status })
+      const component = await editor()
+      expect(document.querySelector('dialog')?.textContent).toContain('toolbar.pdfa.failed')
+      expect(document.querySelector('#pdfa-searchable')).toBeNull()
+      await unmount(component)
+    }
+  )
+
+  it('locks OCR mode and acknowledgement during the picker and keeps the selected request', async () => {
+    let finishPicker!: (value: string | null) => void
+    saveDialogMock.mockReturnValueOnce(new Promise(resolve => (finishPicker = resolve)))
+    const component = await editor()
+    const searchable = document.querySelector<HTMLInputElement>('#pdfa-searchable')!
+    const acknowledged = document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!
+    searchable.click()
+    await tick()
+    acknowledged.click()
+    await tick()
+    findButton('toolbar.pdfa.createSearchable').click()
+    await flushPromises()
+    expect(searchable.disabled).toBe(true)
+    expect(acknowledged.disabled).toBe(true)
+    searchable.click()
+    expect(searchable.checked).toBe(true)
+    finishPicker('copy.pdf')
+    await flushPromises()
+    expect(pdfApiMocks.exportPdfa).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      outputPath: 'copy.pdf',
+      searchable: true,
+    })
+    await unmount(component)
+  })
+
+  it('does not start searchable PDF/A export after a source switch in the picker', async () => {
+    let notify!: (id: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return () => {}
+    })
+    saveDialogMock.mockImplementationOnce(async () => {
+      notify('doc-2')
+      notify('doc-1')
+      return 'copy.pdf'
+    })
+    const component = await editor()
+    document.querySelector<HTMLInputElement>('#pdfa-searchable')!.click()
+    await tick()
+    document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!.click()
+    await tick()
+    findButton('toolbar.pdfa.createSearchable').click()
+    await flushPromises()
+    expect(pdfApiMocks.exportPdfa).not.toHaveBeenCalled()
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    expect(document.querySelector('dialog')).toBeNull()
     await unmount(component)
   })
 
@@ -1124,7 +1330,7 @@ describe('Toolbar PDF/A-2b', () => {
         findings: status === 'nonCompliant' ? ['6.2.3-1'] : [],
       })
       const component = await editor()
-      document.querySelector<HTMLInputElement>('dialog input[type=checkbox]')!.click()
+      document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!.click()
       await tick()
       findButton('toolbar.pdfa.create').click()
       await flushPromises()
@@ -1136,7 +1342,7 @@ describe('Toolbar PDF/A-2b', () => {
 
   it('allows picker cancellation and refuses the source or a non-PDF destination', async () => {
     const component = await editor()
-    document.querySelector<HTMLInputElement>('dialog input[type=checkbox]')!.click()
+    document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!.click()
     await tick()
     const create = findButton('toolbar.pdfa.create')
     saveDialogMock
@@ -1149,6 +1355,7 @@ describe('Toolbar PDF/A-2b', () => {
     create.click()
     await flushPromises()
     expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.pdfa.newFile')
+    expect(document.activeElement).toBe(document.querySelector('[role=alert]'))
     create.click()
     await flushPromises()
     expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.pdfa.newFile')
@@ -1158,7 +1365,7 @@ describe('Toolbar PDF/A-2b', () => {
 
   it('rejects malformed or mismatched success and hides raw errors', async () => {
     const component = await editor()
-    document.querySelector<HTMLInputElement>('dialog input[type=checkbox]')!.click()
+    document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!.click()
     await tick()
     pdfApiMocks.exportPdfa
       .mockResolvedValueOnce({ ...noCopy, status: 'compliant', outputPath: 'other.pdf' })
@@ -1274,7 +1481,7 @@ describe('Toolbar PDF/A-2b', () => {
     let finish!: (value: unknown) => void
     pdfApiMocks.exportPdfa.mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
     const component = await editor()
-    document.querySelector<HTMLInputElement>('dialog input[type=checkbox]')!.click()
+    document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!.click()
     await tick()
     const create = findButton('toolbar.pdfa.create')
     create.click()
@@ -1325,7 +1532,7 @@ describe('Toolbar PDF/A-2b', () => {
       return 'copy.pdf'
     })
     const component = await editor()
-    document.querySelector<HTMLInputElement>('dialog input[type=checkbox]')!.click()
+    document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!.click()
     await tick()
     findButton('toolbar.pdfa.create').click()
     await flushPromises()

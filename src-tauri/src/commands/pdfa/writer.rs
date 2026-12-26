@@ -1,16 +1,18 @@
-//! Write a fresh PDF/A-2b document with one opaque, color-managed image per page.
+//! Write a fresh PDF/A-2b document from visible page images and optional OCR.
 use std::fs::OpenOptions;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
-use lopdf::{Dictionary, Stream};
+use lopdf::{Dictionary, Document, Stream};
 use pdfium_render::prelude::{PdfBitmapFormat, PdfColor, PdfRenderConfig};
 use sha2::{Digest, Sha256};
 
+use super::text::{self, Font};
+use crate::commands::ocr::pdfa::PdfaOcr;
 use crate::pdf_engine::{geometry::PageGeometry, DocumentHandle};
 use crate::utils::error::{AppError, AppResult};
 
-const DPI: f32 = 150.0;
+const DPI: u32 = 150;
 const MAX_EDGE: i32 = 16_384;
 const MAX_PIXELS: i64 = 16_000_000;
 const MAX_OUTPUT_BYTES: u64 = 128 * 1024 * 1024;
@@ -29,7 +31,12 @@ const XMP: &str = concat!(
 <?xpacket end="w"?>"#,
 );
 
-pub(super) fn write(handle: &DocumentHandle, page_count: u32, destination: &Path) -> AppResult<()> {
+pub(super) fn write(
+    handle: &DocumentHandle,
+    page_count: u32,
+    destination: &Path,
+    recognition: Option<&PdfaOcr>,
+) -> AppResult<bool> {
     let file = OpenOptions::new()
         .write(true)
         .truncate(true)
@@ -39,6 +46,13 @@ pub(super) fn write(handle: &DocumentHandle, page_count: u32, destination: &Path
         page_count,
         MAX_OUTPUT_BYTES,
         |index| render_page(handle, index),
+        |page| {
+            recognition
+                .map(|engine| {
+                    engine.recognize(&page.rgb, page.width as u32, page.height as u32, DPI)
+                })
+                .transpose()
+        },
     )
 }
 
@@ -81,7 +95,7 @@ fn render_page(handle: &DocumentHandle, index: u16) -> AppResult<RasterPage> {
 }
 
 fn render_size(width: f32, height: f32) -> AppResult<(i32, i32)> {
-    let [width, height] = [width, height].map(|points| (points * DPI / 72.).round() as i32);
+    let [width, height] = [width, height].map(|points| (points * DPI as f32 / 72.).round() as i32);
     if !(1..=MAX_EDGE).contains(&width)
         || !(1..=MAX_EDGE).contains(&height)
         || i64::from(width) * i64::from(height) > MAX_PIXELS
@@ -123,7 +137,8 @@ fn write_document(
     page_count: u32,
     limit: u64,
     mut render: impl FnMut(u16) -> AppResult<RasterPage>,
-) -> AppResult<()> {
+    mut recognize: impl FnMut(&RasterPage) -> AppResult<Option<Document>>,
+) -> AppResult<bool> {
     let count = u16::try_from(page_count)
         .ok()
         .filter(|&count| count > 0)
@@ -147,17 +162,42 @@ fn write_document(
         "<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB) /DestOutputProfile 5 0 R >>"
     ))?;
     pdf.stream(format_args!("/N 3"), SRGB)?;
+    let font_id = FIRST_PAGE_OBJECT + 3 * u32::from(count);
+    let mut font = None;
     for index in 0..count {
         let page = render(index)?;
         let contents = FIRST_PAGE_OBJECT + 3 * u32::from(index) + 1;
         let image = contents + 1;
         let (width, height) = (page.width_points, page.height_points);
+        let layer = recognize(&page)?
+            .map(|document| {
+                let expected_size =
+                    [page.width, page.height].map(|pixels| pixels as f32 * 72. / DPI as f32);
+                text::read(&document, width, height, expected_size)
+            })
+            .transpose()?
+            .flatten();
+        let fonts = if layer.is_some() {
+            format!("/Font << /OCR {font_id} 0 R >> ")
+        } else {
+            String::new()
+        };
         pdf.object(format_args!(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width:.6} {height:.6}] \
-             /Resources << /XObject << /Im0 {image} 0 R >> >> /Contents {contents} 0 R >>"
+             /Resources << /XObject << /Im0 {image} 0 R >> {fonts}>> /Contents {contents} 0 R >>"
         ))?;
-        let commands = format!("q\n{width:.6} 0 0 {height:.6} 0 0 cm\n/Im0 Do\nQ\n");
-        pdf.stream(format_args!(""), commands.as_bytes())?;
+        let mut commands =
+            format!("q\n{width:.6} 0 0 {height:.6} 0 0 cm\n/Im0 Do\nQ\n").into_bytes();
+        if let Some(layer) = layer {
+            if font.as_ref().is_some_and(|shared| *shared != layer.font) {
+                return Err(AppError::PdfEngine(
+                    "The generated PDF/A OCR font changed between pages.".into(),
+                ));
+            }
+            font.get_or_insert(layer.font);
+            commands.extend(layer.commands);
+        }
+        pdf.stream(format_args!(""), &commands)?;
         let mut raster = Stream::new(Dictionary::new(), page.rgb);
         raster.compress().map_err(|error| {
             AppError::FileSystem(format!("Could not compress a PDF/A page image: {error}"))
@@ -176,7 +216,44 @@ fn write_document(
             &raster.content,
         )?;
     }
+    let has_text = font.is_some();
+    if let Some(font) = font {
+        write_font(&mut pdf, font_id, font)?;
+    }
     pdf.finish()?;
+    Ok(has_text)
+}
+
+fn write_font(pdf: &mut PdfWriter<impl Write>, id: u32, font: Font) -> AppResult<()> {
+    let (descendant, map, cmap, descriptor, program) = (id + 1, id + 2, id + 3, id + 4, id + 5);
+    pdf.object(format_args!(
+        "<< /Type /Font /Subtype /Type0 /BaseFont /GlyphLessFont /Encoding /Identity-H \
+         /DescendantFonts [{descendant} 0 R] /ToUnicode {cmap} 0 R >>"
+    ))?;
+    pdf.object(format_args!(
+        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /GlyphLessFont /DW 500 \
+         /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> \
+         /CIDToGIDMap {map} 0 R /FontDescriptor {descriptor} 0 R >>"
+    ))?;
+    let mut mapping = Stream::new(Dictionary::new(), font.cid_map);
+    mapping
+        .compress()
+        .map_err(|_| AppError::PdfEngine("Could not encode the PDF/A OCR font.".into()))?;
+    let filter = if mapping.dict.has(b"Filter") {
+        "/Filter /FlateDecode"
+    } else {
+        ""
+    };
+    pdf.stream(format_args!("{filter}"), &mapping.content)?;
+    pdf.stream(format_args!(""), text::CMAP)?;
+    pdf.object(format_args!(
+        "<< /Type /FontDescriptor /FontName /GlyphLessFont /Flags 5 /FontBBox [0 0 500 1000] \
+         /Ascent 1000 /Descent -1 /CapHeight 1000 /ItalicAngle 0 /StemV 80 /FontFile2 {program} 0 R >>"
+    ))?;
+    pdf.stream(
+        format_args!("/Length1 {}", font.program.len()),
+        &font.program,
+    )?;
     Ok(())
 }
 
@@ -262,6 +339,7 @@ impl<W: Write> Write for PdfWriter<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lopdf::{content::Content, dictionary, Object, ObjectId};
 
     fn sample_page(_: u16) -> AppResult<RasterPage> {
         Ok(RasterPage {
@@ -290,11 +368,21 @@ mod tests {
     #[test]
     fn writes_deterministic_pdf_with_icc_and_bounds_final_file_size() {
         let mut first = Vec::new();
-        write_document(&mut first, 2, MAX_OUTPUT_BYTES, sample_page).unwrap();
+        assert!(
+            !write_document(&mut first, 2, MAX_OUTPUT_BYTES, sample_page, |_| Ok(None)).unwrap()
+        );
         let mut second = Vec::new();
-        write_document(&mut second, 2, first.len() as u64, sample_page).unwrap();
+        write_document(&mut second, 2, first.len() as u64, sample_page, |_| {
+            Ok(None)
+        })
+        .unwrap();
         assert_eq!(first, second);
-        assert!(write_document(Vec::new(), 2, first.len() as u64 - 1, sample_page).is_err());
+        assert!(
+            write_document(Vec::new(), 2, first.len() as u64 - 1, sample_page, |_| Ok(
+                None
+            ))
+            .is_err()
+        );
         let pdf = lopdf::Document::load_mem(&first).unwrap();
         assert_eq!(pdf.version, "1.7");
         assert_eq!(pdf.get_pages().len(), 2);
@@ -307,5 +395,108 @@ mod tests {
         );
         let image = pdf.get_object((8, 0)).unwrap().as_stream().unwrap();
         assert_eq!(image.content, [255, 0, 0, 0, 0, 255]);
+    }
+
+    fn sample_recognition(x: f32, digit: u8) -> Document {
+        let mut document = Document::new();
+        let cid_map = document.add_object(Stream::new(Dictionary::new(), [0, 1].repeat(65_536)));
+        let cmap = document.add_object(Stream::new(Dictionary::new(), text::CMAP.to_vec()));
+        // The archive structure test only needs the program's marker. Real font
+        // conformance and extraction are exercised by the Tesseract integration.
+        let program = document.add_object(Stream::new(Dictionary::new(), vec![0, 1, 0, 0]));
+        let descriptor = document.add_object(dictionary! {
+            "Type" => "FontDescriptor", "FontName" => "GlyphLessFont", "FontFile2" => program
+        });
+        let descendant = document.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => "GlyphLessFont", "DW" => 500,
+            "CIDToGIDMap" => cid_map, "FontDescriptor" => descriptor,
+            "CIDSystemInfo" => dictionary! { "Registry" => Object::string_literal("Adobe"),
+                "Ordering" => Object::string_literal("Identity"), "Supplement" => 0 }
+        });
+        let font = document.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "GlyphLessFont", "Encoding" => "Identity-H",
+            "DescendantFonts" => vec![Object::Reference(descendant)], "ToUnicode" => cmap
+        });
+        let contents = format!("BT 3 Tr 1 0 0 1 {x} 0.4 Tm /F1 0.1 Tf <0041{digit:04X}> Tj ET");
+        let contents = document.add_object(Stream::new(Dictionary::new(), contents.into_bytes()));
+        let pages = document.new_object_id();
+        let page = document.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages, "MediaBox" => vec![0.into(), 0.into(), 0.48.into(), 0.96.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+            "Contents" => contents,
+        });
+        document.objects.insert(
+            pages,
+            dictionary! {
+                "Type" => "Pages", "Count" => 1, "Kids" => vec![Object::Reference(page)]
+            }
+            .into(),
+        );
+        let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        document.trailer.set("Root", catalog);
+        document
+    }
+
+    #[test]
+    fn shares_an_ocr_font_across_searchable_pages_with_independent_positions() {
+        let mut output = Vec::new();
+        let mut samples =
+            [sample_recognition(0.1, b'1'), sample_recognition(0.2, b'2')].into_iter();
+        assert!(
+            write_document(&mut output, 2, MAX_OUTPUT_BYTES, sample_page, |_| Ok(
+                samples.next()
+            ))
+            .unwrap()
+        );
+        let document = Document::load_mem(&output).unwrap();
+        let pages: Vec<_> = document.page_iter().collect();
+        let font_id = |page: ObjectId| {
+            document
+                .get_dictionary(page)
+                .unwrap()
+                .get_deref(b"Resources", &document)
+                .unwrap()
+                .as_dict()
+                .unwrap()
+                .get_deref(b"Font", &document)
+                .unwrap()
+                .as_dict()
+                .unwrap()
+                .get(b"OCR")
+                .unwrap()
+                .as_reference()
+                .unwrap()
+        };
+        assert_eq!(pages.len(), 2);
+        assert_eq!(font_id(pages[0]), font_id(pages[1]));
+        let type0_fonts = document
+            .objects
+            .values()
+            .filter(|object| {
+                object
+                    .as_dict()
+                    .ok()
+                    .and_then(|dict| dict.get(b"Subtype").ok())
+                    .and_then(|object| object.as_name().ok())
+                    == Some(b"Type0".as_slice())
+            })
+            .count();
+        assert_eq!(type0_fonts, 1);
+        for (page, x, digit) in [(pages[0], 0.1, b'1'), (pages[1], 0.2, b'2')] {
+            let content = document.get_page_content(page);
+            let commands = Content::decode_strict(&content).unwrap();
+            let position = commands
+                .operations
+                .iter()
+                .find(|op| op.operator == "Tm")
+                .unwrap();
+            assert_eq!(position.operands[4].as_float().unwrap(), x);
+            let paint = commands
+                .operations
+                .iter()
+                .find(|op| op.operator == "Tj")
+                .unwrap();
+            assert_eq!(paint.operands[0].as_str().unwrap(), [0, b'A', 0, digit]);
+        }
     }
 }

@@ -14,8 +14,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   optional mask keeps selectable headers and page numbers out of the
   recognition image. Whole-page skipping remains the default.
 - Check saved files against PDF/A-2b offline using an optional, pinned
-  veraPDF installation. Create separate image-only copies of supported PDFs
-  with explicit confirmation and independent validation before saving.
+  veraPDF installation. Create image-only or searchable copies of supported
+  PDFs with explicit confirmation and independent validation before saving.
+  Optional English OCR reads only the visible page images.
 - Export selectable PDF text to an editable Word document with headings,
   paragraphs and page breaks. Show the number of pages without text.
   The direct Rust dependency budget increases from 18 to 19 for the
@@ -63,7 +64,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Compatibility
 
 - Rebuild the desktop backend and frontend together. The command, PDF and
-  localization contracts now use revisions 7, 8 and 8. The runtime protocol
+  localization contracts now use revisions 8, 9 and 9. The runtime protocol
   remains at 1. Earlier desktop manifests are rejected. The new font path
   and object identifier fields are optional.
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import { save } from '@tauri-apps/plugin-dialog'
   import { checkPdfa, exportPdfa, type PdfaResult } from '$lib/api/pdf/index.js'
   import type { OpenDocument } from '$lib/domain/document/contracts.js'
@@ -16,12 +16,14 @@
 
   const { source, opener, onclose, onBusyChange }: Props = $props()
   let dialog: HTMLDialogElement
+  let resultAlert = $state<HTMLElement | undefined>()
   let closed = false
   let phase = $state<'ready' | 'checking' | 'choosing' | 'saving' | 'complete'>('ready')
   let sourceResult = $state.raw<PdfaResult | null>(null)
   let copyResult = $state.raw<PdfaResult | null>(null)
   let copyUnknown = $state(false)
   let acknowledged = $state(false)
+  let searchable = $state(false)
   let error = $state('')
 
   function statusText(status: PdfaResult['status']): string {
@@ -34,6 +36,10 @@
         return t('toolbar.pdfa.unavailable')
       case 'unsupported':
         return t('toolbar.pdfa.unsupported')
+      case 'noText':
+        return t('toolbar.pdfa.noText')
+      case 'ocrUnavailable':
+        return t('toolbar.pdfa.ocrUnavailable')
       default:
         return t('toolbar.pdfa.failed')
     }
@@ -46,7 +52,11 @@
     return ''
   }
 
-  function validResult(result: PdfaResult, expectedOutput: string | null): boolean {
+  function validResult(
+    result: PdfaResult,
+    expectedOutput: string | null,
+    ocrExport = false
+  ): boolean {
     if (
       !Number.isSafeInteger(result.pageCount) ||
       result.pageCount < 0 ||
@@ -59,7 +69,14 @@
     )
       return false
     if (
-      !['compliant', 'nonCompliant', 'unavailable', 'failed', 'unsupported'].includes(result.status)
+      ![
+        'compliant',
+        'nonCompliant',
+        'unavailable',
+        'failed',
+        'unsupported',
+        ...(ocrExport ? ['noText', 'ocrUnavailable'] : []),
+      ].includes(result.status)
     )
       return false
     if (result.status === 'compliant' || result.status === 'nonCompliant') {
@@ -132,9 +149,25 @@
     }
   }
 
+  async function revealCopyFailure(): Promise<void> {
+    await tick()
+    if (!current()) return
+    resultAlert?.focus({ preventScroll: true })
+    resultAlert?.scrollIntoView?.({ block: 'nearest' })
+  }
+
   async function createCopy(): Promise<void> {
-    if (phase !== 'ready' || sourceResult?.status !== 'nonCompliant' || !acknowledged || !current())
+    if (
+      phase !== 'ready' ||
+      !acknowledged ||
+      !(
+        sourceResult?.status === 'nonCompliant' ||
+        (sourceResult?.status === 'compliant' && searchable)
+      ) ||
+      !current()
+    )
       return
+    const useOcr = searchable
     phase = 'choosing'
     onBusyChange(true)
     copyResult = null
@@ -142,26 +175,36 @@
     error = ''
     try {
       const outputPath = await save({
-        title: t('toolbar.pdfa.create'),
+        title: useOcr ? t('toolbar.pdfa.createSearchable') : t('toolbar.pdfa.create'),
         filters: [{ name: t('dialog.pdfDocuments'), extensions: ['pdf'] }],
         defaultPath: source.fileName.replace(/\.pdf$/i, '') + '_pdfa.pdf',
       })
       if (!current() || !outputPath) return
       if (!/\.pdf$/i.test(outputPath) || outputPath === source.filePath) {
         error = t('toolbar.pdfa.newFile')
+        await revealCopyFailure()
         return
       }
       phase = 'saving'
-      const result = await exportPdfa({ docId: source.docId, outputPath })
+      const result = await exportPdfa({
+        docId: source.docId,
+        outputPath,
+        ...(useOcr ? { searchable: true } : {}),
+      })
       if (!current()) return
-      if (!validResult(result, outputPath)) {
+      if (!validResult(result, outputPath, useOcr)) {
         copyUnknown = true
+        await revealCopyFailure()
         return
       }
       copyResult = result
       if (copyResult.status === 'compliant') phase = 'complete'
+      else await revealCopyFailure()
     } catch {
-      if (current()) copyUnknown = true
+      if (current()) {
+        copyUnknown = true
+        await revealCopyFailure()
+      }
     } finally {
       onBusyChange(false)
       if (!closed && phase !== 'complete') phase = 'ready'
@@ -207,25 +250,58 @@
         <p role="status">{statusText(sourceResult.status)}</p>
         {@render findings(sourceResult.findings)}
       </section>
-      {#if sourceResult.status === 'nonCompliant'}
-        <div class="warning">
-          <p>{t('toolbar.pdfa.warning')}</p>
-          <label
-            ><input type="checkbox" bind:checked={acknowledged} disabled={phase !== 'ready'} />
-            {t('toolbar.pdfa.acknowledge')}</label
-          >
+      {#if sourceResult.status === 'nonCompliant' || sourceResult.status === 'compliant'}
+        <div
+          class="ocr-option"
+          class:warning={sourceResult.status === 'nonCompliant' || searchable}
+        >
+          <label for="pdfa-searchable">
+            <input
+              id="pdfa-searchable"
+              type="checkbox"
+              bind:checked={searchable}
+              aria-describedby="pdfa-searchable-help"
+              disabled={phase !== 'ready'}
+              onchange={() => {
+                acknowledged = false
+                copyResult = null
+                copyUnknown = false
+                error = ''
+              }}
+            />
+            {t('toolbar.pdfa.searchable')}
+          </label>
+          <p id="pdfa-searchable-help" class="hint">{t('toolbar.pdfa.searchableHelp')}</p>
+          {#if sourceResult.status === 'nonCompliant' || searchable}
+            <p>{searchable ? t('toolbar.pdfa.warningSearchable') : t('toolbar.pdfa.warning')}</p>
+            <label for="pdfa-acknowledge">
+              <input
+                id="pdfa-acknowledge"
+                type="checkbox"
+                bind:checked={acknowledged}
+                disabled={phase !== 'ready'}
+              />
+              {searchable ? t('toolbar.pdfa.acknowledgeSearchable') : t('toolbar.pdfa.acknowledge')}
+            </label>
+          {/if}
         </div>
-        <p class="hint">{t('toolbar.pdfa.newFile')}</p>
+        {#if sourceResult.status === 'nonCompliant' || searchable}<p class="hint">
+            {t('toolbar.pdfa.newFile')}
+          </p>{/if}
       {/if}
     {/if}
-    {#if error}<p role="alert" class="problem">{error}</p>{/if}
+    {#if error}<p role="alert" class="problem" tabindex="-1" bind:this={resultAlert}>
+        {error}
+      </p>{/if}
     {#if phase === 'saving'}<p role="status">{t('security.saving')}</p>{/if}
-    {#if copyUnknown}<p role="alert" class="problem">{t('toolbar.pdfa.copyUnknown')}</p>{/if}
+    {#if copyUnknown}<p role="alert" class="problem" tabindex="-1" bind:this={resultAlert}>
+        {t('toolbar.pdfa.copyUnknown')}
+      </p>{/if}
     {#if copyResult}
       {#if copyResult.status === 'compliant'}
         <p role="status" class="success">{t('toolbar.pdfa.saved')}</p>
       {:else}
-        <div role="alert" class="problem">
+        <div role="alert" class="problem" tabindex="-1" bind:this={resultAlert}>
           <strong>{t('toolbar.pdfa.copyLabel')}</strong>
           <p>{statusText(copyResult.status)}</p>
           <p>{t('toolbar.pdfa.noCopy')}</p>
@@ -245,11 +321,12 @@
       <button class="toolbar-btn" onclick={checkSource} disabled={phase !== 'ready'}
         >{t('toolbar.pdfa.checkAgain')}</button
       >
-      {#if sourceResult?.status === 'nonCompliant'}
+      {#if sourceResult?.status === 'nonCompliant' || (sourceResult?.status === 'compliant' && searchable)}
         <button
           class="toolbar-btn primary"
           onclick={createCopy}
-          disabled={phase !== 'ready' || !acknowledged}>{t('toolbar.pdfa.create')}</button
+          disabled={phase !== 'ready' || !acknowledged}
+          >{searchable ? t('toolbar.pdfa.createSearchable') : t('toolbar.pdfa.create')}</button
         >
       {/if}
     {/if}
@@ -273,13 +350,15 @@
     gap: var(--space-4);
     min-height: 0;
   }
-  .warning {
+  .ocr-option {
     display: grid;
     gap: var(--space-2);
+  }
+  .warning {
     border-inline-start: 3px solid var(--text-accent);
     padding-inline-start: var(--space-3);
   }
-  .warning label {
+  .ocr-option label {
     display: flex;
     align-items: flex-start;
     gap: var(--space-2);

@@ -136,8 +136,8 @@ async function openSample(
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 7,
-                  pdfContractVersion: 8,
+                  commandContractVersion: 8,
+                  pdfContractVersion: 9,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
@@ -1092,4 +1092,106 @@ test('canceling the save picker keeps mixed-page OCR idle and reopening resets t
   await expect(
     reopened.getByRole('checkbox', { name: 'Recognize scans on pages with text' })
   ).not.toBeChecked()
+})
+
+test('requires renewed consent for a searchable PDF/A copy and recovers from OCR failures', async ({
+  page,
+}) => {
+  const outputPath = 'searchable.pdf'
+  await page.setViewportSize({ width: 800, height: 500 })
+  await openSample(page, null, {
+    workflowPageCount: 2,
+    check_pdfa: pdfaNonCompliant,
+    workflowSavePaths: [null, 'no-text.pdf', 'no-ocr.pdf', outputPath],
+    workflowPdfaOutcomes: [
+      { status: 'noText', findings: [], outputPath: null, pageCount: 2 },
+      { status: 'ocrUnavailable', findings: [], outputPath: null, pageCount: 2 },
+      { ...pdfaCompliant, outputPath },
+    ],
+  })
+  const dialog = await openPdfa(page)
+  const searchable = dialog.getByRole('checkbox', { name: 'Make searchable with English OCR' })
+  await expect(searchable).not.toBeChecked()
+  await expect(searchable).toHaveAccessibleDescription(
+    'OCR reads only visible text in the page images. It can miss or misread words. Review the result.'
+  )
+  await dialog
+    .getByRole('checkbox', { name: 'I understand this copy will contain only images.' })
+    .check()
+  await searchable.focus()
+  await searchable.press('Space')
+  await expect(searchable).toBeChecked()
+  const consent = dialog.getByRole('checkbox', {
+    name: 'I understand the pages will be images and OCR text may be inaccurate.',
+  })
+  const create = dialog.getByRole('button', { name: 'Create searchable PDF/A copy' })
+  await expect(consent).not.toBeChecked()
+  await expect(create).toBeDisabled()
+  await consent.check()
+  await searchable.uncheck()
+  await expect(
+    dialog.getByRole('checkbox', { name: 'I understand this copy will contain only images.' })
+  ).not.toBeChecked()
+  await searchable.check()
+  await expect(consent).not.toBeChecked()
+  await consent.check()
+  await create.click()
+  expect(await calls(page, 'export_pdfa')).toHaveLength(0)
+  await expect(consent).toBeChecked()
+  await create.click()
+  await expect(dialog.getByRole('alert')).toContainText('No text was recognized.')
+  await expect(dialog.getByRole('alert')).toContainText('No copy was saved.')
+  await expect(dialog.getByRole('alert')).toBeInViewport()
+  await create.click()
+  await expect(dialog.getByRole('alert')).toContainText('English OCR is unavailable.')
+  await expect(dialog.getByRole('alert')).toContainText('No copy was saved.')
+  await expect(dialog.getByRole('alert')).toBeInViewport()
+  await expect(dialog.getByText('PDF/A-2b copy saved after independent validation.')).toHaveCount(0)
+  await create.click()
+  await expect
+    .poll(() => calls(page, 'export_pdfa'))
+    .toEqual([
+      { docId: id, outputPath: 'no-text.pdf', searchable: true },
+      { docId: id, outputPath: 'no-ocr.pdf', searchable: true },
+      { docId: id, outputPath, searchable: true },
+    ])
+  await expect(dialog.getByRole('status')).toContainText(
+    'PDF/A-2b copy saved after independent validation.'
+  )
+})
+
+test('adds a searchable validated copy from an already compliant image-only PDF', async ({
+  page,
+}) => {
+  const outputPath = 'searchable.pdf'
+  await openSample(page, outputPath, {
+    workflowPageCount: 2,
+    check_pdfa: pdfaCompliant,
+    export_pdfa: { ...pdfaCompliant, outputPath },
+  })
+  const dialog = await openPdfa(page)
+  await expect(dialog.getByRole('status')).toContainText('PDF/A-2b compliant.')
+  const searchable = dialog.getByRole('checkbox', { name: 'Make searchable with English OCR' })
+  await expect(searchable).not.toBeChecked()
+  await expect(dialog.getByRole('button', { name: 'Create image-only copy' })).toHaveCount(0)
+  await expect(
+    dialog.getByRole('checkbox', {
+      name: 'I understand the pages will be images and OCR text may be inaccurate.',
+    })
+  ).toHaveCount(0)
+  await searchable.check()
+  const consent = dialog.getByRole('checkbox', {
+    name: 'I understand the pages will be images and OCR text may be inaccurate.',
+  })
+  const create = dialog.getByRole('button', { name: 'Create searchable PDF/A copy' })
+  await expect(consent).not.toBeChecked()
+  await expect(create).toBeDisabled()
+  await consent.check()
+  await create.click()
+  await expect
+    .poll(() => calls(page, 'export_pdfa'))
+    .toEqual([{ docId: id, outputPath, searchable: true }])
+  await expect(dialog.getByRole('status')).toContainText(
+    'PDF/A-2b copy saved after independent validation.'
+  )
 })

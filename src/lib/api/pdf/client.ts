@@ -40,6 +40,7 @@ import type {
   PdfTableCsvExportResult,
   PdfDocxExportResult,
   PdfaResult,
+  PdfaCheckResult,
   RecentFile,
   SearchResult,
 } from './types.js'
@@ -179,7 +180,7 @@ export interface PdfApiClient {
   convertTextFileToPdf(request: ConvertTextFileToPdfRequest): Promise<PdfFileConversionResult>
   optimizePdfLossless(request: OptimizePdfLosslessRequest): Promise<PdfOptimizationResult>
   exportPdfToDocx(request: ExportPdfToDocxRequest): Promise<PdfDocxExportResult>
-  checkPdfa(request: CheckPdfaRequest): Promise<PdfaResult>
+  checkPdfa(request: CheckPdfaRequest): Promise<PdfaCheckResult>
   exportPdfa(request: ExportPdfaRequest): Promise<PdfaResult>
   runBatchJob(job: PdfBatchJob, protectedPaths?: string[]): Promise<PdfBatchJobResult>
   runBatchPlan(plan: PdfBatchPlan, options?: PdfBatchRunOptions | null): Promise<PdfBatchRunResult>
