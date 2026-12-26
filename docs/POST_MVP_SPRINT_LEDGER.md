@@ -1186,6 +1186,9 @@ test command with `TMPDIR="$PWD/.tmp"`.
 - Use the Insert menu to inspect a page and edit supported simple objects.
   Transformations and full-run text replacements write a new PDF. The editor
   refuses ambiguous operations. Deleting content is unsuitable for redaction.
+- On cropped and rotated pages, use the lower left of the displayed page
+  for existing object positions. Verify saved copies at all four page angles
+  in PDFium and Poppler. Adding new objects still requires an unrotated page.
 - To replace a supported run with accented text, [select an embeddable
   TrueType font](../README.md#editing-a-page) for that change. A missing
   glyph or a line extending outside the crop stops the save.
