@@ -408,7 +408,10 @@ export interface PdfApiCommandMap {
     result: PdfaCheckResult
   }
   export_pdfa: {
-    args: { docId: string; outputPath: string; searchable?: boolean }
+    args: { docId: string; outputPath: string } & (
+      | { searchable?: boolean; preserveText?: false }
+      | { searchable?: false; preserveText?: boolean }
+    )
     result: PdfaResult
   }
   run_batch_job: {

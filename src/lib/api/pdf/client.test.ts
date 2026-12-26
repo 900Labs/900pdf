@@ -34,6 +34,17 @@ describe('pdf API command client', () => {
     expect(runner).toHaveBeenNthCalledWith(2, 'export_pdfa', { ...request, searchable: true })
   })
 
+  it('passes text-preserving PDF/A opt-in unchanged and omits it by default', async () => {
+    const result = { status: 'preserveUnavailable', findings: [], outputPath: null, pageCount: 2 }
+    const runner = vi.fn(async (_command: string, _args: unknown) => result)
+    const client = createPdfApiClient(runner as ApiCommandRunner)
+    const request = { docId: 'doc-1', outputPath: 'archive.pdf' }
+    await client.exportPdfa(request)
+    await expect(client.exportPdfa({ ...request, preserveText: true })).resolves.toEqual(result)
+    expect(runner).toHaveBeenNthCalledWith(1, 'export_pdfa', request)
+    expect(runner).toHaveBeenNthCalledWith(2, 'export_pdfa', { ...request, preserveText: true })
+  })
+
   it('routes object edits through the command runner without changing identity or bounds', async () => {
     const runner = vi.fn(async () => undefined) as ApiCommandRunner
     const client = createPdfApiClient(runner)

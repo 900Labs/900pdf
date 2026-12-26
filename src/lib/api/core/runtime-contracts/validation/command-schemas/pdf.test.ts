@@ -897,6 +897,41 @@ it('validates PDF/A results at each command boundary', () => {
       PDF_COMMAND_SCHEMAS.export_pdfa.args({ docId: 'd1', outputPath: 'archive.pdf', searchable })
     ).toBe(false)
   }
+  for (const preserveText of [true, false]) {
+    expect(
+      PDF_COMMAND_SCHEMAS.export_pdfa.args({ docId: 'd1', outputPath: 'archive.pdf', preserveText })
+    ).toBe(true)
+  }
+  for (const preserveText of [null, 'true', 1, [], {}]) {
+    expect(
+      PDF_COMMAND_SCHEMAS.export_pdfa.args({ docId: 'd1', outputPath: 'archive.pdf', preserveText })
+    ).toBe(false)
+  }
+  expect(
+    PDF_COMMAND_SCHEMAS.export_pdfa.args({
+      docId: 'd1',
+      outputPath: 'archive.pdf',
+      preserveText: true,
+      searchable: true,
+    })
+  ).toBe(false)
+  expect(
+    PDF_COMMAND_SCHEMAS.export_pdfa.args({
+      docId: 'd1',
+      outputPath: 'archive.pdf',
+      preserveText: true,
+      searchable: false,
+    })
+  ).toBe(true)
+  expect(
+    PDF_COMMAND_SCHEMAS.export_pdfa.args({
+      docId: 'd1',
+      outputPath: 'archive.pdf',
+      preserveText: false,
+      searchable: true,
+    })
+  ).toBe(true)
+  expect(PDF_COMMAND_SCHEMAS.check_pdfa.args({ docId: 'd1', preserveText: true })).toBe(false)
   expect(PDF_COMMAND_SCHEMAS.check_pdfa.args({ docId: 'd1', searchable: true })).toBe(false)
   expect(PDF_COMMAND_SCHEMAS.check_pdfa.result(checked)).toBe(true)
   expect(PDF_COMMAND_SCHEMAS.check_pdfa.result(issue)).toBe(true)
@@ -947,7 +982,7 @@ it('validates PDF/A results at each command boundary', () => {
     expect(PDF_COMMAND_SCHEMAS.export_pdfa.result({ ...exported, status })).toBe(false)
     expect(PDF_COMMAND_SCHEMAS.check_pdfa.result({ ...checked, status, pageCount: 0 })).toBe(true)
   }
-  for (const status of ['noText', 'ocrUnavailable']) {
+  for (const status of ['noText', 'ocrUnavailable', 'preserveUnavailable']) {
     const result = { status, findings: [], outputPath: null, pageCount: 2 }
     expect(PDF_COMMAND_SCHEMAS.export_pdfa.result(result)).toBe(true)
     expect(PDF_COMMAND_SCHEMAS.check_pdfa.result(result)).toBe(false)

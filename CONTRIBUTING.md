@@ -575,7 +575,7 @@ python3 scripts/qa/prepare_verapdf.py --output-dir "$validator_dir"
 NINEHUNDREDPDF_VERAPDF_JAR="$validator_dir/cli-1.30.4.jar" NINEHUNDREDPDF_REQUIRE_PDFA=1 NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR=1 NINEHUNDREDPDF_CHECK_OUTPUTS=1 npm run test:e2e:native
 ```
 
-Install Tesseract with English data and Poppler for this command. The fixtures check a noncompliant source and both validated copy modes. Poppler compares the rendered pages and verifies searchable word positions on a rotated scan. Invisible and cropped-out words must stay out of the copy. Test the UI with synthetic documents and keep validator reports private.
+Install Tesseract with English data and Poppler for this command. The fixtures check a noncompliant source and all three validated copy modes. Poppler compares the rendered pages and verifies word positions on a rotated scan and a digital document. For original text, check punctuation, accents, identifiers, amounts and line order with OCR disabled. Invisible and cropped-out words must stay out of the copy. Test the UI with synthetic documents and keep validator reports private.
 
 Both Playwright suites use a simulated desktop bridge. The print tests write PDFs through Chromium, then use Poppler to render all 112 sheets and a five-page selection and read text from rotated forms. They never submit a printer job. Install `pdfinfo`, `pdftoppm` and `pdftotext` locally for these checks. Ubuntu CI requires the tools.
 

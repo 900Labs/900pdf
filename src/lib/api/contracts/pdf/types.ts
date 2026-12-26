@@ -599,13 +599,14 @@ export interface PdfaResult {
     | 'unsupported'
     | 'noText'
     | 'ocrUnavailable'
+    | 'preserveUnavailable'
   findings: string[]
   outputPath: string | null
   pageCount: number
 }
 
 export type PdfaCheckResult = Omit<PdfaResult, 'status'> & {
-  status: Exclude<PdfaResult['status'], 'noText' | 'ocrUnavailable'>
+  status: Exclude<PdfaResult['status'], 'noText' | 'ocrUnavailable' | 'preserveUnavailable'>
 }
 
 export interface PdfDocxExportResult {

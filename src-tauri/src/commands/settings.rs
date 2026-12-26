@@ -9,8 +9,8 @@ use crate::storage::settings;
 use crate::utils::error::{AppError, AppResult};
 use crate::AppState;
 
-const API_COMMAND_CONTRACT_VERSION: u32 = 10;
-const API_PDF_CONTRACT_VERSION: u32 = 11;
+const API_COMMAND_CONTRACT_VERSION: u32 = 11;
+const API_PDF_CONTRACT_VERSION: u32 = 12;
 const API_RUNTIME_PROTOCOL_VERSION: u32 = 1;
 
 #[derive(serde::Serialize)]
@@ -98,8 +98,8 @@ mod tests {
         assert_eq!(
             manifest,
             serde_json::json!({
-                "commandContractVersion": 10,
-                "pdfContractVersion": 11,
+                "commandContractVersion": 11,
+                "pdfContractVersion": 12,
                 "runtimeProtocolVersion": 1,
             })
         );

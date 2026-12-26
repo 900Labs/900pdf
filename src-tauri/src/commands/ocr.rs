@@ -8,7 +8,7 @@ mod searchable;
 mod searchable_job;
 
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
@@ -37,6 +37,8 @@ const MAX_LANGUAGE_LEN: usize = 96;
 const OCR_TIMEOUT_SECONDS: u64 = 25;
 const INSPECTION_TIMEOUT_SECONDS: u64 = 4;
 const MAX_TEXT_LAYER_BYTES: u64 = 8 * 1024 * 1024;
+// Recognition results go to files. These streams only carry discovery and diagnostics.
+const MAX_OCR_STREAM_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -589,7 +591,7 @@ fn inspect_tesseract_version(
 ) -> Option<String> {
     let mut command = engine.command();
     command.arg("--version");
-    let output = run_command_with_timeout(&mut command, inspection_timeout(), job).ok()?;
+    let output = run_command_with_timeout(command, inspection_timeout(), job).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -607,7 +609,7 @@ fn inspect_tesseract_languages(
 ) -> Result<Vec<String>, String> {
     let mut command = engine.command();
     command.arg("--list-langs");
-    let output = run_command_with_timeout(&mut command, inspection_timeout(), job)
+    let output = run_command_with_timeout(command, inspection_timeout(), job)
         .map_err(|error| error.to_string())?;
     if !output.status.success() {
         return Err(format!(
@@ -844,7 +846,7 @@ fn run_tesseract(
     }
     command.args(config);
 
-    let output = run_command_with_timeout(&mut command, ocr_timeout(), job)
+    let output = run_command_with_timeout(command, ocr_timeout(), job)
         .map_err(|error| AppError::PdfEngine(format!("Failed to run Tesseract OCR: {}", error)))?;
     check_recognition(output.status.success(), &output.stderr)
 }
@@ -867,39 +869,141 @@ fn check_recognition(success: bool, stderr: &[u8]) -> AppResult<()> {
     Ok(())
 }
 
+// Read each stream only when data is ready. A launcher can exit while a
+// descendant still holds its output handles, so waiting for EOF is unsafe.
+#[cfg(unix)]
+type OutputReader = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type OutputReader = io::PipeReader;
+
+fn output_pipe() -> io::Result<(OutputReader, Stdio)> {
+    #[cfg(unix)]
+    {
+        // A private socket pair lets only the parent end be nonblocking.
+        let (reader, writer) = OutputReader::pair()?;
+        reader.set_nonblocking(true)?;
+        Ok((reader, std::os::fd::OwnedFd::from(writer).into()))
+    }
+    #[cfg(windows)]
+    {
+        let (reader, writer) = io::pipe()?;
+        Ok((reader, writer.into()))
+    }
+}
+
+#[cfg(windows)]
+fn available_bytes(reader: &OutputReader) -> io::Result<usize> {
+    use std::{ffi::c_void, os::windows::io::AsRawHandle, ptr::null_mut};
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn PeekNamedPipe(
+            pipe: *mut c_void,
+            buffer: *mut c_void,
+            size: u32,
+            read: *mut u32,
+            available: *mut u32,
+            remaining: *mut u32,
+        ) -> i32;
+    }
+    let mut available = 0;
+    // SAFETY: reader owns this live pipe handle, available is a writable DWORD,
+    // and all optional buffers are null. There is no competing reader.
+    let ok = unsafe {
+        PeekNamedPipe(
+            reader.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            &mut available,
+            null_mut(),
+        )
+    };
+    if ok == 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::BrokenPipe {
+            return Err(error);
+        }
+        return Ok(0);
+    }
+    Ok(available as usize)
+}
+
+fn read_output_chunk(reader: &mut OutputReader, output: &mut Vec<u8>) -> io::Result<bool> {
+    let mut chunk = [0; 16 * 1024];
+    #[cfg(windows)]
+    let capacity = available_bytes(reader)?.min(chunk.len());
+    #[cfg(unix)]
+    let capacity = chunk.len();
+    if capacity == 0 {
+        return Ok(false);
+    }
+    let count = match reader.read(&mut chunk[..capacity]) {
+        Ok(0) => return Ok(false),
+        Ok(count) => count,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(true),
+        Err(error) => return Err(error),
+    };
+    if output.len() + count > MAX_OCR_STREAM_BYTES {
+        // Discarding the tail could hide a failed language load.
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "OCR output limit exceeded.",
+        ));
+    }
+    output.extend_from_slice(&chunk[..count]);
+    Ok(true)
+}
+
 fn run_command_with_timeout(
-    command: &mut Command,
+    mut command: Command,
     timeout: Duration,
     job: Option<&SearchablePdfJob<'_>>,
-) -> std::io::Result<Output> {
+) -> io::Result<Output> {
     let canceled = || job.is_some_and(SearchablePdfJob::canceled);
     if canceled() {
         return Err(searchable_job::cancellation_error());
     }
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = command.spawn()?;
+    let (mut out, stdout) = output_pipe()?;
+    let (mut err, stderr) = output_pipe()?;
+    let mut child = command.stdout(stdout).stderr(stderr).spawn()?;
+    drop(command);
     let started_at = Instant::now();
-
-    let error = loop {
-        if canceled() {
-            break searchable_job::cancellation_error();
+    let result = (|| {
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        loop {
+            if canceled() {
+                return Err(searchable_job::cancellation_error());
+            }
+            if started_at.elapsed() >= timeout {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("process exceeded {} seconds", timeout.as_secs()),
+                ));
+            }
+            // Check exit before draining so the final writes cannot race us.
+            // A single chunk per stream keeps timeouts and cancellation live.
+            let status = child.try_wait()?;
+            let read_out = read_output_chunk(&mut out, &mut stdout)?;
+            let read_err = read_output_chunk(&mut err, &mut stderr)?;
+            if !read_out && !read_err {
+                if let Some(status) = status {
+                    return Ok(Output {
+                        status,
+                        stdout,
+                        stderr,
+                    });
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
         }
-        match child.try_wait() {
-            Ok(Some(_)) => return child.wait_with_output(),
-            Ok(None) => {}
-            Err(error) => break error,
-        }
-        if started_at.elapsed() >= timeout {
-            break std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                format!("process exceeded {} seconds", timeout.as_secs()),
-            );
-        }
-        thread::sleep(Duration::from_millis(25));
-    };
-    let _ = child.kill();
-    let _ = child.wait();
-    Err(error)
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
 }
 
 fn command_output_text(output: &Output) -> String {
@@ -1263,6 +1367,72 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
     }
 
     #[test]
+    fn drains_both_ocr_streams_and_rejects_excess_output() {
+        use std::{io::Write, process::Command, thread, time::Duration};
+
+        const MODE: &str = "NINEHUNDREDPDF_TEST_OCR_STREAMS";
+        const SIZE: usize = 256 * 1024;
+        // Run this same test as a standalone output producer on every desktop.
+        if let Ok(mode) = std::env::var(MODE) {
+            match mode.as_str() {
+                "both" => {
+                    let writer = thread::spawn(|| {
+                        std::io::stdout().write_all(&vec![b'~'; SIZE]).unwrap();
+                    });
+                    let mut stderr = std::io::stderr().lock();
+                    stderr.write_all(&vec![b'@'; SIZE]).unwrap();
+                    stderr.write_all(b"Failed loading language").unwrap();
+                    writer.join().unwrap();
+                }
+                "overflow" => {
+                    let _ =
+                        std::io::stderr().write_all(&vec![b'@'; super::MAX_OCR_STREAM_BYTES + 1]);
+                }
+                "stall" => thread::sleep(Duration::from_secs(5)),
+                _ => panic!("Unknown OCR test mode"),
+            }
+            return;
+        }
+        let run = |mode: &str, timeout| {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command.env(MODE, mode).args([
+                "--exact",
+                "commands::ocr::tests::drains_both_ocr_streams_and_rejects_excess_output",
+                "--nocapture",
+            ]);
+            super::run_command_with_timeout(command, timeout, None)
+        };
+        let output = run("both", Duration::from_secs(10)).unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout.iter().filter(|&&b| b == b'~').count(), SIZE);
+        assert_eq!(output.stderr.iter().filter(|&&b| b == b'@').count(), SIZE);
+        assert!(super::check_recognition(true, &output.stderr).is_err());
+        let error = run("overflow", Duration::from_secs(10)).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "OCR output limit exceeded.");
+        let error = run("stall", Duration::from_millis(100)).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn idle_inherited_writer_does_not_block_ocr_reads() {
+        use std::{sync::mpsc, thread, time::Duration};
+
+        let (mut reader, writer) = super::output_pipe().unwrap();
+        let (done, receiver) = mpsc::channel();
+        // Hold the writer open like a grandchild, with a fallback close so a
+        // regression fails this test instead of hanging the entire suite.
+        let release = thread::spawn(move || {
+            let result = receiver.recv_timeout(Duration::from_secs(2));
+            drop(writer);
+            result
+        });
+        assert!(!super::read_output_chunk(&mut reader, &mut Vec::new()).unwrap());
+        let _ = done.send(());
+        release.join().unwrap().unwrap();
+    }
+
+    #[test]
     fn scratch_is_private_and_removes_unexpected_outputs_on_drop() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let scratch = super::OcrScratch::new(&root).unwrap();
@@ -1310,8 +1480,8 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
         let mut command = Command::new("/bin/sh");
         command.args(["-c", r#"printf '%s\n' "$$" > "$1"; exec sleep 15"#, "sh"]);
         command.arg(&ready);
-        let error = run_command_with_timeout(&mut command, Duration::from_secs(10), Some(&job))
-            .unwrap_err();
+        let error =
+            run_command_with_timeout(command, Duration::from_secs(10), Some(&job)).unwrap_err();
         cancel.join().unwrap();
         assert_eq!(error.to_string(), "Searchable PDF export canceled.");
         let pid = fs::read_to_string(&ready).unwrap();

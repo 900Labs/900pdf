@@ -139,8 +139,8 @@ async function openSample(
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 10,
-                  pdfContractVersion: 11,
+                  commandContractVersion: 11,
+                  pdfContractVersion: 12,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
@@ -1423,7 +1423,7 @@ test('requires renewed consent for a searchable PDF/A copy and recovers from OCR
     ],
   })
   const dialog = await openPdfa(page)
-  const searchable = dialog.getByRole('checkbox', { name: 'Make searchable with English OCR' })
+  const searchable = dialog.getByRole('radio', { name: 'Make searchable with English OCR' })
   await expect(searchable).not.toBeChecked()
   await expect(searchable).toHaveAccessibleDescription(
     'OCR reads only visible text in the page images. It can miss or misread words. Review the result.'
@@ -1441,7 +1441,7 @@ test('requires renewed consent for a searchable PDF/A copy and recovers from OCR
   await expect(consent).not.toBeChecked()
   await expect(create).toBeDisabled()
   await consent.check()
-  await searchable.uncheck()
+  await dialog.getByRole('radio', { name: 'Image-only copy' }).check()
   await expect(
     dialog.getByRole('checkbox', { name: 'I understand this copy will contain only images.' })
   ).not.toBeChecked()
@@ -1484,7 +1484,7 @@ test('adds a searchable validated copy from an already compliant image-only PDF'
   })
   const dialog = await openPdfa(page)
   await expect(dialog.getByRole('status')).toContainText('PDF/A-2b compliant.')
-  const searchable = dialog.getByRole('checkbox', { name: 'Make searchable with English OCR' })
+  const searchable = dialog.getByRole('radio', { name: 'Make searchable with English OCR' })
   await expect(searchable).not.toBeChecked()
   await expect(dialog.getByRole('button', { name: 'Create image-only copy' })).toHaveCount(0)
   await expect(
@@ -1507,6 +1507,153 @@ test('adds a searchable validated copy from an already compliant image-only PDF'
   await expect(dialog.getByRole('status')).toContainText(
     'PDF/A-2b copy saved after independent validation.'
   )
+})
+
+test('preserves original text only after explicit selection and consent on a compliant source', async ({
+  page,
+}) => {
+  const outputPath = 'preserved.pdf'
+  await openSample(page, outputPath, {
+    workflowPageCount: 2,
+    check_pdfa: pdfaCompliant,
+    export_pdfa: { ...pdfaCompliant, outputPath },
+  })
+  const dialog = await openPdfa(page)
+  const preserve = dialog.getByRole('radio', { name: 'Preserve original selectable text' })
+  await expect(preserve).not.toBeChecked()
+  await expect(dialog.getByRole('button', { name: 'Create image-only copy' })).toHaveCount(0)
+  await preserve.check()
+  await expect(dialog).toContainText('No OCR is used.')
+  const consent = dialog.getByRole('checkbox', {
+    name: 'I understand this copy uses page images and a new text layer.',
+  })
+  const create = dialog.getByRole('button', { name: 'Create copy with original text' })
+  await expect(create).toBeDisabled()
+  await consent.check()
+  await create.click()
+  await expect
+    .poll(() => calls(page, 'export_pdfa'))
+    .toEqual([{ docId: id, outputPath, preserveText: true }])
+  await expect(dialog.getByRole('status')).toContainText(
+    'PDF/A-2b copy saved after independent validation.'
+  )
+})
+
+test('requires fresh consent when switching a noncompliant source to original text', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 500 })
+  const outputPath = 'preserved.pdf'
+  await openSample(page, outputPath, {
+    workflowPageCount: 2,
+    check_pdfa: pdfaNonCompliant,
+    export_pdfa: { ...pdfaCompliant, outputPath },
+  })
+  const dialog = await openPdfa(page)
+  const imageMode = dialog.getByRole('radio', { name: 'Image-only copy' })
+  await expect(imageMode).toBeChecked()
+  await dialog
+    .getByRole('checkbox', { name: 'I understand this copy will contain only images.' })
+    .check()
+  await dialog.getByRole('radio', { name: 'Preserve original selectable text' }).check()
+  const consent = dialog.getByRole('checkbox', {
+    name: 'I understand this copy uses page images and a new text layer.',
+  })
+  const create = dialog.getByRole('button', { name: 'Create copy with original text' })
+  await expect(consent).toBeInViewport({ ratio: 1 })
+  await expect(consent).not.toBeChecked()
+  await expect(create).toBeDisabled()
+  await consent.check()
+  await create.click()
+  await expect
+    .poll(() => calls(page, 'export_pdfa'))
+    .toEqual([{ docId: id, outputPath, preserveText: true }])
+  await expect(dialog.getByRole('status')).toContainText(
+    'PDF/A-2b copy saved after independent validation.'
+  )
+})
+
+test('does not silently fall back after text preservation is unavailable', async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 500 })
+  await openSample(page, null, {
+    workflowPageCount: 2,
+    check_pdfa: pdfaCompliant,
+    workflowSavePaths: [null, 'unavailable.pdf', 'fallback.pdf'],
+    workflowPdfaOutcomes: [
+      { status: 'preserveUnavailable', findings: [], outputPath: null, pageCount: 2 },
+      { ...pdfaCompliant, outputPath: 'fallback.pdf' },
+    ],
+  })
+  const dialog = await openPdfa(page)
+  await dialog.getByRole('radio', { name: 'Preserve original selectable text' }).check()
+  const consent = dialog.getByRole('checkbox', {
+    name: 'I understand this copy uses page images and a new text layer.',
+  })
+  await consent.check()
+  const create = dialog.getByRole('button', { name: 'Create copy with original text' })
+  await create.click()
+  expect(await calls(page, 'export_pdfa')).toHaveLength(0)
+  await create.click()
+  await expect(dialog.getByRole('alert')).toContainText(
+    'Original text cannot be preserved for this PDF.'
+  )
+  await expect(dialog.getByRole('alert')).toContainText('No copy was saved.')
+  await expect(dialog.getByRole('alert')).toBeInViewport()
+  expect(await calls(page, 'export_pdfa')).toEqual([
+    { docId: id, outputPath: 'unavailable.pdf', preserveText: true },
+  ])
+  await dialog.getByRole('radio', { name: 'Image-only copy' }).check()
+  const imageConsent = dialog.getByRole('checkbox', {
+    name: 'I understand this copy will contain only images.',
+  })
+  await expect(imageConsent).not.toBeChecked()
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  const imageCopy = dialog.getByRole('button', { name: 'Create image-only copy' })
+  await expect(imageCopy).toBeDisabled()
+  await imageConsent.check()
+  await imageCopy.click()
+  await expect
+    .poll(() => calls(page, 'export_pdfa'))
+    .toEqual([
+      { docId: id, outputPath: 'unavailable.pdf', preserveText: true },
+      { docId: id, outputPath: 'fallback.pdf' },
+    ])
+  await expect(dialog.getByRole('status')).toContainText(
+    'PDF/A-2b copy saved after independent validation.'
+  )
+})
+
+test('does not preserve text after changing tabs during the save picker', async ({ page }) => {
+  await openSample(page, null, {
+    workflowPageCount: 2,
+    check_pdfa: pdfaNonCompliant,
+    workflowPendingSave: true,
+  })
+  const dialog = await openPdfa(page)
+  await dialog.getByRole('radio', { name: 'Preserve original selectable text' }).check()
+  await dialog
+    .getByRole('checkbox', {
+      name: 'I understand this copy uses page images and a new text layer.',
+    })
+    .check()
+  await dialog.getByRole('button', { name: 'Create copy with original text' }).click()
+  await expect.poll(() => calls(page, 'plugin:dialog|save')).toHaveLength(1)
+  await page.evaluate(() => {
+    ;(
+      window as Window & { workflowNativeEvent: (event: string, payload: string[]) => void }
+    ).workflowNativeEvent('desktop-open-paths', ['Second.pdf'])
+  })
+  await expect(dialog).toHaveCount(0)
+  await page.evaluate(() => {
+    ;(window as Window & { workflowFinishSave: (path: string) => void }).workflowFinishSave(
+      'stale.pdf'
+    )
+  })
+  await expect(page.getByRole('tab', { name: 'Second.pdf' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  expect(await calls(page, 'export_pdfa')).toHaveLength(0)
 })
 
 test('binds distinct fonts to queued accented replacements and retains them on a failed save', async ({
