@@ -272,7 +272,7 @@
       "markdownToPdf": "Markdown vers PDF",
       "htmlToPdf": "HTML vers PDF",
       "docx": "Document Word (.docx)",
-      "docxSummary": "Exporte le texte sélectionnable sous une forme modifiable et conserve les sauts de page. Avec un texte clair de gauche à droite, il essaie de lire d’abord la colonne de gauche sur les pages à deux colonnes et de créer des tableaux modifiables à partir de lignes simples alignées. Les images visibles et isolées de pages numériques simples non pivotées contenant du texte sélectionnable peuvent être incluses ; les autres sont omises et les mises en page complexes peuvent être simplifiées. Les couches de texte invisible sont ignorées par défaut. Lancez d’abord l’OCR sur les pages numérisées. Vérifiez le résultat.",
+      "docxSummary": "Exporte le texte sélectionnable avec les sauts de page. Pour les pages simples au texte visible, droit et de gauche à droite, même pivotées, il essaie de lire deux colonnes en commençant par la gauche et de conserver les tableaux modifiables et les images isolées. Le texte de côté et les mises en page incertaines utilisent des paragraphes. Certaines images sont ignorées. La mise en page peut changer. Les couches de texte invisible sont ignorées par défaut. Lancez d’abord l’OCR sur les pages numérisées. Vérifiez le résultat.",
       "docxSourceChanged": "Le document a changé. Rouvrez la fenêtre d’export vers Word.",
       "docxSave": "Enregistrer une copie Word",
       "docxSaved": "Copie Word enregistrée.",

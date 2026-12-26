@@ -1160,10 +1160,10 @@ async function openWordExport(page: Page) {
   const dialog = page.getByRole('dialog', { name: 'Word document (.docx)' })
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText(
-    'With clear left-to-right text, it tries to read two-column pages left column first and create editable tables from simple aligned rows.'
+    'For simple pages with upright visible left-to-right text, including rotated pages, it tries two-column order (left column first), editable tables and isolated pictures.'
   )
   await expect(dialog).toContainText(
-    'On simple pages with selectable text and no rotation, separate pictures may be included. Other images are skipped. Complex layouts may change.'
+    'Sideways text and uncertain layouts use paragraphs. Some pictures are skipped. Layouts may change.'
   )
   await expect(dialog).toContainText(
     'Invisible text layers are skipped by default. Run OCR on scans first. Review the result.'

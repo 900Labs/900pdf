@@ -10,6 +10,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Keep clear columns, editable tables and separate pictures in Word copies
+  when a cropped or rotated PDF page displays the text upright.
 - Skip invisible text by default in Word copies. Choose whether to include
   an existing hidden layer, such as text recognized on a scanned page.
 - Protect signed originals during Save As and Reorder. Clean copies keep

@@ -5,6 +5,8 @@ use std::io::Read;
 
 #[path = "docx/pictures.rs"]
 mod pictures;
+#[path = "docx/rotations.rs"]
+mod rotations;
 #[path = "docx/visibility.rs"]
 mod visibility;
 

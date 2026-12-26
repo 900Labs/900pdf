@@ -4,15 +4,13 @@ use std::io::Cursor;
 use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder, ImageFormat, ImageReader};
 use lopdf::{content::Content, Dictionary, Document, Object, ObjectId, Stream};
 use pdfium_render::prelude::{
-    PdfBitmapFormat, PdfColor, PdfMatrix, PdfPage, PdfPageObjectCommon, PdfPageObjectType,
+    PdfBitmapFormat, PdfColor, PdfPage, PdfPageObjectCommon, PdfPageObjectType,
     PdfPageObjectsCommon, PdfRenderConfig,
 };
 
+use super::display::DisplayedPage;
 use super::package::{MAX_MEDIA_BYTES, MAX_PICTURES, MAX_PICTURE_BYTES};
-use crate::commands::{
-    annotation_export::{inherited_entry, page_rotation},
-    edit::PageSpace,
-};
+use crate::commands::{annotation_export::inherited_entry, edit::PageSpace};
 use crate::pdf_engine::{geometry::PageGeometry, DocumentHandle};
 
 const MAX_PAGE_CONTENT: usize = 512 * 1024;
@@ -25,18 +23,19 @@ const MAX_SOURCE_SAMPLES: i64 = 12_000_000;
 const MAX_PAGE_PIXELS: u32 = 4_000_000;
 const MAX_BITMAP_EDGE: u32 = 4_096;
 const MAX_CROP_COORDINATE: f64 = 16_384.;
-const CROP_TOLERANCE_POINTS: f64 = 1. / 64.;
 const MAX_SOURCE_IMAGE_BYTES: usize = 12 * 1024 * 1024;
 const ISOLATION_POINTS: f64 = 2.;
 
 type Bounds = [f64; 4];
 
 pub(super) struct CandidatePage {
-    crop: Bounds,
+    crop: [f32; 4],
+    rotation: u16,
     image_count: usize,
 }
 
 pub(super) struct Picture {
+    /// Visible page points from the displayed bottom-left corner.
     pub(super) bounds: Bounds,
     pub(super) width: u32,
     pub(super) height: u32,
@@ -80,6 +79,7 @@ impl CandidatePage {
         document: &Document,
         id: ObjectId,
         crop: [f32; 4],
+        rotation: u16,
         budget: &mut PreparationBudget,
     ) -> Option<Self> {
         let page = document.get_dictionary(id).ok()?;
@@ -107,12 +107,8 @@ impl CandidatePage {
             .ok()?
             .as_dict()
             .ok()?;
-        let crop = crop.map(f64::from);
-        raster_size(crop)?;
+        raster_size(crop.map(f64::from))?;
         PageSpace::for_page(document, id).ok()?;
-        if page_rotation(document, id).ok()? != 0 {
-            return None;
-        }
         let content_limit = MAX_PAGE_CONTENT.min(budget.content_bytes);
         budget.content_bytes -= content_limit;
         let (contents, cost) = read_content(document, page, content_limit)?;
@@ -174,7 +170,11 @@ impl CandidatePage {
                 _ => return None,
             }
         }
-        (depth == 0 && !in_text && image_count > 0).then_some(Self { crop, image_count })
+        (depth == 0 && !in_text && image_count > 0).then_some(Self {
+            crop,
+            rotation,
+            image_count,
+        })
     }
 }
 
@@ -368,15 +368,14 @@ fn render_pictures(
     allowed_y: &[[f64; 2]],
 ) -> Option<Vec<Picture>> {
     let geometry = PageGeometry::from_page(page).ok()?;
-    if geometry.rotation != 0 {
+    let display =
+        DisplayedPage::from_geometry(candidates.crop, candidates.rotation, geometry).ok()?;
+    if !display.allows_positioning() {
         return None;
     }
-    let crop = matching_render_crop(
-        geometry.image_matrix,
-        geometry.width,
-        geometry.height,
-        candidates.crop,
-    )?;
+    let raw_crop = display.raw_crop().map(f64::from);
+    let points = display.displayed_size().map(f64::from);
+    let crop = [0., 0., points[0], points[1]];
     let size = raster_size(crop)?;
     let objects = page.objects();
     if !page.annotations().is_empty() || objects.len() > MAX_OBJECTS {
@@ -388,46 +387,50 @@ fn render_pictures(
     for index in 0..objects.len() {
         let object = objects.get(index).ok()?;
         let rectangle = object.bounds().ok()?;
-        let object_bounds = [
+        let raw = [
             rectangle.left().value,
             rectangle.bottom().value,
             rectangle.right().value,
             rectangle.top().value,
-        ]
-        .map(f64::from);
-        if !valid_edges(object_bounds) || object.has_transparency() {
+        ];
+        let raw_bounds = raw.map(f64::from);
+        if !valid_edges(raw_bounds) || object.has_transparency() {
+            return None;
+        }
+        let displayed_bounds = display.bounds_from_raw(raw).map(f64::from);
+        if !valid_edges(displayed_bounds) {
             return None;
         }
         match object.object_type() {
             PdfPageObjectType::Image => {
-                let m = object.matrix().ok()?;
-                let is_upright = m.a() > 0. && m.d() > 0. && m.b() == 0. && m.c() == 0.;
-                images.push((index, is_upright));
+                let matrix = object.matrix().ok()?;
+                let x_axis = display.raw_to_display_vector([matrix.a(), matrix.b()]);
+                let y_axis = display.raw_to_display_vector([matrix.c(), matrix.d()]);
+                let has_supported_placement = upright_axes(x_axis, y_axis)
+                    && fits_visible(raw_bounds, raw_crop)
+                    && fits_visible(displayed_bounds, crop);
+                images.push((index, has_supported_placement));
             }
             PdfPageObjectType::Text => has_text = true,
             PdfPageObjectType::Path => {}
             _ => return None,
         }
-        bounds.push(object_bounds);
+        bounds.push(displayed_bounds);
     }
     if !has_text || images.len() != candidates.image_count {
         return None;
     }
     let selected: Vec<_> = images
         .into_iter()
-        .filter_map(|(index, is_upright)| {
+        .filter_map(|(index, has_supported_placement)| {
             let edges = bounds[index];
-            (is_upright
-                && fits_gap(edges, allowed_y)
-                && isolated(index, &bounds)
-                && fits_visible(edges, candidates.crop)
-                && fits_visible(edges, crop))
-            .then_some(edges)
+            (has_supported_placement && fits_gap(edges, allowed_y) && isolated(index, &bounds))
+                .then_some(edges)
         })
         .collect();
     let selected: Vec<_> = ordered_non_overlapping(selected)
         .into_iter()
-        .filter_map(|edges| PixelRect::inward(edges, crop, size))
+        .filter_map(|edges| PixelRect::inward(edges, points, size))
         .collect();
     if selected.is_empty() {
         return None;
@@ -460,7 +463,7 @@ fn render_pictures(
         if budget.pictures == 0 || budget.bytes == 0 {
             break;
         }
-        let Some(picture) = rectangle.encode(&bytes, stride, crop, size) else {
+        let Some(picture) = rectangle.encode(&bytes, stride, points, size) else {
             continue;
         };
         if picture.png.len() <= budget.bytes {
@@ -472,27 +475,8 @@ fn render_pictures(
     Some(pictures)
 }
 
-fn matching_render_crop(
-    matrix: PdfMatrix,
-    width: f32,
-    height: f32,
-    source: Bounds,
-) -> Option<Bounds> {
-    let left = f64::from(matrix.e());
-    let bottom = f64::from(matrix.f());
-    let width = f64::from(width);
-    let height = f64::from(height);
-    let crop = [left, bottom, left + width, bottom + height];
-    let matches = |a: f64, b: f64| (a - b).abs() <= CROP_TOLERANCE_POINTS;
-    // The device-to-page API rounds fractional crop corners independently.
-    // Keep that discrepancy subpixel, and check full containment in both
-    // crops before applying the one-pixel inward raster guard.
-    (matrix.b() == 0.
-        && matrix.c() == 0.
-        && matches(f64::from(matrix.a()), width)
-        && matches(f64::from(matrix.d()), height)
-        && source.into_iter().zip(crop).all(|(a, b)| matches(a, b)))
-    .then_some(crop)
+fn upright_axes([xx, xy]: [f32; 2], [yx, yy]: [f32; 2]) -> bool {
+    xx.is_finite() && yy.is_finite() && xx > 0. && yy > 0. && xy == 0. && yx == 0.
 }
 
 fn ordered_non_overlapping(mut pictures: Vec<Bounds>) -> Vec<Bounds> {
@@ -581,15 +565,19 @@ struct PixelRect {
 }
 
 impl PixelRect {
-    fn inward([left, bottom, right, top]: Bounds, crop: Bounds, size: [u32; 2]) -> Option<Self> {
-        let sx = f64::from(size[0]) / (crop[2] - crop[0]);
-        let sy = f64::from(size[1]) / (crop[3] - crop[1]);
+    fn inward(
+        [left, bottom, right, top]: Bounds,
+        [width, height]: [f64; 2],
+        size: [u32; 2],
+    ) -> Option<Self> {
+        let sx = f64::from(size[0]) / width;
+        let sy = f64::from(size[1]) / height;
         // Keep at least one device pixel away from any antialiased footprint edge.
         let rectangle = Self {
-            left: (((left - crop[0]) * sx).ceil() as u32).checked_add(1)?,
-            top: (((crop[3] - top) * sy).ceil() as u32).checked_add(1)?,
-            right: (((right - crop[0]) * sx).floor() as u32).checked_sub(1)?,
-            bottom: (((crop[3] - bottom) * sy).floor() as u32).checked_sub(1)?,
+            left: ((left * sx).ceil() as u32).checked_add(1)?,
+            top: (((height - top) * sy).ceil() as u32).checked_add(1)?,
+            right: ((right * sx).floor() as u32).checked_sub(1)?,
+            bottom: (((height - bottom) * sy).floor() as u32).checked_sub(1)?,
         };
         (rectangle.left < rectangle.right
             && rectangle.top < rectangle.bottom
@@ -598,7 +586,13 @@ impl PixelRect {
             .then_some(rectangle)
     }
 
-    fn encode(self, bitmap: &[u8], stride: usize, crop: Bounds, size: [u32; 2]) -> Option<Picture> {
+    fn encode(
+        self,
+        bitmap: &[u8],
+        stride: usize,
+        [page_width, page_height]: [f64; 2],
+        size: [u32; 2],
+    ) -> Option<Picture> {
         let width = self.right - self.left;
         let height = self.bottom - self.top;
         let mut rgb = Vec::with_capacity((width * height) as usize * 3);
@@ -621,14 +615,14 @@ impl PixelRect {
         if png.len() > MAX_PICTURE_BYTES {
             return None;
         }
-        let dx = (crop[2] - crop[0]) / f64::from(size[0]);
-        let dy = (crop[3] - crop[1]) / f64::from(size[1]);
+        let dx = page_width / f64::from(size[0]);
+        let dy = page_height / f64::from(size[1]);
         Some(Picture {
             bounds: [
-                crop[0] + f64::from(self.left) * dx,
-                crop[3] - f64::from(self.bottom) * dy,
-                crop[0] + f64::from(self.right) * dx,
-                crop[3] - f64::from(self.top) * dy,
+                f64::from(self.left) * dx,
+                page_height - f64::from(self.bottom) * dy,
+                f64::from(self.right) * dx,
+                page_height - f64::from(self.top) * dy,
             ],
             width,
             height,
@@ -644,10 +638,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rounds_inward_against_a_nonzero_crop_and_emits_only_opaque_composited_pixels() {
-        let crop = [10., 20., 200., 100.];
+    fn rounds_inward_in_display_space_and_emits_only_opaque_composited_pixels() {
+        let points = [190., 80.];
         let size = [380, 160];
-        let rectangle = PixelRect::inward([12.1, 21.1, 20.1, 30.1], crop, size).unwrap();
+        let rectangle = PixelRect::inward([2.1, 1.1, 10.1, 10.1], points, size).unwrap();
         assert_eq!(
             rectangle,
             PixelRect {
@@ -666,8 +660,8 @@ mod tests {
         }
         let outside = rectangle.top as usize * stride + (rectangle.left as usize - 1) * 3;
         bitmap[outside..outside + 3].copy_from_slice(&[1, 2, 3]);
-        let picture = rectangle.encode(&bitmap, stride, crop, size).unwrap();
-        assert_eq!(picture.bounds, [13., 22., 19.5, 29.5]);
+        let picture = rectangle.encode(&bitmap, stride, points, size).unwrap();
+        assert_eq!(picture.bounds, [3., 2., 9.5, 9.5]);
         assert_eq!((picture.width, picture.height), (13, 15));
         let png = image::load_from_memory(&picture.png).unwrap();
         assert_eq!(png.color(), image::ColorType::Rgb8);
@@ -697,21 +691,23 @@ mod tests {
     }
 
     #[test]
-    fn accepts_subpixel_pdfium_crop_rounding_and_declines_geometry_disagreement() {
-        let source = [23.67_f32, 29.13, 237.11, 402.24].map(f64::from);
-        let width = 213.44;
-        let height = 373.11;
-        let matrix = PdfMatrix::new(width, 0., 0., 373.11002, 23.67, 29.130005);
-        let crop = matching_render_crop(matrix, width, height, source).unwrap();
-        assert_eq!(raster_size(crop), Some([427, 746]));
-        assert!(matching_render_crop(matrix, width + 0.1, height, source).is_none());
-        let mut shifted = source;
-        shifted[0] -= 0.1;
-        assert!(matching_render_crop(matrix, width, height, shifted).is_none());
+    fn accepts_only_positive_orthogonal_image_axes_in_display_space() {
+        assert!(upright_axes([132., 0.], [0., 72.]));
+        assert!(!upright_axes([-132., 0.], [0., 72.]));
+        assert!(!upright_axes([132., 0.], [0., -72.]));
+        assert!(!upright_axes([0., 132.], [-72., 0.]));
+        assert!(!upright_axes([132., 0.01], [0., 72.]));
+        assert!(!upright_axes([f32::INFINITY, 0.], [0., 72.]));
+    }
+
+    #[test]
+    fn enforces_strict_containment_at_a_fractional_crop_edge() {
+        let source = [23.67, 29.13, 237.11, 402.24];
+        let intersection = [source[0] + 0.001, source[1], source[2], source[3]];
         let clipped = [source[0], 30., 80., 100.];
+        assert_eq!(raster_size(source), Some([427, 746]));
         assert!(fits_visible(clipped, source));
-        let shifted = [crop[0] + 0.001, crop[1], crop[2], crop[3]];
-        assert!(!fits_visible(clipped, shifted));
+        assert!(!fits_visible(clipped, intersection));
     }
 
     #[test]
@@ -758,10 +754,40 @@ mod tests {
     const CROP: [f32; 4] = [0., 0., 200., 300.];
 
     #[test]
+    fn prepares_cropped_pages_at_every_inherited_quarter_turn() {
+        let crop = [13., 19., 183., 289.];
+        for rotation in [0, 90, 180, 270] {
+            let (mut document, page, _) = synthetic_page(SIMPLE);
+            let parent = document
+                .get_dictionary(page)
+                .unwrap()
+                .get(b"Parent")
+                .unwrap()
+                .as_reference()
+                .unwrap();
+            let parent = document.get_dictionary_mut(parent).unwrap();
+            parent.set("Rotate", i64::from(rotation));
+            parent.set("CropBox", crop.map(Object::Real).to_vec());
+            let candidate = CandidatePage::prepare(
+                &document,
+                page,
+                crop,
+                rotation,
+                &mut PreparationBudget::default(),
+            )
+            .unwrap();
+            assert_eq!(candidate.crop, crop);
+            assert_eq!(candidate.rotation, rotation);
+            assert_eq!(candidate.image_count, 1);
+        }
+    }
+
+    #[test]
     fn rejects_clipping_marked_layers_graphics_state_and_nonempty_annotations() {
         let (mut doc, page, _) = synthetic_page(SIMPLE);
         assert!(
-            CandidatePage::prepare(&doc, page, CROP, &mut PreparationBudget::default()).is_some()
+            CandidatePage::prepare(&doc, page, CROP, 0, &mut PreparationBudget::default())
+                .is_some()
         );
         for expression in [
             b"0 0 10 10 re W n".as_slice(),
@@ -772,7 +798,7 @@ mod tests {
         ] {
             let (doc, page, _) = synthetic_page(&[expression, b"\n", SIMPLE].concat());
             assert!(
-                CandidatePage::prepare(&doc, page, CROP, &mut PreparationBudget::default())
+                CandidatePage::prepare(&doc, page, CROP, 0, &mut PreparationBudget::default())
                     .is_none()
             );
         }
@@ -781,14 +807,16 @@ mod tests {
             .unwrap()
             .set("Annots", vec![Object::Reference(annotation)]);
         assert!(
-            CandidatePage::prepare(&doc, page, CROP, &mut PreparationBudget::default()).is_none()
+            CandidatePage::prepare(&doc, page, CROP, 0, &mut PreparationBudget::default())
+                .is_none()
         );
         doc.get_dictionary_mut(page).unwrap().remove(b"Annots");
         doc.catalog_mut()
             .unwrap()
             .set("OCProperties", Dictionary::new());
         assert!(
-            CandidatePage::prepare(&doc, page, CROP, &mut PreparationBudget::default()).is_none()
+            CandidatePage::prepare(&doc, page, CROP, 0, &mut PreparationBudget::default())
+                .is_none()
         );
     }
 
@@ -834,7 +862,8 @@ mod tests {
             dictionary! { "Predictor" => 12, "Columns" => i32::MAX },
         );
         assert!(
-            CandidatePage::prepare(&doc, page, CROP, &mut PreparationBudget::default()).is_none()
+            CandidatePage::prepare(&doc, page, CROP, 0, &mut PreparationBudget::default())
+                .is_none()
         );
     }
 
@@ -884,7 +913,7 @@ mod tests {
             };
             stream.dict.set(key, value);
             assert!(
-                CandidatePage::prepare(&doc, page, CROP, &mut PreparationBudget::default())
+                CandidatePage::prepare(&doc, page, CROP, 0, &mut PreparationBudget::default())
                     .is_none()
             );
         }

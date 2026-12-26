@@ -565,6 +565,12 @@ For the illustrated sample, verify that each inline picture has an internal
 relationship to a new PNG. Check color, orientation and reading order after
 a Writer round trip and a cell edit. Cropped and overlapping artwork must
 stay out of the package.
+
+Use the rotated sample to check these cases at all four quarter turns
+with an offset crop. Verify the four corners of each picture, column
+order, and the edited table values in Writer. Sideways text should
+still export as paragraphs.
+
 Set `NINEHUNDREDPDF_REQUIRE_DOCX_READER=1` with the
 native command above to require this locally. The check looks for
 `libreoffice` or `soffice` on the executable search path.
