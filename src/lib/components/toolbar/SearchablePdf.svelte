@@ -28,6 +28,7 @@
   let installed = $state<string[]>([])
   let selected = $state<string[]>([])
   let pages = $state('')
+  let mixedPages = $state(false)
   let error = $state('')
   let progress = $state<{ completedPages: number; totalPages: number } | null>(null)
   let activeJob: string | null = null
@@ -150,6 +151,7 @@
   async function saveCopy(): Promise<void> {
     if (!canSave || !current()) return
     error = ''
+    const allowMixedPages = mixedPages
     phase = 'choosing'
     try {
       const outputPath = await save({
@@ -198,6 +200,7 @@
         language,
         pageSegmentationMode: null,
         outputPath,
+        ...(allowMixedPages ? { mixedPages: true } : {}),
       })
       if (closed) return
       activeJob = null
@@ -282,6 +285,20 @@
       {#if invalidPages}
         <p role="alert">{t('toolbar.ocr.errorPagesList')}</p>
       {/if}
+      <div class="mixed-pages">
+        <label for="ocr-mixed-pages">
+          <input
+            id="ocr-mixed-pages"
+            type="checkbox"
+            bind:checked={mixedPages}
+            onchange={() => (error = '')}
+            aria-describedby="ocr-mixed-pages-help"
+            disabled={phase !== 'ready'}
+          />
+          {t('toolbar.ocr.mixedPages')}
+        </label>
+        <p id="ocr-mixed-pages-help">{t('toolbar.ocr.mixedPagesHelp')}</p>
+      </div>
     {/if}
     {#if error}
       <p role="alert">{error}</p>
@@ -374,6 +391,18 @@
   span,
   #ocr-pages-help {
     color: var(--text-secondary);
+  }
+
+  .mixed-pages label {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+    cursor: pointer;
+  }
+
+  #ocr-mixed-pages-help {
+    color: var(--text-secondary);
+    margin-top: var(--space-1);
   }
 
   .form-input,

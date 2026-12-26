@@ -10,6 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Recognize scanned content on selected pages with existing text. An
+  optional mask keeps selectable headers and page numbers out of the
+  recognition image. Whole-page skipping remains the default.
 - Check saved files against PDF/A-2b offline using an optional, pinned
   veraPDF installation. Create separate image-only copies of supported PDFs
   with explicit confirmation and independent validation before saving.
@@ -60,7 +63,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Compatibility
 
 - Rebuild the desktop backend and frontend together. The command, PDF and
-  localization contracts now use revisions 6, 7 and 7. The runtime protocol
+  localization contracts now use revisions 7, 8 and 8. The runtime protocol
   remains at 1. Earlier desktop manifests are rejected. The new font path
   and object identifier fields are optional.
 

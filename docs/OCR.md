@@ -5,6 +5,23 @@ font used for searchable PDF text. The application runs recognition locally.
 It never downloads language files. Development builds use an installed
 Tesseract and its own language data.
 
+## Scans with existing text
+
+In **OCR → Save searchable PDF**, choose **Recognize scans on pages with text**
+if selected pages contain a scanned image and selectable text. For example,
+a report might have a selectable page number above a scanned invoice.
+The default setting skips a whole page if it has selectable text.
+
+With the option enabled, existing letters and their immediate surroundings
+are masked only in the recognition image. The searchable copy keeps the
+original page artwork and text. Check the result, especially where text is
+close together. Leave the option off for pages with a complete text layer.
+If no additional text is found, the app leaves the destination unchanged.
+Mixed-page recognition stops if text bounds are unreliable, for example
+with outlined letters, or if a page exceeds the masking limits of 32,768
+characters or 64 million pixel writes. Try a smaller page selection or
+disable the option on these pages.
+
 ## Add a language
 
 1. Get a trusted Tesseract 5 LSTM model, for example

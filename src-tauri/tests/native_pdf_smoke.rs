@@ -35,6 +35,8 @@ mod duplicate_forms;
 mod encryption;
 #[path = "native_pdf_smoke/form_thumbnails.rs"]
 mod form_thumbnails;
+#[path = "native_pdf_smoke/mixed_page_ocr.rs"]
+mod mixed_page_ocr;
 #[path = "native_pdf_smoke/office_workflow.rs"]
 mod office_workflow;
 #[path = "native_pdf_smoke/output_safety.rs"]
@@ -2314,7 +2316,8 @@ fn run_ocr_smoke(state: tauri::State<'_, AppState>, zero_text_path: &Path, dir: 
     // Ubuntu CI provisions the English model. Other builds can test without OCR installed.
     if has_english {
         run_image_only_ocr(state.clone(), dir);
-        searchable_ocr::run(state, dir, &availability.languages);
+        searchable_ocr::run(state.clone(), dir, &availability.languages);
+        mixed_page_ocr::run(state, dir);
     } else if std::env::var_os("NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR").is_some() {
         panic!("Expected Tesseract with English data");
     }

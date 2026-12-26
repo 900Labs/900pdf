@@ -927,3 +927,28 @@ it('validates PDF/A results at each command boundary', () => {
     expect(PDF_COMMAND_SCHEMAS.check_pdfa.result({ ...checked, status, pageCount: 0 })).toBe(true)
   }
 })
+
+it('accepts only a boolean optional mixed-page OCR flag', () => {
+  const request = {
+    docId: 'document',
+    pageIndices: [0, 2],
+    language: 'eng',
+    pageSegmentationMode: null,
+    outputPath: 'searchable.pdf',
+  }
+  expect(PDF_COMMAND_SCHEMAS.export_ocr_searchable_pdf.args(request)).toBe(true)
+  expect(PDF_COMMAND_SCHEMAS.export_ocr_searchable_pdf.args({ ...request, mixedPages: true })).toBe(
+    true
+  )
+  expect(
+    PDF_COMMAND_SCHEMAS.export_ocr_searchable_pdf.args({ ...request, mixedPages: false })
+  ).toBe(true)
+  for (const mixedPages of [null, 1, 'true', [], {}]) {
+    expect(PDF_COMMAND_SCHEMAS.export_ocr_searchable_pdf.args({ ...request, mixedPages })).toBe(
+      false
+    )
+  }
+  expect(PDF_COMMAND_SCHEMAS.export_ocr_searchable_pdf.args({ ...request, unknown: true })).toBe(
+    false
+  )
+})

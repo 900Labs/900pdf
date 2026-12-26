@@ -136,8 +136,8 @@ async function openSample(
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 6,
-                  pdfContractVersion: 7,
+                  commandContractVersion: 7,
+                  pdfContractVersion: 8,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
@@ -310,6 +310,7 @@ test('saves a searchable copy with multiple languages and a page selection', asy
   await expect
     .poll(() => calls(page, 'export_ocr_searchable_pdf'))
     .toMatchObject([{ docId: id, outputPath, language: 'eng+fra', pageIndices: [0] }])
+  expect((await calls(page, 'export_ocr_searchable_pdf'))?.[0]).not.toHaveProperty('mixedPages')
   await expect(page.getByText('Searchable PDF saved.', { exact: true })).toBeVisible()
 })
 
@@ -359,6 +360,8 @@ test('a document that already has text does not get a false save confirmation', 
     .toMatchObject([{ docId: id, pageIndices: null, language: 'eng' }])
   await expect(page.getByText('No new text was found.')).toBeVisible()
   await expect(page.getByText('Searchable PDF saved.', { exact: true })).toHaveCount(0)
+  await dialog.getByRole('checkbox', { name: 'Recognize scans on pages with text' }).check()
+  await expect(page.getByText('No new text was found.')).toHaveCount(0)
 })
 
 for (const [action, command] of [
@@ -1016,4 +1019,77 @@ test('does not export PDF/A after the source changes while the save picker is op
   )
   expect(await calls(page, 'export_pdfa')).toHaveLength(0)
   await expect(page.getByText('PDF/A-2b copy saved after independent validation.')).toHaveCount(0)
+})
+
+test('opt-in processes mixed-content pages only when explicitly selected', async ({ page }) => {
+  const outputPath = 'searchable.pdf'
+  await page.setViewportSize({ width: 800, height: 500 })
+  await openSample(page, outputPath, {
+    inspect_ocr_availability: engine,
+    export_ocr_searchable_pdf: { outputPath, supported: true, reason: 'Text added.' },
+  })
+  const dialog = await openOcrDialog(page)
+  const mixed = dialog.getByRole('checkbox', { name: 'Recognize scans on pages with text' })
+  await expect(mixed).toHaveAccessibleDescription(
+    'Existing text is masked only during recognition. Nearby words may be missed. Review the result.'
+  )
+  await expect(mixed).not.toBeChecked()
+  await mixed.focus()
+  await mixed.press('Space')
+  await expect(mixed).toBeChecked()
+  await dialog.getByRole('textbox', { name: /pages/i }).fill('1')
+  await dialog.getByRole('button', { name: 'Save copy' }).click()
+  await expect
+    .poll(() => calls(page, 'export_ocr_searchable_pdf'))
+    .toMatchObject([{ docId: id, outputPath, pageIndices: [0], mixedPages: true }])
+  await expect(page.getByText('Searchable PDF saved.', { exact: true })).toBeVisible()
+  const reopened = await openOcrDialog(page)
+  await expect(
+    reopened.getByRole('checkbox', { name: 'Recognize scans on pages with text' })
+  ).not.toBeChecked()
+})
+
+test('canceling mixed-page OCR preserves no output and resets the opt-in on reopen', async ({
+  page,
+}) => {
+  await openSample(page, 'searchable.pdf', {
+    inspect_ocr_availability: engine,
+    export_ocr_searchable_pdf: 'pending',
+  })
+  const dialog = await openOcrDialog(page)
+  await dialog.getByRole('checkbox', { name: 'Recognize scans on pages with text' }).check()
+  await dialog.getByRole('button', { name: 'Save copy' }).click()
+  await expect(dialog.getByText('4 / 12', { exact: true })).toBeVisible()
+  await expect(
+    dialog.getByRole('checkbox', { name: 'Recognize scans on pages with text' })
+  ).toBeDisabled()
+  const request = (await calls(page, 'export_ocr_searchable_pdf'))?.[0]
+  expect(request).toMatchObject({ docId: id, mixedPages: true })
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(await calls(page, 'cancel_ocr_searchable_pdf')).toEqual([{ jobId: request?.jobId }])
+  await expect(page.getByText('Searchable PDF saved.', { exact: true })).toHaveCount(0)
+  const reopened = await openOcrDialog(page)
+  await expect(
+    reopened.getByRole('checkbox', { name: 'Recognize scans on pages with text' })
+  ).not.toBeChecked()
+})
+
+test('canceling the save picker keeps mixed-page OCR idle and reopening resets the option', async ({
+  page,
+}) => {
+  await openSample(page, null, { inspect_ocr_availability: engine })
+  const dialog = await openOcrDialog(page)
+  await dialog.getByRole('checkbox', { name: 'Recognize scans on pages with text' }).check()
+  await dialog.getByRole('button', { name: 'Save copy' }).click()
+  await expect.poll(() => calls(page, 'plugin:dialog|save')).toHaveLength(1)
+  await expect(
+    dialog.getByRole('checkbox', { name: 'Recognize scans on pages with text' })
+  ).toBeChecked()
+  expect(await calls(page, 'export_ocr_searchable_pdf')).toHaveLength(0)
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  const reopened = await openOcrDialog(page)
+  await expect(
+    reopened.getByRole('checkbox', { name: 'Recognize scans on pages with text' })
+  ).not.toBeChecked()
 })

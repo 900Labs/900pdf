@@ -568,6 +568,8 @@ export const TRANSLATION_KEYS = [
   'toolbar.ocr.exportedOcrText',
   'toolbar.ocr.installedLanguages',
   'toolbar.ocr.languagesNotListed',
+  'toolbar.ocr.mixedPages',
+  'toolbar.ocr.mixedPagesHelp',
   'toolbar.ocr.noLanguages',
   'toolbar.ocr.pagesHelp',
   'toolbar.ocr.promptDpi',

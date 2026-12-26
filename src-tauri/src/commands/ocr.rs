@@ -116,6 +116,13 @@ pub struct OcrSearchablePdfResult {
     pub canceled: bool,
 }
 
+#[derive(Default)]
+pub struct SearchablePdfOptions<'a> {
+    /// Recognize selected pages after masking their existing selectable text.
+    pub mixed_pages: bool,
+    pub job: Option<&'a SearchablePdfJob<'a>>,
+}
+
 pub(crate) struct OcrTextExportOptions<'a> {
     pub page_indices: Option<&'a [u32]>,
     pub language: Option<&'a str>,
@@ -341,14 +348,14 @@ pub fn export_ocr_searchable_pdf(
     page_segmentation_mode: Option<u8>,
     output_path: Option<String>,
 ) -> AppResult<OcrSearchablePdfResult> {
-    export_searchable_pdf(
+    export_ocr_searchable_pdf_with_options(
         state,
         doc_id,
         page_indices,
         language,
         page_segmentation_mode,
         output_path,
-        None,
+        SearchablePdfOptions::default(),
     )
 }
 
@@ -361,26 +368,30 @@ pub fn export_ocr_searchable_pdf_with_job(
     output_path: Option<String>,
     job: &SearchablePdfJob<'_>,
 ) -> AppResult<OcrSearchablePdfResult> {
-    export_searchable_pdf(
+    export_ocr_searchable_pdf_with_options(
         state,
         doc_id,
         page_indices,
         language,
         page_segmentation_mode,
         output_path,
-        Some(job),
+        SearchablePdfOptions {
+            job: Some(job),
+            ..SearchablePdfOptions::default()
+        },
     )
 }
 
-fn export_searchable_pdf(
+pub fn export_ocr_searchable_pdf_with_options(
     state: tauri::State<'_, AppState>,
     doc_id: String,
     page_indices: Option<Vec<u32>>,
     language: Option<String>,
     page_segmentation_mode: Option<u8>,
     output_path: Option<String>,
-    job: Option<&SearchablePdfJob<'_>>,
+    export_options: SearchablePdfOptions<'_>,
 ) -> AppResult<OcrSearchablePdfResult> {
+    let job = export_options.job;
     let result = (|| {
         if let Some(job) = job {
             job.check()?;
@@ -393,7 +404,7 @@ fn export_searchable_pdf(
             page_indices.as_deref(),
             &options,
             output_path,
-            job,
+            export_options,
         )
     })();
     if job.is_some_and(SearchablePdfJob::finish) {
@@ -426,6 +437,7 @@ pub(crate) mod ipc {
     }
 
     #[tauri::command]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn export_ocr_searchable_pdf(
         app: tauri::AppHandle,
         doc_id: String,
@@ -434,6 +446,7 @@ pub(crate) mod ipc {
         page_segmentation_mode: Option<u8>,
         output_path: Option<String>,
         job_id: Option<String>,
+        mixed_pages: Option<bool>,
     ) -> AppResult<OcrSearchablePdfResult> {
         tauri::async_runtime::spawn_blocking(move || {
             let job = job_id
@@ -452,14 +465,17 @@ pub(crate) mod ipc {
                     })
                 })
                 .transpose()?;
-            export_searchable_pdf(
+            export_ocr_searchable_pdf_with_options(
                 app.state(),
                 doc_id,
                 page_indices,
                 language,
                 page_segmentation_mode,
                 output_path,
-                job.as_ref(),
+                SearchablePdfOptions {
+                    mixed_pages: mixed_pages.unwrap_or_default(),
+                    job: job.as_ref(),
+                },
             )
         })
         .await

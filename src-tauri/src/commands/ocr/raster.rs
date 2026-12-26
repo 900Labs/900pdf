@@ -7,11 +7,14 @@ use pdfium_render::prelude::{PdfBitmapFormat, PdfRenderConfig};
 use crate::pdf_engine::{geometry::PageGeometry, DocumentHandle};
 use crate::utils::error::{AppError, AppResult};
 
+mod mask;
+
 pub(super) fn render_searchable_page(
     handle: &DocumentHandle,
     index: u32,
     dpi: f32,
     png: &Path,
+    mask_existing_text: bool,
 ) -> AppResult<PageGeometry> {
     let (geometry, image) = handle.with_document(move |document| {
         let page = document.pages().get(index as u16)?;
@@ -26,11 +29,14 @@ pub(super) fn render_searchable_page(
             .use_grayscale_rendering(true)
             .limit_render_image_cache_size(true);
         let bitmap = page.render_with_config(&config)?;
-        let image = compact_gray_rows(
+        let mut image = compact_gray_rows(
             bitmap.as_raw_bytes(),
             bitmap.width() as u32,
             bitmap.height() as u32,
         )?;
+        if mask_existing_text {
+            mask::apply(&page, &geometry, &mut image)?;
+        }
         Ok((geometry, image))
     })?;
     image.save(png).map_err(|error| {

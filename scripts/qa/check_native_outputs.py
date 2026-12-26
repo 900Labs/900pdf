@@ -261,6 +261,52 @@ def check_password_copies(directory):
     print("Poppler verified three AES-256 copies, permissions, text and pixels through password removal")
 
 
+def check_mixed_page_ocr(directory):
+    def load(kind):
+        path = directory / f"ocr-mixed-opt-in-{kind}.pdf"
+        xml = ET.fromstring(poppler("pdftotext", "-cropbox", "-bbox", path, "-"))
+        pages = xml.findall(".//{*}page")
+        require(len(pages) == 5, "Mixed OCR changed the page count")
+        return path, pages
+
+    source, first, second = (load(kind) for kind in ("source", "copy", "second"))
+    labels = ["NATIVE", "HEADING", "NATIVE", "FOOTER"]
+    phrase = ["OFFLINE", "READING", "TEST"]
+    for index in range(5):
+        number = index + 1
+        original = raster(source[0], number)
+        require(original[:2] == (400, 230), "Unexpected mixed scan crop")
+        ink = color_positions(original, lambda r, g, b: max(r, g, b) < 100)
+        prior = None
+        for (path, pages), recognized in ((source, False), (first, number < 5), (second, True)):
+            require(raster(path, number) == original,
+                    f"Mixed OCR changed visible pixels on page {number}")
+            words = pages[index].findall(".//{*}word")
+            expected = labels + (phrase if recognized else [])
+            require(sorted(w.text for w in words) == sorted(expected),
+                    f"Duplicate, missing or unexpected text on mixed page {number}")
+            positions = []
+            for word in words:
+                bounds = tuple(float(word.attrib[k]) for k in ("xMin", "yMin", "xMax", "yMax"))
+                if word.text in labels:
+                    positions.append((word.text, bounds))
+                else:
+                    left, top, right, bottom = bounds
+                    # Distinguish the three words on the scan from the selectable
+                    # heading and footer and from each other, even on rotated pages.
+                    x = {"OFFLINE": 122, "READING": 232, "TEST": 330}[word.text]
+                    require(abs((left + right) / 2 - x) <= 16 and 100 <= (top + bottom) / 2 <= 124,
+                            f"Wrong mixed OCR word position on page {number}")
+                    require(30 <= right - left <= 120 and 8 <= bottom - top <= 35,
+                            f"Unexpected mixed OCR word size on page {number}")
+                    overlap = sum(left <= x <= right and top <= y <= bottom for x, y in ink)
+                    require(overlap > 100, f"Misplaced searchable word on mixed page {number}")
+            if prior is not None:
+                require(prior == sorted(positions), "Mixed OCR moved existing text")
+            prior = sorted(positions)
+    print("Poppler verified mixed OCR selection, text positions, unchanged pixels and repeat export")
+
+
 def check_searchable_ocr(directory):
     source = directory / "ocr-mixed.pdf"
     copy = directory / "ocr-searchable.pdf"
@@ -296,6 +342,7 @@ def check_searchable_ocr(directory):
                 overlap = sum(left <= x <= right and top <= y <= bottom for x, y in ink)
                 require(overlap > 100, f"OCR word {word.text!r} off the scan on page {number}")
     print("Poppler checked searchable text, OCR word placement, page geometry and identical visible pixels")
+    check_mixed_page_ocr(directory)
 
 
 def check_scan_marker(page, number):

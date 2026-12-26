@@ -24,7 +24,9 @@ A school may need to print one page of a workbook. A small business may need to 
 | Protect | Set or change PDF passwords and choose whether readers may print, copy or modify a document. Save a separate protected or unprotected copy. |
 | Print | Choose page ranges and scaling, then print through your system dialog. Cancel while pages are being prepared. |
 
-Production builds include **Tesseract** and English for offline recognition. You can [add other languages](./docs/OCR.md) locally. Development builds use a system installation of Tesseract with PDF support. Use **OCR → Save searchable PDF** to select one or more installed languages and, optionally, a page range. The new copy keeps every page and adds invisible text to recognized scans. Pages that already contain selectable text are skipped. You can also export plain text.
+Production builds include **Tesseract** and English for offline recognition. You can [add other languages](./docs/OCR.md) locally. Development builds use a system installation of Tesseract with PDF support. Use **OCR → Save searchable PDF** to select one or more installed languages and, optionally, a page range. The new copy keeps every page and adds invisible text to recognized scans. Pages with selectable text are skipped by default. You can also export plain text.
+
+For a scan with a selectable header or page number, choose **Recognize scans on pages with text**. The app masks existing text in a temporary image before recognition. The original page remains visible in the copy. Review words close to existing text because the mask can hide part of a nearby word.
 
 Watch the page counter while the copy is prepared. Choose **Cancel** to stop before the new file is put in place. If cancellation succeeds, an existing destination stays intact. The original PDF still needs to fit in memory. Review the result before relying on it. Recognition can misread words, and no copy is written if OCR finds no new text. Use an unencrypted PDF and apply any pending redactions first.
 

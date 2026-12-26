@@ -79,6 +79,7 @@ describe('api protocol handshake', () => {
   })
 
   it.each([
+    { commandContractVersion: 6, pdfContractVersion: 7 },
     { commandContractVersion: 5, pdfContractVersion: 6 },
     { commandContractVersion: 4, pdfContractVersion: 5 },
     { commandContractVersion: 3, pdfContractVersion: 4 },

@@ -500,7 +500,7 @@ export const PDF_COMMAND_SCHEMAS = {
           pageSegmentationMode: isNullableNumber,
           outputPath: isNullableString,
         },
-        { jobId: isString }
+        { jobId: isString, mixedPages: isBoolean }
       ),
     isOcrSearchablePdfResult
   ),

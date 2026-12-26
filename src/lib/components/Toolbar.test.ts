@@ -692,7 +692,7 @@ describe('Toolbar searchable PDF', () => {
   it('exports selected pages and installed languages to a separate copy', async () => {
     const component = await openDialog()
     const languages = [
-      ...document.querySelectorAll<HTMLInputElement>('dialog input[type=checkbox]'),
+      ...document.querySelectorAll<HTMLInputElement>('dialog .languages input[type=checkbox]'),
     ]
     expect(languages.map(item => item.value)).toEqual(['eng', 'fra'])
     expect(languages[0].checked).toBe(true)
@@ -718,6 +718,81 @@ describe('Toolbar searchable PDF', () => {
     await unmount(component)
   })
 
+  it('keeps mixed-page recognition opt-in, explains its limits and resets after reopening', async () => {
+    let finish!: (value: unknown) => void
+    pdfApiMocks.exportOcrSearchablePdf.mockReturnValueOnce(
+      new Promise(resolve => (finish = resolve))
+    )
+    const component = await openDialog()
+    const mixed = document.querySelector<HTMLInputElement>('#ocr-mixed-pages')!
+    expect(mixed.checked).toBe(false)
+    expect(mixed.getAttribute('aria-describedby')).toBe('ocr-mixed-pages-help')
+    expect(document.querySelector('#ocr-mixed-pages-help')?.textContent).toBe(
+      'toolbar.ocr.mixedPagesHelp'
+    )
+    mixed.click()
+    await tick()
+    findButton('toolbar.ocr.saveCopy').click()
+    await flushPromises()
+    expect(pdfApiMocks.exportOcrSearchablePdf).toHaveBeenCalledWith(
+      expect.objectContaining({ mixedPages: true })
+    )
+    expect(mixed.disabled).toBe(true)
+    findButton('dialog.cancel').click()
+    await flushPromises()
+    expect(pdfApiMocks.cancelOcrSearchablePdf).toHaveBeenCalledOnce()
+    finish({ supported: true, outputPath: null, reason: 'Canceled', canceled: true })
+    await flushPromises()
+    expect(document.querySelector('dialog')).toBeNull()
+    findButton('toolbar.ocr.saveSearchable').click()
+    await flushPromises()
+    expect(document.querySelector<HTMLInputElement>('#ocr-mixed-pages')?.checked).toBe(false)
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('preserves the option after canceling the picker and omits it when switched off', async () => {
+    const component = await openDialog()
+    const mixed = document.querySelector<HTMLInputElement>('#ocr-mixed-pages')!
+    mixed.click()
+    await tick()
+    saveDialogMock.mockResolvedValueOnce(null)
+    findButton('toolbar.ocr.saveCopy').click()
+    await flushPromises()
+    expect(mixed.checked).toBe(true)
+    expect(pdfApiMocks.exportOcrSearchablePdf).not.toHaveBeenCalled()
+    mixed.click()
+    await tick()
+    findButton('toolbar.ocr.saveCopy').click()
+    await flushPromises()
+    expect(pdfApiMocks.exportOcrSearchablePdf).toHaveBeenCalledOnce()
+    expect(pdfApiMocks.exportOcrSearchablePdf.mock.calls[0][0]).not.toHaveProperty('mixedPages')
+    await unmount(component)
+  })
+
+  it('locks the selected mode while choosing the destination and uses the original choice', async () => {
+    let finishPicker!: (value: string | null) => void
+    saveDialogMock.mockReturnValueOnce(new Promise(resolve => (finishPicker = resolve)))
+    const component = await openDialog()
+    const mixed = document.querySelector<HTMLInputElement>('#ocr-mixed-pages')!
+    expect(document.querySelector('label[for="ocr-mixed-pages"]')?.textContent).toContain(
+      'toolbar.ocr.mixedPages'
+    )
+    mixed.click()
+    await tick()
+    findButton('toolbar.ocr.saveCopy').click()
+    await flushPromises()
+    expect(mixed.disabled).toBe(true)
+    mixed.checked = false
+    mixed.dispatchEvent(new Event('change', { bubbles: true }))
+    finishPicker('copy.pdf')
+    await flushPromises()
+    expect(pdfApiMocks.exportOcrSearchablePdf).toHaveBeenCalledWith(
+      expect.objectContaining({ mixedPages: true })
+    )
+    await unmount(component)
+  })
+
   it('defaults to the first installed language when English is missing and reports no work', async () => {
     pdfApiMocks.inspectOcrAvailability.mockResolvedValueOnce({
       supported: true,
@@ -736,6 +811,27 @@ describe('Toolbar searchable PDF', () => {
     )
     expect(document.querySelector('dialog [role=alert]')?.textContent).toBe('Existing text')
     expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('clears a no-work message when enabling mixed-page recognition', async () => {
+    pdfApiMocks.exportOcrSearchablePdf.mockResolvedValueOnce({
+      supported: true,
+      outputPath: null,
+      reason: 'Existing text',
+    })
+    const component = await openDialog()
+    findButton('toolbar.ocr.saveCopy').click()
+    await flushPromises()
+    expect(document.querySelector('dialog [role=alert]')?.textContent).toBe('Existing text')
+    document.querySelector<HTMLInputElement>('#ocr-mixed-pages')!.click()
+    await tick()
+    expect(document.querySelector('dialog [role=alert]')).toBeNull()
+    findButton('toolbar.ocr.saveCopy').click()
+    await flushPromises()
+    expect(pdfApiMocks.exportOcrSearchablePdf).toHaveBeenLastCalledWith(
+      expect.objectContaining({ mixedPages: true })
+    )
     await unmount(component)
   })
 
@@ -779,9 +875,12 @@ describe('Toolbar searchable PDF', () => {
     })
     const component = await openDialog()
     const saveCopy = findButton('toolbar.ocr.saveCopy')
+    document.querySelector<HTMLInputElement>('#ocr-mixed-pages')!.click()
+    await tick()
     saveCopy.click()
     await flushPromises()
     expect(saveCopy.disabled).toBe(false)
+    expect(document.querySelector<HTMLInputElement>('#ocr-mixed-pages')?.checked).toBe(true)
     saveCopy.click()
     await flushPromises()
     expect(pdfApiMocks.exportOcrSearchablePdf).not.toHaveBeenCalled()
