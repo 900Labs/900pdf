@@ -38,8 +38,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::commands::annotation_export::{page_rotation, visible_page_box};
 use crate::commands::file::{
-    get_open_document, lock_document_file_operation, replace_reordered_document, DocumentInfo,
-    PendingOutput,
+    ensure_source_unchanged, get_open_document, lock_document_file_operation,
+    replace_reordered_document, DocumentInfo, PendingOutput,
 };
 use crate::commands::output_safety::{
     check_open_outputs, check_outputs, publish_no_clobber, resolve_output, same_file,
@@ -50,6 +50,7 @@ use crate::commands::path_validation::{
 use crate::commands::pdf_write::{
     load_open_pdf, load_open_unencrypted_pdf_for_write, load_unencrypted_pdf_for_write,
 };
+use crate::commands::signed_source;
 use crate::pdf_engine::renderer::document_id_from_file;
 use crate::pdf_engine::DocumentHandle;
 use crate::utils::base64::decode_standard;
@@ -722,7 +723,7 @@ pub fn rotate_pages(
     Ok(())
 }
 
-/// Reorders the pages of a document and writes the result to a new file.
+/// Reorders an unsigned original or saves a reordered copy of a signed PDF.
 ///
 /// `new_order` must be a permutation of `[0, page_count)` with no duplicates
 /// or missing indices.
@@ -732,8 +733,8 @@ pub fn rotate_pages(
 /// - `state`       — Shared application state.
 /// - `doc_id`      — UUID string of the open document.
 /// - `new_order`   — New page order as a list of zero-based page indices from
-///                   the **original** document.  Example: `[2, 0, 1]` moves
-///                   the third page to the front.
+///   the original document. For example, `[2, 0, 1]` moves the third page
+///   to the front.
 /// - `output_path` — Path for the reordered output PDF.
 ///
 /// # Errors
@@ -742,12 +743,21 @@ pub fn rotate_pages(
 /// - [`AppError::NotFound`]     — `doc_id` is not loaded.
 /// - [`AppError::FileSystem`]   — Output directory does not exist.
 /// - [`AppError::PdfEngine`]    — pdfium error.
-#[tauri::command]
 pub fn reorder_pages(
     state: tauri::State<'_, AppState>,
     doc_id: String,
     new_order: Vec<u32>,
     output_path: String,
+) -> AppResult<Option<DocumentInfo>> {
+    reorder_pages_with_options(state, doc_id, new_order, output_path, false)
+}
+
+pub fn reorder_pages_with_options(
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    new_order: Vec<u32>,
+    output_path: String,
+    acknowledge_signature_invalidation: bool,
 ) -> AppResult<Option<DocumentInfo>> {
     let _file_guard = lock_document_file_operation()?;
     let output_file = resolve_output(Path::new(&output_path))?;
@@ -782,29 +792,50 @@ pub fn reorder_pages(
         seen[idx as usize] = true;
     }
 
-    let index_map: Vec<Option<usize>> = new_order.iter().map(|idx| Some(*idx as usize)).collect();
+    let source_path = Path::new(&handle.path);
+    let signed = signed_source::check_saved_source(&handle)?;
+    require_reorder_permission(
+        source_path,
+        &output_file,
+        signed,
+        acknowledge_signature_invalidation,
+    )?;
 
-    let selected_pages = new_order
-        .iter()
-        .map(|page_index| page_index + 1)
-        .collect::<Vec<_>>();
-    let selection = LopdfPageSelection {
-        source: LopdfSource::Open(&handle),
-        pages: Some(selected_pages),
+    let pending = if source_path == output_file {
+        None
+    } else {
+        check_open_outputs(&state, std::slice::from_ref(&output_file))?;
+        Some(PendingOutput::capture(&output_file)?)
     };
-    let updated = if Path::new(&handle.path) == output_file {
-        let (mut document, _) = prepare_lopdf_page_selection(&[selection])?.into_pdf()?;
+
+    let mut reordered = PageDocument::new();
+    let source = reordered.add_source(LopdfSource::Open(&handle))?;
+    for &page_index in &new_order {
+        reordered.push_page(source, page_index + 1)?;
+    }
+    let (mut document, _) = reordered.into_pdf()?;
+    let write = |staging: &Path| write_lopdf_document(&mut document, staging, &output_file);
+    let updated = if let Some(pending) = pending {
+        pending.stage(write)?.install(|| {
+            require_current_reorder_source(source_path, handle.content_id)?;
+            require_reorder_permission(
+                source_path,
+                &output_file,
+                signed,
+                acknowledge_signature_invalidation,
+            )
+        })?;
+        None
+    } else {
+        let index_map: Vec<Option<usize>> =
+            new_order.iter().map(|idx| Some(*idx as usize)).collect();
         Some(replace_reordered_document(
             &state,
             &handle,
             &output_file,
             &index_map,
-            |staging| write_lopdf_document(&mut document, staging, &output_file),
+            write,
         )?)
-    } else {
-        check_open_outputs(&state, std::slice::from_ref(&output_file))?;
-        save_lopdf_page_selection(&[selection], &output_file)?;
-        None
     };
 
     log::info!(
@@ -1251,7 +1282,24 @@ pub fn replace_direct_text_with_font(
 }
 
 pub(crate) mod ipc {
-    use super::{AppResult, AppState, DirectEditBounds, DirectTextEditResult};
+    use super::{AppResult, AppState, DirectEditBounds, DirectTextEditResult, DocumentInfo};
+
+    #[tauri::command]
+    pub(crate) fn reorder_pages(
+        state: tauri::State<'_, AppState>,
+        doc_id: String,
+        new_order: Vec<u32>,
+        output_path: String,
+        acknowledge_signature_invalidation: Option<bool>,
+    ) -> AppResult<Option<DocumentInfo>> {
+        super::reorder_pages_with_options(
+            state,
+            doc_id,
+            new_order,
+            output_path,
+            acknowledge_signature_invalidation.unwrap_or(false),
+        )
+    }
 
     #[allow(clippy::too_many_arguments)]
     #[tauri::command(async)]
@@ -1349,6 +1397,28 @@ fn open_document_with_page_count(
     let handle = get_open_document(state, doc_id)?;
     let total_pages = handle.page_count()?;
     Ok((handle, total_pages))
+}
+
+fn require_reorder_permission(
+    source_path: &Path,
+    output_path: &Path,
+    signed: bool,
+    acknowledged: bool,
+) -> AppResult<()> {
+    let preserves_original = !same_file(source_path, output_path)?;
+    signed_source::require_rewrite_permission(signed, preserves_original, acknowledged)
+}
+
+fn require_current_reorder_source(source_path: &Path, content_id: uuid::Uuid) -> AppResult<()> {
+    let source_changed = || {
+        AppError::FileSystem(
+            "The open PDF changed or was removed. Close and reopen it before continuing.".into(),
+        )
+    };
+    if !fs::symlink_metadata(source_path).is_ok_and(|metadata| metadata.is_file()) {
+        return Err(source_changed());
+    }
+    ensure_source_unchanged(source_path, content_id).map_err(|_| source_changed())
 }
 
 fn lock_page_edit_destination(
@@ -3266,10 +3336,11 @@ fn validate_split_request(
 mod tests {
     use super::{
         annotation_link_url, apply_crop_margins, apply_direct_content_edits_to_copy,
-        inspect_lopdf_page_objects, validate_contiguous_page_indices, validate_crop_margins,
+        document_id_from_file, inspect_lopdf_page_objects, require_current_reorder_source,
+        require_reorder_permission, validate_contiguous_page_indices, validate_crop_margins,
         validate_merge_request, validate_split_request, CropMargins, DirectEditAddition,
         DirectEditBounds, DirectEditLinkDeletion, DirectEditShapeKind, DirectEditTextStyle,
-        DirectPageObjectKind, LopdfSource, PageRange,
+        DirectPageObjectKind, LopdfSource, PageRange, PendingOutput,
     };
     use crate::utils::error::AppError;
     use lopdf::{dictionary, Document as LopdfDocument, Object as LopdfObject, Stream};
@@ -3368,6 +3439,55 @@ mod tests {
         assert!(
             matches!(result, Err(AppError::FileSystem(message)) if message == "simulated write failure")
         );
+    }
+
+    #[test]
+    fn signed_reorder_requires_acknowledgement_and_rejects_source_aliases() {
+        let directory = temp_path("directory");
+        fs::create_dir(&directory).unwrap();
+        let source = directory.join("source.pdf");
+        let copy = directory.join("copy.pdf");
+        fs::write(&source, b"synthetic signed source").unwrap();
+
+        assert!(require_reorder_permission(&source, &source, false, false).is_ok());
+        assert!(require_reorder_permission(&source, &source, true, true).is_err());
+        assert!(require_reorder_permission(&source, &copy, true, false).is_err());
+        assert!(require_reorder_permission(&source, &copy, true, true).is_ok());
+
+        let hard_link = directory.join("hard-link.pdf");
+        fs::hard_link(&source, &hard_link).unwrap();
+        assert!(require_reorder_permission(&source, &hard_link, true, true).is_err());
+        #[cfg(unix)]
+        {
+            let soft_link = directory.join("soft-link.pdf");
+            std::os::unix::fs::symlink(&source, &soft_link).unwrap();
+            assert!(require_reorder_permission(&source, &soft_link, true, true).is_err());
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn reordered_copy_does_not_publish_when_source_changes_during_staging() {
+        let source = temp_path("pdf");
+        let output = temp_path("pdf");
+        fs::write(&source, b"synthetic original").unwrap();
+        let content_id = document_id_from_file(&source).unwrap();
+
+        let staged = PendingOutput::capture(&output)
+            .unwrap()
+            .stage(|path| {
+                fs::write(path, b"reordered pages")?;
+                fs::write(&source, b"synthetic modified")?;
+                Ok(())
+            })
+            .unwrap();
+
+        assert!(staged
+            .install(|| require_current_reorder_source(&source, content_id))
+            .is_err());
+        assert!(!output.exists());
+        assert_eq!(fs::read(&source).unwrap(), b"synthetic modified");
+        fs::remove_file(source).unwrap();
     }
 
     fn temp_path(extension: &str) -> PathBuf {

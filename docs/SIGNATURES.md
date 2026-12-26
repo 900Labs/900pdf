@@ -4,6 +4,14 @@ Open a saved PDF and choose **Protect → Check digital PDF signatures**. The ch
 
 A name, stamp or image added with **Insert → Sign / initials** is a visible mark. Anyone can put such a mark on a page. This tool checks supported digital signatures already embedded in the PDF. It cannot create a digital signature or establish who signed a document.
 
+## Keep the original signature
+
+The **Possible digital signature** notice warns that editing or rewriting the file could invalidate a signature. The notice works without the optional checker. It can also appear when an earlier revision was signed or when 900PDF cannot rule out a signature. A blank field or a drawn name alone is no proof of signing. Use **Check digital PDF signatures** for a separate integrity check.
+
+- To preserve the signed bytes, use **Save As** without local annotation changes and choose a new file. Reopen the copy and check the signature.
+- To include annotation changes or reorder pages, review the warning before continuing and use a separate destination. You can cancel to leave both files untouched. You cannot replace the signed original in place.
+- Keep the original for verification. A signature graphic or field can still appear in an edited copy even when the signature no longer covers that copy. Other operations that rewrite a PDF can also invalidate signatures.
+
 ## Read the result
 
 Check **Coverage** and **Integrity** together for each entry.

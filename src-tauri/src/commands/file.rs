@@ -28,7 +28,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::io::Seek;
+use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -39,8 +39,9 @@ use crate::commands::output_safety::{publish_no_clobber, resolve_output, same_fi
 use crate::commands::path_validation::validate_pdf_source_path;
 use crate::commands::pdf_write::load_unencrypted_pdf_for_write;
 use crate::commands::policy::enforce_resolved_path_allowed;
-use crate::pdf_engine::renderer::digest_source_file;
-use crate::pdf_engine::{metadata, DocumentHandle};
+use crate::commands::signed_source;
+use crate::pdf_engine::renderer::{digest_source_file, SourceInspector};
+use crate::pdf_engine::{metadata, DocumentHandle, PdfEngine};
 use crate::storage::settings;
 use crate::utils::error::{AppError, AppResult};
 use crate::AppState;
@@ -78,6 +79,9 @@ pub struct DocumentInfo {
 
     /// `true` if the document contains interactive AcroForm fields.
     pub has_forms: bool,
+
+    /// Indicates saved digital signatures that may be affected by a rewrite.
+    pub has_digital_signatures: bool,
 
     /// `true` if the document is password-protected.
     pub is_encrypted: bool,
@@ -193,9 +197,7 @@ pub fn open_file(
     let file_guard = lock_document_file_operation()?;
 
     // ── Open the document ─────────────────────────────────────────────────────
-    let handle = state
-        .engine
-        .open_document(resolved_path, password.as_deref())?;
+    let handle = open_inspected_source(&state.engine, resolved_path, password.as_deref())?;
 
     // Hide only the annotations owned by this local database from the PDFium
     // view: the sidebar renders those records separately. Foreign PDF notes
@@ -237,6 +239,7 @@ pub fn open_file(
     let author = doc_meta.author.clone().unwrap_or_default();
     let file_size = doc_meta.file_size_bytes;
     let has_forms = doc_meta.has_forms;
+    let has_digital_signatures = handle.saved_signature_protection.unwrap_or(false);
     let is_encrypted = doc_meta.is_encrypted;
     let pdf_version = doc_meta.pdf_version.clone();
 
@@ -318,6 +321,7 @@ pub fn open_file(
         file_name,
         file_size,
         has_forms,
+        has_digital_signatures,
         is_encrypted,
         pdf_version,
     })
@@ -359,8 +363,8 @@ pub fn close_document(state: tauri::State<'_, AppState>, doc_id: String) -> AppR
 
 /// Saves the current state of an open document to a new file path.
 ///
-/// This command is used for "Save As" operations.  The document is saved in
-/// standard PDF format at `output_path`, overwriting any existing file.
+/// A clean signed PDF is copied byte for byte to a separate destination.
+/// Use `save_file_with_options` for acknowledged edits to a signed copy.
 ///
 /// # Parameters
 ///
@@ -373,11 +377,19 @@ pub fn close_document(state: tauri::State<'_, AppState>, doc_id: String) -> AppR
 /// - [`AppError::NotFound`]  — `doc_id` is not loaded.
 /// - [`AppError::FileSystem`] — Output directory does not exist or is not writable.
 /// - [`AppError::PdfEngine`]  — pdfium could not serialize the document.
-#[tauri::command]
 pub fn save_file(
     state: tauri::State<'_, AppState>,
     doc_id: String,
     output_path: String,
+) -> AppResult<String> {
+    save_file_with_options(state, doc_id, output_path, false)
+}
+
+pub fn save_file_with_options(
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    output_path: String,
+    acknowledge_signature_invalidation: bool,
 ) -> AppResult<String> {
     let _file_guard = lock_document_file_operation()?;
     // Resolve existing symlinks before replacement so saving through an alias
@@ -385,18 +397,34 @@ pub fn save_file(
     let output = resolve_output(Path::new(&output_path))?;
     enforce_resolved_path_allowed(&state.app_data_dir, &output, "save")?;
     let handle = get_open_document(&state, &doc_id)?;
-    let destination = ExistingDestination::capture(&output)?;
     let source_path = Path::new(&handle.path);
+    enforce_resolved_path_allowed(&state.app_data_dir, source_path, "save source")?;
     let in_place = source_path == output;
-    if in_place {
+    if !in_place {
+        require_separate_save_path(&handle, &output)?;
+    }
+    let destination = ExistingDestination::capture(&output)?;
+    let source_signed = if in_place {
         require_source_identity(destination.as_ref(), handle.content_id)?;
+        // The captured destination is also the source. It already rejects a
+        // signed PDF and binds the inspection to the current file's digest.
+        false
+    } else {
+        match handle.saved_signature_protection {
+            Some(protect) => protect,
+            None => signed_source::check_saved_source(&handle)?,
+        }
+    };
+    let recover_open_snapshot = handle.saved_signature_protection == Some(false);
+    if !in_place {
+        verify_save_source(&handle, recover_open_snapshot)?;
     }
 
     let staging = SaveStagingFile::new(&output)?;
     let staged_path = staging.path.clone();
     let (source_encrypted, page_count) = handle.with_document(move |doc| {
         let source_encrypted = metadata::is_protected(doc);
-        if !source_encrypted {
+        if !source_encrypted && !source_signed {
             doc.save_to_file(&staged_path).map_err(|e| {
                 AppError::FileSystem(format!(
                     "Failed to save document to '{}': {:?}",
@@ -407,10 +435,6 @@ pub fn save_file(
         Ok((source_encrypted, doc.pages().len() as usize))
     })?;
 
-    if source_encrypted {
-        stage_protected_copy(source_path, &staging.path, handle.content_id)?;
-    }
-
     // The source is still open in PDFium. Never truncate the destination until
     // a complete copy has been written and all output processing has succeeded.
     let db = state
@@ -420,13 +444,24 @@ pub fn save_file(
     let content_id = handle.content_id.to_string();
     let annotations = crate::storage::annotations::get_annotations(&db, &content_id, None)?;
     let owned_ids = crate::storage::annotations::get_embedded_annotation_ids(&db, &content_id)?;
-    if source_encrypted {
-        if !annotations.is_empty() || !owned_ids.is_empty() {
-            return Err(AppError::InvalidInput(
-                "Saving local annotations into an encrypted PDF is not supported".to_string(),
-            ));
-        }
-    } else if !annotations.is_empty() || !owned_ids.is_empty() {
+    let has_annotation_edits = !annotations.is_empty() || !owned_ids.is_empty();
+    if source_encrypted && has_annotation_edits {
+        return Err(AppError::InvalidInput(
+            "Saving local annotations into an encrypted PDF is not supported".to_string(),
+        ));
+    }
+    if source_encrypted || source_signed && !has_annotation_edits {
+        stage_exact_copy(source_path, &staging.path, handle.content_id)?;
+    } else if source_signed {
+        signed_source::require_rewrite_permission(true, true, acknowledge_signature_invalidation)?;
+        let staged_path = staging.path.clone();
+        handle.with_document(move |doc| {
+            doc.save_to_file(&staged_path).map_err(|_| {
+                AppError::FileSystem("Could not stage an edited copy of the signed PDF.".into())
+            })
+        })?;
+    }
+    if has_annotation_edits {
         let mut saved = load_unencrypted_pdf_for_write(&staging.path)?;
         crate::commands::annotation_export::embed_local_annotations(
             &mut saved,
@@ -442,11 +477,6 @@ pub fn save_file(
         .write(true)
         .open(&staging.path)?
         .sync_all()?;
-    if !in_place && same_file(source_path, &output)? {
-        return Err(AppError::InvalidInput(
-            "The destination is another link to the source PDF; choose a different output".into(),
-        ));
-    }
     let saved_content_id = if in_place {
         crate::pdf_engine::renderer::document_id_from_file(&staging.path)?
     } else {
@@ -531,6 +561,12 @@ pub fn save_file(
         }
     }
     install_staged_file(&staging.path, &output, destination, backup.as_mut(), || {
+        enforce_resolved_path_allowed(&state.app_data_dir, &output, "save")?;
+        if !in_place {
+            require_separate_save_path(&handle, &output)?;
+            enforce_resolved_path_allowed(&state.app_data_dir, source_path, "save source")?;
+            verify_save_source(&handle, recover_open_snapshot && !source_encrypted)?;
+        }
         Ok(())
     })?;
     if let Some(transaction) = transaction {
@@ -561,6 +597,82 @@ pub fn save_file(
 
     log::info!("Saved document {} to '{}'", doc_id, output.display());
     Ok(new_session_id.to_string())
+}
+
+pub(crate) mod ipc {
+    use tauri::State;
+
+    use crate::utils::error::AppResult;
+    use crate::AppState;
+
+    #[tauri::command]
+    pub(crate) fn save_file(
+        state: State<'_, AppState>,
+        doc_id: String,
+        output_path: String,
+        acknowledge_signature_invalidation: Option<bool>,
+    ) -> AppResult<String> {
+        super::save_file_with_options(
+            state,
+            doc_id,
+            output_path,
+            acknowledge_signature_invalidation.unwrap_or_default(),
+        )
+    }
+}
+
+fn require_separate_save_path(source: &DocumentHandle, output: &Path) -> AppResult<()> {
+    let aliases_original = match source.saved_source_file.as_ref() {
+        Some(opened) => path_names_file(output, &opened.identity)?,
+        None => false,
+    };
+    if aliases_original || same_file(Path::new(&source.path), output)? {
+        return Err(AppError::InvalidInput(
+            "The destination is another link to the source PDF; choose a different output".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn verify_save_source(source: &DocumentHandle, recover_open_snapshot: bool) -> AppResult<()> {
+    let path = Path::new(&source.path);
+    if let Some(opened) = source
+        .saved_source_file
+        .as_ref()
+        .filter(|_| recover_open_snapshot)
+    {
+        if !path_names_file(path, &opened.identity)? {
+            // After an external rename, PDFium still owns the original file.
+            // Check that exact stream on its worker, where seeking a duplicated
+            // descriptor cannot interfere with another PDFium call.
+            let opened = Arc::clone(opened);
+            return source.with_document(move |_| {
+                let mut file = opened.identity.as_file().try_clone()?;
+                let position = file.stream_position()?;
+                file.rewind()?;
+                let observed = digest_source_file(&mut file, Path::new("open PDF"));
+                file.seek(SeekFrom::Start(position))?;
+                if observed? != opened.content_id {
+                    return Err(AppError::FileSystem(
+                        "The original open PDF stream changed. Reopen it before saving.".into(),
+                    ));
+                }
+                Ok(())
+            });
+        }
+    }
+    ensure_source_unchanged(path, source.content_id)
+}
+
+fn path_names_file(path: &Path, identity: &same_file::Handle) -> AppResult<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(&same_file::Handle::from_path(path)? == identity),
+        Ok(_) => Err(AppError::FileSystem(
+            "The selected PDF path changed while saving.".into(),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Pin the resolved destination before extracting, rendering or editing pages.
@@ -718,10 +830,8 @@ pub(crate) fn replace_reordered_document(
     // ReplaceFileW opens the staged replacement exclusively. Open it for PDFium
     // only after it has moved into place, with the original file still recoverable.
     let reopened = (|| {
-        let mut replacement = state
-            .engine
-            .open_document(output_path, None)
-            .map_err(|error| {
+        let mut replacement =
+            open_inspected_source(&state.engine, output_path, None).map_err(|error| {
                 AppError::PdfEngine(format!("Could not reopen the reordered PDF: {error}"))
             })?;
         if replacement.content_id != staged_id {
@@ -763,6 +873,7 @@ pub(crate) fn replace_reordered_document(
             file_name: file_name.to_owned(),
             file_size: doc_meta.file_size_bytes,
             has_forms: doc_meta.has_forms,
+            has_digital_signatures: replacement.saved_signature_protection.unwrap_or(false),
             is_encrypted: doc_meta.is_encrypted,
             pdf_version: doc_meta.pdf_version,
         };
@@ -817,14 +928,24 @@ fn transfer_document_metadata(
     }
 }
 
-fn stage_protected_copy(
-    source_path: &Path,
-    staged_path: &Path,
-    expected: uuid::Uuid,
-) -> AppResult<()> {
-    // A protected Save As is an exact copy. Rewriting with PDFium can
-    // change the encryption revision or lose permissions. Stream the
-    // verified source and check the staged bytes before publication.
+fn open_inspected_source(
+    engine: &PdfEngine,
+    path: &str,
+    password: Option<&str>,
+) -> AppResult<DocumentHandle> {
+    engine.open_document_with_inspection(
+        path,
+        password,
+        Some(SourceInspector {
+            file: signed_source::inspect_file,
+            bytes: signed_source::inspect_bytes,
+        }),
+    )
+}
+
+fn stage_exact_copy(source_path: &Path, staged_path: &Path, expected: uuid::Uuid) -> AppResult<()> {
+    // Keep signatures, encryption and saved permissions intact by copying
+    // the verified source bytes without serializing it through PDFium.
     if !fs::symlink_metadata(source_path)?.is_file() {
         return Err(AppError::FileSystem(
             "The source PDF changed on disk".into(),
@@ -845,7 +966,7 @@ fn stage_protected_copy(
     drop(stage);
     if crate::pdf_engine::renderer::document_id_from_file(staged_path)? != expected {
         return Err(AppError::FileSystem(
-            "The protected copy differs from the open PDF".into(),
+            "The exact copy differs from the open PDF".into(),
         ));
     }
     Ok(())
@@ -863,14 +984,22 @@ fn require_source_identity(
     Ok(())
 }
 
-fn ensure_source_unchanged(path: &Path, expected: uuid::Uuid) -> AppResult<()> {
-    let current = crate::pdf_engine::renderer::document_id_from_file(path).map_err(|_| {
-        AppError::FileSystem("The open PDF was changed or removed outside 900PDF; save to a different path or reopen it".into())
-    })?;
+pub(super) fn ensure_source_unchanged(path: &Path, expected: uuid::Uuid) -> AppResult<()> {
+    let changed = || {
+        AppError::FileSystem(
+            "The open PDF changed on disk or was removed. Reopen it before saving.".into(),
+        )
+    };
+    if !path
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_file())
+    {
+        return Err(changed());
+    }
+    let current =
+        crate::pdf_engine::renderer::document_id_from_file(path).map_err(|_| changed())?;
     if current != expected {
-        return Err(AppError::FileSystem(
-            "The open PDF was changed outside 900PDF; save to a different path or reopen it".into(),
-        ));
+        return Err(changed());
     }
     Ok(())
 }
@@ -908,7 +1037,12 @@ impl ExistingDestination {
         // Keep the opened file so its identity cannot be recycled during staging.
         let mut file = OpenOptions::new().read(true).write(true).open(output)?;
         let metadata = file.metadata()?;
-        let content_id = digest_source_file(&mut file, output)?;
+        let (content_id, signed) = signed_source::inspect_file(&mut file)?;
+        if signed {
+            return Err(AppError::InvalidInput(
+                "The destination may contain digital signatures. Choose a different output.".into(),
+            ));
+        }
         let identity = same_file::Handle::from_file(file)?;
         Ok(Some(Self {
             identity,
@@ -952,6 +1086,7 @@ fn install_staged_file(
     // read-only attributes until cancellation can no longer abort the install.
     #[cfg(not(target_os = "windows"))]
     preserve_destination_metadata(output, staging, destination.metadata.permissions())?;
+    before_install()?;
     // Length and modification time can both survive a same-size edit. Hash
     // the pinned file again, then check the path still points to this file.
     let original = destination.identity.as_file_mut();
@@ -963,7 +1098,6 @@ fn install_staged_file(
         )));
     }
     destination.verify(output)?;
-    before_install()?;
     #[cfg(target_os = "windows")]
     let mut automatic_backup = backup
         .is_none()
@@ -1692,6 +1826,24 @@ mod tests {
             .to_string()
             .contains("Destination changed"));
         assert_eq!(fs::read(&output).unwrap(), b"external data");
+
+        let changed_during_final_check = super::PendingOutput::capture(&output)
+            .unwrap()
+            .stage(|stage| fs::write(stage, b"staged").map_err(Into::into))
+            .unwrap()
+            .install(|| {
+                fs::write(&output, b"external edit")?;
+                fs::File::options()
+                    .write(true)
+                    .open(&output)?
+                    .set_modified(modified)?;
+                Ok(())
+            });
+        assert!(changed_during_final_check
+            .unwrap_err()
+            .to_string()
+            .contains("Destination changed"));
+        assert_eq!(fs::read(&output).unwrap(), b"external edit");
 
         stage_pdf_replacement(&output, |stage| {
             fs::write(stage, b"staged")?;

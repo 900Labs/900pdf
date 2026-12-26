@@ -22,6 +22,35 @@ describe('pdf API command client', () => {
     })
   })
 
+  it('forwards signature invalidation acknowledgement only on opt-in', async () => {
+    const runner = vi.fn(async () => null)
+    const client = createPdfApiClient(runner as ApiCommandRunner)
+    await client.saveFile('doc-1', 'copy.pdf')
+    await client.saveFile('doc-1', 'copy.pdf', true)
+    await client.reorderPages('doc-1', [1, 0], 'copy.pdf')
+    await client.reorderPages('doc-1', [1, 0], 'copy.pdf', true)
+    expect(runner).toHaveBeenNthCalledWith(1, 'save_file', {
+      docId: 'doc-1',
+      outputPath: 'copy.pdf',
+    })
+    expect(runner).toHaveBeenNthCalledWith(2, 'save_file', {
+      docId: 'doc-1',
+      outputPath: 'copy.pdf',
+      acknowledgeSignatureInvalidation: true,
+    })
+    expect(runner).toHaveBeenNthCalledWith(3, 'reorder_pages', {
+      docId: 'doc-1',
+      newOrder: [1, 0],
+      outputPath: 'copy.pdf',
+    })
+    expect(runner).toHaveBeenNthCalledWith(4, 'reorder_pages', {
+      docId: 'doc-1',
+      newOrder: [1, 0],
+      outputPath: 'copy.pdf',
+      acknowledgeSignatureInvalidation: true,
+    })
+  })
+
   it('inspects signatures with only the requested document ID', async () => {
     const result = {
       status: 'checked',

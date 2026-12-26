@@ -8,6 +8,7 @@ export interface DocumentDescriptor {
   fileName: string
   fileSize: number
   hasForms: boolean
+  hasDigitalSignatures: boolean
   isEncrypted: boolean
   pdfVersion: string
 }

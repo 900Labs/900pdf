@@ -12,6 +12,7 @@ function createDoc(overrides: Partial<OpenDocument> = {}): OpenDocument {
     fileSize: 1,
     pageCount: 10,
     hasForms: false,
+    hasDigitalSignatures: false,
     isEncrypted: false,
     pdfVersion: '1.7',
     currentPage: 1,

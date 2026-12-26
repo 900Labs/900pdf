@@ -35,6 +35,7 @@ describe('api/runtime-contracts/validation/shared/domain-validators', () => {
         fileName: 'doc.pdf',
         fileSize: 1024,
         hasForms: false,
+        hasDigitalSignatures: false,
         isEncrypted: false,
         pdfVersion: '1.7',
       })
@@ -42,6 +43,24 @@ describe('api/runtime-contracts/validation/shared/domain-validators', () => {
     expect(isRecentFile({ path: '/tmp/a.pdf', title: 'A', lastOpened: 'now', pageCount: 2 })).toBe(
       true
     )
+  })
+
+  it('requires an explicit boolean signed-document marker', () => {
+    const doc = {
+      docId: 'd1',
+      pageCount: 1,
+      title: '',
+      author: '',
+      fileName: 'a.pdf',
+      fileSize: 1,
+      hasForms: false,
+      isEncrypted: false,
+      pdfVersion: '1.7',
+    }
+    expect(isDocumentInfo(doc)).toBe(false)
+    expect(isDocumentInfo({ ...doc, hasDigitalSignatures: 'false' })).toBe(false)
+    expect(isDocumentInfo({ ...doc, hasDigitalSignatures: false })).toBe(true)
+    expect(isDocumentInfo({ ...doc, hasDigitalSignatures: true })).toBe(true)
   })
 
   it('validates recursive and array contracts', () => {

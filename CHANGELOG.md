@@ -10,6 +10,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Protect signed originals during Save As and Reorder. Clean copies keep
+  the signed bytes. Review a warning before writing edits to a separate file.
 - Check supported digital PDF signatures offline with an optional local
   verifier. Inspect signed bytes, later changes, certificate dates and a
   configured certificate fingerprint separately.

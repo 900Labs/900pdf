@@ -76,6 +76,7 @@ function buildDocument(docId: string): DocumentInfo {
     pageCount: 2,
     author: '',
     hasForms: true,
+    hasDigitalSignatures: false,
     isEncrypted: false,
     pdfVersion: '1.7',
   }

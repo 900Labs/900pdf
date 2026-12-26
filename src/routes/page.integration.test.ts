@@ -46,6 +46,7 @@ const documentStore = {
     isDirty?: boolean
     filePath?: string
     fileName?: string
+    hasDigitalSignatures?: boolean
   },
   activeDocId: null as string | null,
   openDocumentList: [] as Array<{
@@ -56,6 +57,10 @@ const documentStore = {
     title?: string
   }>,
   title: '',
+  documents: new Map<
+    string,
+    { docId: string; fileName: string; title: string; hasDigitalSignatures: boolean }
+  >(),
   pageCount: 0,
   currentPage: 1,
   isOpening: false,
@@ -65,6 +70,8 @@ const documentStore = {
   closeDocument: vi.fn<(docId?: string) => Promise<void>>(),
   setActiveDocument: vi.fn<(_: string) => void>(),
   saveDocument: vi.fn(),
+  isSavingDocument: vi.fn(() => false),
+  subscribeActiveDocument: vi.fn((_listener: (id: string | null) => void) => () => {}),
   zoomIn: vi.fn(),
   zoomOut: vi.fn(),
   setZoom: vi.fn(),
@@ -81,7 +88,7 @@ const annotationStore = {
 }
 
 const formStore = {
-  isDirtyForDocument: () => false,
+  isDirtyForDocument: vi.fn((_docId: string) => false),
   isSaving: false,
 }
 
@@ -222,6 +229,8 @@ describe('app shell integration', () => {
     documentStore.activeDocId = null
     documentStore.openDocumentList = []
     documentStore.title = ''
+    documentStore.documents.clear()
+    documentStore.isSavingDocument.mockReturnValue(false)
     documentStore.pageCount = 0
     documentStore.currentPage = 1
     documentStore.isOpening = false
@@ -230,10 +239,15 @@ describe('app shell integration', () => {
     documentStore.closeDocument.mockReset().mockResolvedValue(undefined)
     documentStore.setActiveDocument.mockReset()
     documentStore.saveDocument.mockReset()
+    documentStore.subscribeActiveDocument.mockReset().mockImplementation(listener => {
+      listener(documentStore.activeDocument?.docId ?? null)
+      return () => {}
+    })
 
     annotationStore.loadAnnotations.mockReset().mockResolvedValue(undefined)
     annotationStore.clear.mockReset()
     annotationStore.currentDocId = null
+    formStore.isDirtyForDocument.mockReset().mockReturnValue(false)
 
     settingsStore.init.mockReset().mockResolvedValue(undefined)
 
@@ -260,6 +274,181 @@ describe('app shell integration', () => {
       unmount(mounted)
       mounted = undefined
     }
+  })
+
+  it('warns for signed Save As, blocks the original path, and acknowledges only a confirmed separate copy', async () => {
+    documentStore.hasDocument = true
+    documentStore.activeDocument = {
+      docId: 'doc-1',
+      filePath: 'source.pdf',
+      fileName: 'source.pdf',
+      hasDigitalSignatures: true,
+    }
+    documentStore.activeDocId = 'doc-1'
+    documentStore.pageCount = 1
+    saveDialogMock.mockResolvedValueOnce('source.pdf').mockResolvedValueOnce('copy.pdf')
+    documentStore.saveDocument.mockResolvedValue(undefined)
+    const Page = (await import('./+page.svelte')).default
+    mounted = mount(Page, { target })
+    await settleUi()
+    expect(target.textContent).toContain('signedCopy.warning')
+    const save = target.querySelector<HTMLButtonElement>('[data-testid="save-file"]')!
+    save.click()
+    await settleUi()
+    expect(document.querySelector('dialog[open]')?.textContent).toContain('signedCopy.confirm')
+    expect(saveDialogMock).not.toHaveBeenCalled()
+    const button = () =>
+      [...document.querySelectorAll('dialog button')].find(item =>
+        item.textContent?.includes('signedCopy.continue')
+      ) as HTMLButtonElement
+    button().click()
+    await settleUi()
+    expect(toastStore.toastError).toHaveBeenCalledWith('signedCopy.separate')
+    expect(documentStore.saveDocument).not.toHaveBeenCalled()
+    save.click()
+    await settleUi()
+    button().click()
+    await settleUi()
+    expect(documentStore.saveDocument).toHaveBeenCalledWith('doc-1', 'copy.pdf', true)
+  })
+
+  it('does not save after the active document changes during the picker', async () => {
+    documentStore.hasDocument = true
+    documentStore.activeDocument = {
+      docId: 'doc-1',
+      filePath: 'source.pdf',
+      fileName: 'source.pdf',
+      hasDigitalSignatures: true,
+    }
+    documentStore.activeDocId = 'doc-1'
+    let notify!: (id: string | null) => void
+    documentStore.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return () => {}
+    })
+    let finish!: (value: string | null) => void
+    saveDialogMock.mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+    const Page = (await import('./+page.svelte')).default
+    mounted = mount(Page, { target })
+    await settleUi()
+    target.querySelector<HTMLButtonElement>('[data-testid="save-file"]')!.click()
+    await settleUi()
+    ;(
+      [...document.querySelectorAll('dialog button')].find(item =>
+        item.textContent?.includes('signedCopy.continue')
+      ) as HTMLButtonElement
+    ).click()
+    await settleUi()
+    notify('doc-2')
+    notify('doc-1')
+    finish('copy.pdf')
+    await settleUi()
+    expect(documentStore.saveDocument).not.toHaveBeenCalled()
+    expect(toastStore.toastError).toHaveBeenCalledWith('signedCopy.sourceChanged')
+  })
+
+  it('does not save if the active document path changes during the picker', async () => {
+    documentStore.hasDocument = true
+    documentStore.activeDocument = {
+      docId: 'doc-1',
+      filePath: 'source.pdf',
+      fileName: 'source.pdf',
+      hasDigitalSignatures: true,
+    }
+    documentStore.activeDocId = 'doc-1'
+    let finish!: (value: string | null) => void
+    saveDialogMock.mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+    const Page = (await import('./+page.svelte')).default
+    mounted = mount(Page, { target })
+    await settleUi()
+    target.querySelector<HTMLButtonElement>('[data-testid="save-file"]')!.click()
+    await settleUi()
+    ;(
+      [...document.querySelectorAll('dialog button')].find(item =>
+        item.textContent?.includes('signedCopy.continue')
+      ) as HTMLButtonElement
+    ).click()
+    await settleUi()
+    documentStore.activeDocument!.filePath = 'changed.pdf'
+    finish('copy.pdf')
+    await settleUi()
+    expect(documentStore.saveDocument).not.toHaveBeenCalled()
+    expect(toastStore.toastError).toHaveBeenCalledWith('signedCopy.sourceChanged')
+  })
+
+  it('cancels a native window close while the reorder dialog is open', async () => {
+    desktop.enabled = true
+    documentStore.hasDocument = true
+    documentStore.activeDocument = {
+      docId: 'doc-1',
+      filePath: 'source.pdf',
+      fileName: 'source.pdf',
+      hasDigitalSignatures: true,
+    }
+    documentStore.activeDocId = 'doc-1'
+    shellStore.activeModal = 'reorder'
+    shellStore.hasModal = true
+    const Page = (await import('./+page.svelte')).default
+    mounted = mount(Page, { target })
+    await settleUi()
+    expect(desktop.listeners['desktop-close-requested']).toBeDefined()
+    desktop.listeners['desktop-close-requested']({ payload: null })
+    await settleUi()
+    expect(desktop.emit).toHaveBeenCalledWith('desktop-close-cancelled')
+    expect(desktop.emit).not.toHaveBeenCalledWith('desktop-close-confirmed')
+  })
+
+  it('does not open Save As while the reorder dialog is open', async () => {
+    documentStore.hasDocument = true
+    documentStore.activeDocument = {
+      docId: 'doc-1',
+      filePath: 'source.pdf',
+      fileName: 'source.pdf',
+      hasDigitalSignatures: true,
+    }
+    documentStore.activeDocId = 'doc-1'
+    shellStore.activeModal = 'reorder'
+    shellStore.hasModal = true
+    const Page = (await import('./+page.svelte')).default
+    mounted = mount(Page, { target })
+    await settleUi()
+    target.querySelector<HTMLButtonElement>('[data-testid="save-file"]')!.click()
+    await settleUi()
+    expect(saveDialogMock).not.toHaveBeenCalled()
+    expect(document.querySelector('dialog[open]')).toBeNull()
+  })
+
+  it('warns when closing a protected background form while the active document is unprotected', async () => {
+    const active = {
+      docId: 'active',
+      filePath: 'active.pdf',
+      fileName: 'active.pdf',
+      title: 'Active',
+      hasDigitalSignatures: false,
+    }
+    const background = {
+      docId: 'background',
+      filePath: 'background.pdf',
+      fileName: 'background.pdf',
+      title: 'Background',
+      hasDigitalSignatures: true,
+    }
+    documentStore.hasDocument = true
+    documentStore.activeDocument = active
+    documentStore.activeDocId = active.docId
+    documentStore.openDocumentList = [active, background]
+    documentStore.documents.set(background.docId, background)
+    formStore.isDirtyForDocument.mockImplementation(id => id === 'background')
+    const Page = (await import('./+page.svelte')).default
+    mounted = mount(Page, { target })
+    await settleUi()
+    expect(target.querySelector('.signed-notice')).toBeNull()
+    target.querySelectorAll<HTMLButtonElement>('.document-tab__close')[1].click()
+    await settleUi()
+    const dialog = document.querySelector('[role=dialog]')!
+    expect(dialog.textContent).toContain('signedCopy.warning')
+    expect(dialog.getAttribute('aria-describedby')).toContain('form-close-signed-warning')
   })
 
   it('renders the welcome screen when no document is open and initializes settings/recents', async () => {

@@ -4,8 +4,8 @@ import { invokeApiCommand } from '../protocol/invoke.js'
 
 const invokeMock = vi.fn()
 const wireManifest = {
-  commandContractVersion: 12,
-  pdfContractVersion: 13,
+  commandContractVersion: 13,
+  pdfContractVersion: 14,
   runtimeProtocolVersion: 1,
 }
 
@@ -34,6 +34,7 @@ describe('invokeApiCommand', () => {
         fileName: 'doc.pdf',
         fileSize: 1024,
         hasForms: false,
+        hasDigitalSignatures: false,
         isEncrypted: false,
         pdfVersion: '1.7',
       })

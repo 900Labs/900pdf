@@ -117,7 +117,9 @@ Your working annotations stay in a local database until you embed them in a PDF 
 | Exchange comments and replies | **Export Review** and **Import Review** for a review package. Both export formats use `.json`, so match the import command to the export. |
 | Remove sensitive content | Mark the areas, then use **Apply Redactions** and inspect the new PDF. See [redaction limits](#redaction-limits) before sharing. |
 
-**Save As** and **Reorder** can change the open file if you select its path. For other page edits, choose a separate file. Split parts and numbered page images need unused names. If another program replaces the original, save annotations under a new name and record form entries separately before reopening the changed file. If the destination changes during export, check that file before retrying.
+**Save As** and **Reorder** can change an ordinary unsigned PDF if you select its path. For [digitally signed files](./docs/SIGNATURES.md#keep-the-original-signature), choose a separate file. A clean Save As copies the signed bytes exactly. Reordering pages or embedding annotations can invalidate signatures in the new copy.
+
+For other page edits, choose a separate file. Split parts and numbered page images need unused names. If another program replaces the original, export your annotations and record form entries separately before reopening it. For an unsigned, unencrypted PDF, you can also try Save As with a new filename to recover the open version. If the destination changes during export, check that file before retrying.
 
 ### Redaction limits
 

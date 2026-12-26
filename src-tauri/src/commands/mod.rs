@@ -61,3 +61,4 @@ pub mod search;
 pub mod settings;
 pub mod signature_check;
 pub mod signatures;
+mod signed_source;

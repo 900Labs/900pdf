@@ -3,6 +3,9 @@ use ninehundredpdf_lib::commands::signature_check::inspect_pdf_signatures;
 use serde_json::{json, Value};
 use std::process::Command;
 
+#[path = "signature_check/protection.rs"]
+mod protection;
+
 const PROBE_MODE: &str = "NINEHUNDREDPDF_SIGNATURE_FIXTURE_MODE";
 const PROBE_DIRECTORY: &str = "NINEHUNDREDPDF_SIGNATURE_FIXTURE_DIR";
 const VERIFIER_DIRECTORY: &str = "NINEHUNDREDPDF_SIGNATURE_DIR";
@@ -29,7 +32,7 @@ fn native_pdf_signature_inspection_reports_supported_revisions() {
     fs::create_dir_all(&dir).unwrap();
     check_unsigned_and_stale(&dir);
     if std::env::var("NINEHUNDREDPDF_REQUIRE_SIGNATURES").as_deref() == Ok("1") {
-        generate_signed_fixtures(&dir);
+        generate_signed_fixtures(&dir, &[]);
         let pin = fs::read_to_string(dir.join("signature-signer.sha256")).unwrap();
         let pin = pin.trim();
         assert!(pin.len() == 64 && pin.bytes().all(|byte| byte.is_ascii_hexdigit()));
@@ -73,7 +76,7 @@ fn require_stale(state: &tauri::State<'_, AppState>, id: &str, filename: &str) {
     assert!(!message.contains(filename));
 }
 
-fn generate_signed_fixtures(dir: &Path) {
+fn generate_signed_fixtures(dir: &Path, args: &[&str]) {
     let jars = PathBuf::from(
         std::env::var_os(VERIFIER_DIRECTORY).expect("Required signature tests need staged BC jars"),
     );
@@ -97,6 +100,7 @@ fn generate_signed_fixtures(dir: &Path) {
         .arg(classpath)
         .arg(generator)
         .arg(dir)
+        .args(args)
         .output()
         .expect("Required signature tests need Java 17 or newer");
     assert!(
@@ -106,16 +110,20 @@ fn generate_signed_fixtures(dir: &Path) {
 }
 
 fn run_probe(dir: &Path, mode: &str, pin: Option<&str>) {
+    run_probe_test(dir, TEST_NAME, mode, pin, mode != "unavailable");
+}
+
+fn run_probe_test(dir: &Path, test: &str, mode: &str, pin: Option<&str>, with_verifier: bool) {
     let mut child = Command::new(std::env::current_exe().unwrap());
     child
-        .args(["--exact", TEST_NAME, "--nocapture"])
+        .args(["--exact", test, "--nocapture"])
         .env(PROBE_MODE, mode)
         .env(PROBE_DIRECTORY, dir)
         .env_remove(TRUST_PIN);
     if let Some(pin) = pin {
         child.env(TRUST_PIN, pin);
     }
-    if mode == "unavailable" {
+    if !with_verifier {
         child.env_remove(VERIFIER_DIRECTORY);
     }
     assert!(

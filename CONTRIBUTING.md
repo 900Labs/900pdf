@@ -580,7 +580,7 @@ NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR=1 NINEHUNDREDPDF_CHECK_OUTPUTS=1 npm run test
 
 Install Tesseract with English data and Poppler for this command. The fixtures check a noncompliant source and all three validated copy modes. Poppler compares the rendered pages and verifies word positions on a rotated scan and a digital document. For original text, check punctuation, accents, identifiers, amounts and line order with OCR disabled. Invisible and cropped-out words must stay out of the copy. Test the UI with synthetic documents and keep validator reports private.
 
-Signature tests generate disposable credentials in memory and exercise signed, changed and expired examples, later revisions and local certificate fingerprint comparisons. Do not commit keys, certificates, personal documents or verifier output.
+Signature tests generate disposable credentials in memory and exercise signed, changed and expired examples, later revisions and local certificate fingerprint comparisons. With output checks enabled, Poppler's `pdfsig` checks the whole clean copy without certificate validation. Compare the reordered pages and annotated artwork with the original. Do not commit keys, certificates, personal documents or verifier output.
 
 Both Playwright suites use a simulated desktop bridge. The print tests write PDFs through Chromium, then use Poppler to render all 112 sheets and a five-page selection and read text from rotated forms. They never submit a printer job. Install `pdfinfo`, `pdftoppm` and `pdftotext` locally for these checks. Ubuntu CI requires the tools.
 

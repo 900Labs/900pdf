@@ -4,6 +4,7 @@
 
   interface Props {
     fileName: string
+    protectedSource: boolean
     error: string | null
     saving: boolean
     onCancel: () => void
@@ -11,7 +12,7 @@
     onSave: () => void
   }
 
-  const { fileName, error, saving, onCancel, onDiscard, onSave }: Props = $props()
+  const { fileName, protectedSource, error, saving, onCancel, onDiscard, onSave }: Props = $props()
   let dialog: HTMLElement
   let cancelButton: HTMLButtonElement
 
@@ -49,7 +50,9 @@
     role="dialog"
     aria-modal="true"
     aria-labelledby="form-close-title"
-    aria-describedby="form-close-description"
+    aria-describedby={protectedSource
+      ? 'form-close-description form-close-signed-warning'
+      : 'form-close-description'}
     tabindex="-1"
     onkeydown={handleKeyDown}
   >
@@ -58,6 +61,9 @@
     </div>
     <div class="modal-body">
       <p id="form-close-description">{t('forms.closeUnsaved', { fileName })}</p>
+      {#if protectedSource}<p id="form-close-signed-warning" class="signed-warning">
+          {t('signedCopy.warning')}
+        </p>{/if}
       {#if error}
         <p class="error" role="alert">{error}</p>
       {/if}
@@ -96,5 +102,13 @@
   .modal-body .error {
     margin-block-start: var(--space-3);
     color: var(--text-danger);
+  }
+  .modal-body .signed-warning {
+    margin-block-start: var(--space-3);
+    border-inline-start: 3px solid var(--text-accent);
+    padding-inline-start: var(--space-3);
+  }
+  .modal-footer {
+    flex-wrap: wrap;
   }
 </style>

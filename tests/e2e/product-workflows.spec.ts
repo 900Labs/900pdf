@@ -22,6 +22,9 @@ async function openSample(
       let finishSave: ((path: string | null) => void) | undefined
       let finishPdfaCheck: ((result: unknown) => void) | undefined
       let finishSignatureCheck: ((result: unknown) => void) | undefined
+      const saveOutcomes = Array.isArray(results.workflowSaveOutcomes)
+        ? [...results.workflowSaveOutcomes]
+        : null
       const savePaths = Array.isArray(results.workflowSavePaths)
         ? [...results.workflowSavePaths]
         : null
@@ -148,6 +151,11 @@ async function openSample(
               if (outcome === 'reject') throw new Error('Synthetic export failure')
               return outcome
             }
+            if (command === 'save_file' && saveOutcomes) {
+              const outcome = saveOutcomes.shift()
+              if (outcome === 'reject') throw new Error('Synthetic save failure')
+              return outcome
+            }
             if (command === 'plugin:dialog|save' && results.workflowPendingSave) {
               return new Promise(resolve => {
                 finishSave = resolve
@@ -158,8 +166,8 @@ async function openSample(
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 12,
-                  pdfContractVersion: 13,
+                  commandContractVersion: 13,
+                  pdfContractVersion: 14,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
@@ -191,6 +199,7 @@ async function openSample(
                     typeof results.workflowPageCount === 'number' ? results.workflowPageCount : 1,
                   fileSize: 1234,
                   hasForms: false,
+                  hasDigitalSignatures: !!results.workflowSigned && args.path !== 'Second.pdf',
                   isEncrypted: encrypted,
                   pdfVersion: '1.7',
                 }
@@ -230,6 +239,132 @@ async function calls(page: Page, command: string) {
     return w.workflowCalls?.filter(call => call.command === name).map(call => call.args)
   }, command)
 }
+
+async function openSaveAs(page: Page) {
+  await page.getByRole('button', { name: 'File', exact: true }).hover()
+  await page.getByRole('button', { name: 'Save As', exact: true }).click()
+}
+
+test('requires confirmation and a separate file for a signed Save As', async ({ page }) => {
+  await openSample(page, null, {
+    workflowSigned: true,
+    workflowSavePaths: ['Synthetic.pdf', 'signed-copy.pdf'],
+    save_file: id,
+  })
+  await expect(
+    page.getByRole('status').filter({ hasText: 'Possible digital signature' })
+  ).toContainText('Keep the original')
+  await openSaveAs(page)
+  const confirm = page.getByRole('dialog', { name: 'Protect original PDF' })
+  await expect(confirm).toContainText('signatures may be invalidated')
+  await confirm.getByRole('button', { name: 'Cancel', exact: true }).click()
+  expect(await calls(page, 'plugin:dialog|save')).toHaveLength(0)
+  await openSaveAs(page)
+  await confirm.getByRole('button', { name: 'Continue', exact: true }).click()
+  await expect(page.getByText('Choose a separate file to protect the original.')).toBeVisible()
+  expect(await calls(page, 'save_file')).toHaveLength(0)
+  await openSaveAs(page)
+  await confirm.getByRole('button', { name: 'Continue', exact: true }).click()
+  await expect
+    .poll(() => calls(page, 'save_file'))
+    .toEqual([{ docId: id, outputPath: 'signed-copy.pdf', acknowledgeSignatureInvalidation: true }])
+  await expect(
+    page.getByRole('status').filter({ hasText: 'Possible digital signature' })
+  ).toBeVisible()
+})
+
+test('keeps an unsigned Save As free of signature acknowledgement', async ({ page }) => {
+  await openSample(page, 'ordinary-copy.pdf', { save_file: id })
+  await expect(page.getByText('Possible digital signature')).toHaveCount(0)
+  await openSaveAs(page)
+  await expect(page.getByRole('dialog', { name: 'Protect original PDF' })).toHaveCount(0)
+  await expect
+    .poll(() => calls(page, 'save_file'))
+    .toEqual([{ docId: id, outputPath: 'ordinary-copy.pdf' }])
+})
+
+test('reports signed copy failure without disclosing raw errors and allows retry', async ({
+  page,
+}) => {
+  await openSample(page, 'signed-copy.pdf', {
+    workflowSigned: true,
+    workflowSaveOutcomes: ['reject', id],
+  })
+  await openSaveAs(page)
+  await page
+    .getByRole('dialog', { name: 'Protect original PDF' })
+    .getByRole('button', { name: 'Continue' })
+    .click()
+  await expect(
+    page.getByText('Could not save the copy. Check the source and choose a different file.')
+  ).toBeVisible()
+  await expect(page.getByText('Synthetic save failure')).toHaveCount(0)
+  await openSaveAs(page)
+  await page
+    .getByRole('dialog', { name: 'Protect original PDF' })
+    .getByRole('button', { name: 'Continue' })
+    .click()
+  await expect.poll(() => calls(page, 'save_file')).toHaveLength(2)
+  expect(await calls(page, 'save_file')).toEqual([
+    { docId: id, outputPath: 'signed-copy.pdf', acknowledgeSignatureInvalidation: true },
+    { docId: id, outputPath: 'signed-copy.pdf', acknowledgeSignatureInvalidation: true },
+  ])
+})
+
+test('rejects stale signed-save confirmation after a native open', async ({ page }) => {
+  await openSample(page, 'signed-copy.pdf', { workflowSigned: true, save_file: id })
+  await openSaveAs(page)
+  const confirm = page.getByRole('dialog', { name: 'Protect original PDF' })
+  await page.evaluate(() => {
+    ;(
+      window as Window & { workflowNativeEvent: (event: string, payload: string[]) => void }
+    ).workflowNativeEvent('desktop-open-paths', ['Second.pdf'])
+  })
+  await expect
+    .poll(() => calls(page, 'open_file'))
+    .toContainEqual({ path: 'Second.pdf', password: null })
+  await expect(page.getByRole('tab', { name: 'Second.pdf' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  await confirm.getByRole('button', { name: 'Continue', exact: true }).click()
+  await expect(page.getByText('The document changed. Start again.')).toBeVisible()
+  expect(await calls(page, 'plugin:dialog|save')).toHaveLength(0)
+  expect(await calls(page, 'save_file')).toHaveLength(0)
+  await expect(page.getByText('Possible digital signature')).toHaveCount(0)
+})
+
+test('requires confirmation before saving a reordered signed copy', async ({ page }) => {
+  await openSample(page, 'reordered.pdf', {
+    workflowSigned: true,
+    workflowPageCount: 2,
+    reorder_pages: null,
+  })
+  await page.getByRole('button', { name: 'Pages', exact: true }).hover()
+  await page.getByRole('button', { name: 'Reorder', exact: true }).click()
+  const reorder = page.getByRole('dialog', { name: 'Reorder Pages' })
+  await expect(reorder).toBeVisible()
+  await reorder
+    .getByRole('option', { name: 'Page 1', exact: true })
+    .dragTo(reorder.getByRole('option', { name: 'Page 2', exact: true }))
+  await reorder.getByRole('button', { name: 'Apply — Save reordered document to file' }).click()
+  const confirm = page.getByRole('dialog', { name: 'Protect original PDF' })
+  await expect(confirm).toBeVisible()
+  await confirm.getByRole('button', { name: 'Cancel', exact: true }).click()
+  expect(await calls(page, 'plugin:dialog|save')).toHaveLength(0)
+  await reorder.getByRole('button', { name: 'Apply — Save reordered document to file' }).click()
+  await confirm.getByRole('button', { name: 'Continue', exact: true }).click()
+  await expect
+    .poll(() => calls(page, 'reorder_pages'))
+    .toEqual([
+      {
+        docId: id,
+        newOrder: [1, 0],
+        outputPath: 'reordered.pdf',
+        acknowledgeSignatureInvalidation: true,
+      },
+    ])
+})
 
 test('exports a TIFF page through the image dialog', async ({ page }) => {
   const outputPath = 'printed-page.TIF'

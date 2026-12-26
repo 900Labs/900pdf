@@ -13,6 +13,16 @@
     "dropFilesHere": "Drop files here",
     "dropPdfOnly": "Only PDF files are supported."
   },
+  "signedCopy": {
+    "indicator": "Possible digital signature",
+    "warning": "Edits and rewritten copies can invalidate signatures. Keep the original and save changes to a separate copy.",
+    "title": "Protect original PDF",
+    "confirm": "If this copy includes edits, its signatures may be invalidated. Save to a separate file to keep the original.",
+    "continue": "Continue",
+    "separate": "Choose a separate file to protect the original.",
+    "failed": "Could not save the copy. Check the source and choose a different file.",
+    "sourceChanged": "The document changed. Start again."
+  },
   "toolbar": {
     "open": "Open File",
     "save": "Save",

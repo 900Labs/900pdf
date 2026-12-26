@@ -32,18 +32,19 @@ import org.bouncycastle.operator.jcajce.JcaDigestCalculatorProviderBuilder;
 /** Makes disposable signed PDFs for the native integration test. Keys exist only in this process. */
 public final class SignFixture {
     private static final String PLAIN_TEXT = "Signature fixture text";
+    private static final String FIRST_SAVE_PAGE = "Signed first page";
+    private static final String SECOND_SAVE_PAGE = "Signed second page";
     private static final String RANGE_PLACEHOLDER = "0000000000 0000000000 0000000000 0000000000";
     private static final String CONTENTS_PLACEHOLDER = "0".repeat(8192);
     private static final X500Name SIGNER = new X500Name("CN=Synthetic Fixture Signer");
     private static final HexFormat HEX = HexFormat.of().withUpperCase();
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 1) {
+        if (args.length != 1 && (args.length != 2 || !args[1].equals("save"))) {
             throw new IllegalArgumentException("Expected a synthetic fixture directory");
         }
         Path directory = Path.of(args[0]);
         Files.createDirectories(directory);
-        write(directory, "unsigned", document(false));
 
         Instant now = Instant.now();
         KeyPairGenerator keys = KeyPairGenerator.getInstance("RSA");
@@ -51,9 +52,20 @@ public final class SignFixture {
         KeyPair currentKey = keys.generateKeyPair();
         X509CertificateHolder current = certificate(currentKey, BigInteger.ONE,
                 now.minus(2, ChronoUnit.DAYS), now.plus(2, ChronoUnit.DAYS));
-        byte[] intact = sign(document(true), currentKey, current, now);
+        if (args.length == 2) {
+            byte[] source = sign(document(FIRST_SAVE_PAGE, SECOND_SAVE_PAGE, true), currentKey, current, now);
+            write(directory, "save-source", source);
+            write(directory, "save-earlier-removed", appendRevision(source, 10, "",
+                    new RevisionObject(1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                    new RevisionObject(3, page(4, false)), new RevisionObject(6, "null"), new RevisionObject(7, "null")));
+            return;
+        }
+
+        write(directory, "unsigned", document(PLAIN_TEXT, null, false));
+        byte[] intact = sign(document(PLAIN_TEXT, null, true), currentKey, current, now);
         write(directory, "valid", intact);
-        write(directory, "earlier", appendRevision(intact));
+        write(directory, "earlier", appendRevision(intact, 9, " /Info 8 0 R",
+                new RevisionObject(8, "<< /Title (Synthetic later revision) >>")));
         Files.writeString(directory.resolve("signature-signer.sha256"), HEX.formatHex(
                 MessageDigest.getInstance("SHA-256").digest(current.getEncoded())) + "\n");
 
@@ -71,7 +83,8 @@ public final class SignFixture {
         KeyPair expiredKey = keys.generateKeyPair();
         X509CertificateHolder expired = certificate(expiredKey, BigInteger.TWO,
                 now.minus(30, ChronoUnit.DAYS), now.minus(2, ChronoUnit.DAYS));
-        write(directory, "expired", sign(document(true), expiredKey, expired, now.minus(5, ChronoUnit.DAYS)));
+        write(directory, "expired", sign(document(PLAIN_TEXT, null, true),
+                expiredKey, expired, now.minus(5, ChronoUnit.DAYS)));
     }
 
     private static X509CertificateHolder certificate(
@@ -109,21 +122,23 @@ public final class SignFixture {
         return document;
     }
 
-    private static byte[] document(boolean signed) {
-        String contents = "BT /F1 14 Tf 40 170 Td (" + PLAIN_TEXT + ") Tj ET\n";
+    private static byte[] document(String first, String second, boolean signed) {
+        int secondPageId = signed ? 8 : 5;
         List<String> objects = new ArrayList<>(List.of(
                 "<< /Type /Catalog /Pages 2 0 R" + (signed ? " /AcroForm 5 0 R" : "") + " >>",
-                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 220] /Contents 4 0 R"
-                        + " /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>"
-                        + (signed ? " /Annots [7 0 R]" : "") + " >>",
-                "<< /Length " + contents.length() + " >>\nstream\n" + contents + "endstream"));
+                second == null ? "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"
+                        : "<< /Type /Pages /Kids [3 0 R " + secondPageId + " 0 R] /Count 2 >>",
+                page(4, signed), textStream(first)));
         if (signed) {
             objects.add("<< /Fields [7 0 R] /SigFlags 3 >>");
             objects.add("<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached"
                     + " /ByteRange [" + RANGE_PLACEHOLDER + "] /Contents <" + CONTENTS_PLACEHOLDER + "> >>");
             objects.add("<< /Type /Annot /Subtype /Widget /FT /Sig /Rect [0 0 0 0] /P 3 0 R"
                     + " /T (SyntheticApprovalField) /V 6 0 R >>");
+        }
+        if (second != null) {
+            objects.add(page(secondPageId + 1, false));
+            objects.add(textStream(second));
         }
         StringBuilder pdf = new StringBuilder("%PDF-1.6\n");
         List<Integer> offsets = new ArrayList<>();
@@ -141,15 +156,37 @@ public final class SignFixture {
         return ascii(pdf.toString());
     }
 
-    private static byte[] appendRevision(byte[] signed) {
+    private static String page(int contentsId, boolean widget) {
+        return "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 220] /Contents " + contentsId + " 0 R"
+                + " /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>"
+                + (widget ? " /Annots [7 0 R]" : "") + " >>";
+    }
+
+    private static String textStream(String label) {
+        String text = "BT /F1 14 Tf 40 170 Td (" + label + ") Tj ET\n";
+        return "<< /Length " + text.length() + " >>\nstream\n" + text + "endstream";
+    }
+
+    private record RevisionObject(int id, String value) {}
+
+    private static byte[] appendRevision(byte[] signed, int size, String trailerEntries, RevisionObject... entries) {
         String old = asciiString(signed);
         int xrefStart = old.lastIndexOf("startxref\n") + "startxref\n".length();
         int previous = Integer.parseInt(old.substring(xrefStart, old.indexOf('\n', xrefStart)));
-        String info = "8 0 obj\n<< /Title (Synthetic later revision) >>\nendobj\n";
-        int xref = signed.length + info.length();
-        return ascii(old + info + "xref\n8 1\n" + decimal(signed.length) + " 00000 n \n"
-                + "trailer\n<< /Size 9 /Root 1 0 R /Info 8 0 R /Prev " + previous + " >>\nstartxref\n"
-                + xref + "\n%%EOF\n");
+        StringBuilder pdf = new StringBuilder(old);
+        List<Integer> offsets = new ArrayList<>();
+        for (RevisionObject entry : entries) {
+            offsets.add(pdf.length());
+            pdf.append(entry.id()).append(" 0 obj\n").append(entry.value()).append("\nendobj\n");
+        }
+        int xref = pdf.length();
+        pdf.append("xref\n");
+        for (int i = 0; i < entries.length; i++) {
+            pdf.append(entries[i].id()).append(" 1\n").append(decimal(offsets.get(i))).append(" 00000 n \n");
+        }
+        pdf.append("trailer\n<< /Size ").append(size).append(" /Root 1 0 R").append(trailerEntries)
+                .append(" /Prev ").append(previous).append(" >>\nstartxref\n").append(xref).append("\n%%EOF\n");
+        return ascii(pdf.toString());
     }
 
     private static void write(Path directory, String name, byte[] pdf) throws IOException {
