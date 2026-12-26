@@ -1,6 +1,7 @@
-//! Export selectable PDF text and simple tables to a new Word document.
+//! Export selectable PDF text, simple tables, and isolated pictures to Word.
 mod layout;
 mod package;
+mod pictures;
 
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
@@ -26,6 +27,7 @@ use crate::AppState;
 
 use layout::{Block, SourcePage};
 use package::{DocxPackage, ParagraphStyle};
+use pictures::{CandidatePage, PictureBudget, PreparationBudget};
 
 static DOCX_EXPORT_LOCK: Mutex<()> = Mutex::new(());
 const MAX_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
@@ -89,20 +91,32 @@ pub(super) fn export(
     let file = options.open(&staged)?;
     let mut package = DocxPackage::new(file)?;
     let mut pages_without_text = 0;
+    let mut picture_count = 0;
+    let mut picture_budget = PictureBudget::default();
     let mut budget = TextBudget {
         bytes: MAX_TEXT_BYTES,
         paragraphs: MAX_PARAGRAPHS,
     };
-    for (index, page) in pages.into_iter().enumerate() {
+    for (index, (page, candidates)) in pages.into_iter().enumerate() {
         if index != 0 {
             package.write_page_break()?;
         }
-        let blocks = layout::extract(&handle, index as u16, page)?;
-        if blocks.is_empty() {
+        let layout = layout::extract(&handle, index as u16, page)?;
+        if layout.is_empty() {
             pages_without_text += 1;
             package.write_paragraph("", ParagraphStyle::Body)?;
+            continue;
         }
-        for block in blocks {
+        let pictures = candidates.map_or_else(Vec::new, |candidates| {
+            pictures::extract(
+                &handle,
+                index as u16,
+                candidates,
+                &mut picture_budget,
+                &layout.picture_gaps(),
+            )
+        });
+        for block in layout.with_pictures(pictures) {
             budget.record(&block)?;
             match block {
                 Block::Paragraph(paragraph) => package.write_paragraph(
@@ -114,6 +128,17 @@ pub(super) fn export(
                     },
                 )?,
                 Block::Table(rows) => package.write_table(&rows)?,
+                Block::Picture(picture) => {
+                    let [left, bottom, right, top] = picture.bounds;
+                    package.write_picture(
+                        picture.png,
+                        picture.width,
+                        picture.height,
+                        right - left,
+                        top - bottom,
+                    )?;
+                    picture_count += 1;
+                }
             }
         }
     }
@@ -124,6 +149,7 @@ pub(super) fn export(
             reason: "No selectable text was found inside the visible pages.".into(),
             page_count,
             pages_without_text,
+            picture_count: 0,
         });
     }
     package.finish()?;
@@ -157,6 +183,7 @@ pub(super) fn export(
         reason: "Saved the editable DOCX copy.".into(),
         page_count,
         pages_without_text,
+        picture_count,
     })
 }
 
@@ -173,6 +200,7 @@ impl TextBudget {
                 rows.iter().flatten().map(String::len).sum(),
                 rows.iter().map(Vec::len).sum(),
             ),
+            Block::Picture(_) => return Ok(()),
         };
         if bytes > self.bytes || paragraphs > self.paragraphs {
             return Err(AppError::InvalidInput("This PDF contains too much text for one editable DOCX. Split it into smaller PDFs and try again.".into()));
@@ -187,7 +215,7 @@ fn source_pages(
     state: &AppState,
     handle: &DocumentHandle,
     page_count: u32,
-) -> AppResult<Vec<SourcePage>> {
+) -> AppResult<Vec<(SourcePage, Option<CandidatePage>)>> {
     let path = Path::new(&handle.path);
     let metadata = fs::symlink_metadata(path).map_err(|_| source_changed())?;
     if !metadata.is_file() {
@@ -224,11 +252,17 @@ fn source_pages(
             "Could not match the visible pages to the source PDF.".into(),
         ));
     }
+    let mut preparation_budget = PreparationBudget::default();
     ids.into_values()
         .map(|id| {
             let crop = visible_page_box(&document, id).map_err(|_| invalid_geometry())?;
             let rotation = page_rotation(&document, id).map_err(|_| invalid_geometry())? as u16;
-            Ok(SourcePage { crop, rotation })
+            let candidates = if rotation == 0 {
+                CandidatePage::prepare(&document, id, crop, &mut preparation_budget)
+            } else {
+                None
+            };
+            Ok((SourcePage { crop, rotation }, candidates))
         })
         .collect()
 }

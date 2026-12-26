@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -184,10 +185,153 @@ def verify_layout_render(pdf, edited=False):
             "Writer changed layout text, page order, or page breaks")
 
 
-def check_layout_writer(path, reader):
+RELATIONSHIPS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+REL = "{" + RELATIONSHIPS + "}"
+WP = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
+DRAW = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+PICTURE_FLOW = [
+    "Illustrated sample", "[logo]", "Paragraph before the figure.", "[figure]",
+    "Paragraph after the figure.", "[table]", "Table tail stays editable.",
+    "Background check", "Background paragraph stays editable.",
+    "Overlap and crop check", "Text stays over artwork.", "Excluded artwork leaves this paragraph.",
+]
+
+
+def check_picture_png(data):
+    require(data.startswith(b"\x89PNG\r\n\x1a\n"), "Expected new PNG data")
+    offset = 8
+    types = []
+    while offset + 12 <= len(data):
+        size = int.from_bytes(data[offset:offset + 4], "big")
+        kind = data[offset + 4:offset + 8]
+        types.append(kind)
+        if kind == b"IHDR":
+            require(size == 13 and data[offset + 16:offset + 18] == b"\x08\x02",
+                    "Expected opaque eight-bit RGB")
+        offset += size + 12
+    require(offset == len(data) and len(types) >= 3 and types[0] == b"IHDR"
+            and types[-1] == b"IEND" and set(types[1:-1]) == {b"IDAT"},
+            "Unexpected PNG metadata, trailing data or damaged picture")
+
+
+def check_picture_package(path):
+    static = {"[Content_Types].xml", "_rels/.rels", "word/document.xml",
+              "word/styles.xml", "word/_rels/document.xml.rels"}
+    with ZipFile(path) as archive:
+        media = {name for name in archive.namelist() if name.startswith("word/media/")}
+        require(len(media) == 2 and len(archive.infolist()) == len(static) + 2
+                and set(archive.namelist()) == static | media,
+                "Unexpected media or package parts in illustrated DOCX")
+        require(not archive.comment and archive.testzip() is None, "Damaged illustrated DOCX")
+        for entry in archive.infolist():
+            require(not entry.comment and not entry.extra, "Unexpected DOCX metadata")
+        for name in media:
+            require(re.fullmatch(r"word/media/[a-zA-Z]+[0-9]+\.png", name), "Unexpected media name")
+            check_picture_png(archive.read(name))
+        types = ET.fromstring(archive.read("[Content_Types].xml"))
+        require(any(t.get("Extension") == "png" and t.get("ContentType") == "image/png"
+                    for t in types), "Missing PNG content type")
+        root = list(ET.fromstring(archive.read("_rels/.rels")))
+        links = list(ET.fromstring(archive.read("word/_rels/document.xml.rels")))
+        require(len(root) == 1 and root[0].get("Target") == "word/document.xml"
+                and root[0].get("Type") == RELATIONSHIPS + "/officeDocument"
+                and len(links) == 3 and all(link.get("TargetMode", "Internal") == "Internal"
+                                            for link in root + links),
+                "Unexpected DOCX relationship")
+        images = {link.get("Id"): "word/" + link.get("Target", "") for link in links
+                  if link.get("Type") == RELATIONSHIPS + "/image"}
+        require(len({link.get("Id") for link in links}) == 3 and set(images.values()) == media
+                and any(link.get("Target") == "styles.xml"
+                        and link.get("Type") == RELATIONSHIPS + "/styles" for link in links),
+                "Invalid internal image links")
+        document = ET.fromstring(archive.read("word/document.xml"))
+
+    body = document.find(W + "body")
+    require(body is not None, "Missing illustrated DOCX body")
+    ids = [node.get("id") for node in document.iter(WP + "docPr")]
+    require(len(ids) == 2 and len(set(ids)) == 2 and all(ids), "Duplicate drawing IDs")
+    flow, breaks, used = [], [], set()
+    for block in body:
+        if block.find(f"{W}pPr/{W}pageBreakBefore") is not None:
+            breaks.append(len(flow))
+        if block.tag == W + "tbl":
+            require(table_cells(block) == LAYOUT_TABLE, "Pictures changed table structure")
+            flow.append("[table]")
+        if block.tag != W + "p":
+            continue
+        inline = block.find(".//" + WP + "inline")
+        if inline is None:
+            text = paragraph_text(block).strip()
+            if text:
+                flow.append(text)
+            continue
+        blip = inline.find(".//" + DRAW + "blip")
+        extent = inline.find(WP + "extent")
+        require(blip is not None and blip.get(REL + "embed") in images
+                and not blip.get(REL + "link") and extent is not None, "Missing embedded picture")
+        width, height = (int(extent.get(k, "0")) / 12700 for k in ("cx", "cy"))
+        expected = (120, 54) if not used else (208, 100)
+        require(abs(width - expected[0]) <= 2 and abs(height - expected[1]) <= 2,
+                "Incorrect picture dimensions")
+        flow.append("[logo]" if not used else "[figure]")
+        used.add(blip.get(REL + "embed"))
+    require(used == set(images) and len(list(document.iter(W + "drawing"))) == 2
+            and flow == PICTURE_FLOW and breaks == [7, 9],
+            "Missing pictures or incorrect illustrated reading order or page breaks")
+    print("Verified DOCX inline pictures, internal media and editable table order")
+
+
+def verify_picture_render(pdf, edited, raster):
+    text = subprocess.run(["pdftotext", "-layout", "-enc", "UTF-8", pdf, "-"],
+                          capture_output=True, timeout=30, check=True).stdout.decode("utf-8")
+    rows = " ".join(cell for row in LAYOUT_TABLE for cell in row)
+    first = " ".join(s for s in PICTURE_FLOW[:7] if not s.startswith("[") or s == "[table]")
+    first = first.replace("[table]", rows)
+    if edited:
+        first = first.replace(LAYOUT_BEFORE, LAYOUT_AFTER)
+    expected = [first, " ".join(PICTURE_FLOW[7:9]), " ".join(PICTURE_FLOW[9:]), ""]
+    require([" ".join(page.split()) for page in text.split("\f")] == expected,
+            "Picture import changed the reading order, visible text or page breaks")
+    width, _, rgb = raster(pdf, 1)
+    # Check each color in its own part of the rendered artwork. Use a small
+    # channel tolerance for image resampling and Writer's PDF recompression.
+    def region(target, minimum):
+        candidates = [i for i, (red, green, blue) in enumerate(zip(rgb[0::3], rgb[1::3], rgb[2::3]))
+                      if abs(red - target[0]) <= 24 and abs(green - target[1]) <= 24
+                      and abs(blue - target[2]) <= 24]
+        require(len(candidates) >= minimum, "Picture colors did not survive the Writer round trip")
+        # A recompressed boundary can resemble a different swatch. Measure
+        # the central 98% of each axis so a stray pixel cannot move the box.
+        xs = sorted(i % width for i in candidates)
+        trim = len(xs) // 100
+        return xs[trim], candidates[trim] // width, xs[-1 - trim], candidates[-1 - trim] // width
+
+    red, yellow, blue, cyan = [region(color, 900) for color in
+                               ((220, 30, 30), (244, 220, 35), (30, 60, 220), (35, 220, 225))]
+    orange, teal = [region(color, 6500) for color in ((246, 116, 24), (16, 157, 122))]
+    require(red[2] <= yellow[0] and blue[2] <= cyan[0] and red[3] <= blue[1]
+            and yellow[3] <= cyan[1] and max(blue[3], cyan[3]) < min(orange[1], teal[1])
+            and orange[2] <= teal[0], "Writer moved or reflected a picture")
+    boxes = subprocess.run(["pdftotext", "-f", "1", "-l", "1", "-bbox", pdf, "-"],
+                           capture_output=True, timeout=30, check=True).stdout
+    words = {word.text: float(word.get("yMin")) for word in ET.fromstring(boxes).iter()
+             if word.tag.endswith("}word")}
+    require(words.get("Illustrated", float("inf")) < red[1] < blue[3]
+            < words.get("before", -1) < orange[1] < orange[3]
+            < words.get("after", -1) < words.get("Item", -1),
+            "Picture no longer appears between the expected text blocks")
+
+
+def check_layout_writer(path, reader, raster=None):
+    def verify(path, edited=False):
+        if raster:
+            verify_picture_render(path, edited, raster)
+        else:
+            verify_layout_render(path, edited)
+
     with tempfile.TemporaryDirectory(prefix="docx-layout-check-") as directory:
         work = Path(directory)
-        verify_layout_render(convert(reader, path, "pdf", work))
+        verify(convert(reader, path, "pdf", work))
         writer_copy = convert(reader, path, "odt", work)
         edited = work / "edited-layout.odt"
         with ZipFile(writer_copy) as source, ZipFile(edited, "w") as target:
@@ -209,11 +353,13 @@ def check_layout_writer(path, reader):
         require(tables == [expected_table], "Edited Writer DOCX lost or changed table cells")
         # A separate render of Writer's saved DOCX verifies the edit survives a
         # second open and that no other text or page boundary changed.
-        verify_layout_render(convert(reader, edited_docx, "pdf", work), edited=True)
+        verify(convert(reader, edited_docx, "pdf", work), edited=True)
     print("LibreOffice reopened the one-cell edit in the Writer copy; the saved DOCX rendered unchanged pages")
 
 
-def check_docx(directory):
+def check_docx(directory, raster):
+    pictures = (directory / "docx-pictures.docx").resolve(strict=True)
+    check_picture_package(pictures)
     path = (directory / "docx-editable.docx").resolve(strict=True)
     check_package(path)
     layout = (directory / "docx-layout.docx").resolve(strict=True)
@@ -224,6 +370,7 @@ def check_docx(directory):
     if reader:
         check_writer(path, reader)
         check_layout_writer(layout, reader)
+        check_layout_writer(pictures, reader, raster)
     else:
         require(os.environ.get("NINEHUNDREDPDF_REQUIRE_DOCX_READER") != "1",
                 "LibreOffice is required to verify DOCX rendering")

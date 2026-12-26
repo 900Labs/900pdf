@@ -1153,6 +1153,18 @@ test command with `TMPDIR="$PWD/.tmp"`.
 - The native tests cover review data, output conflicts and TIFF decoding. The
   browser tests exercise the menus and cancellation with simulated file dialogs.
 
+### Editable Word copies
+
+- Retain paragraphs, headings, simple tables and isolated pictures on
+  supported pages. Report the included picture count and pages without
+  selectable text. Review the [export limits](../README.md#exporting-an-editable-word-document).
+- Embed only freshly rendered, opaque PNGs from fully visible regions.
+  Skip uncertain layouts. Limit the document to 128 pictures, each up to
+  8 MiB, with up to 32 MiB of pictures in total.
+- Verify internal media relationships and picture order in the DOCX.
+  Reopen it in LibreOffice, edit a table cell and check the saved Word
+  document in Writer and Poppler.
+
 ### Sprint 2 · Searchable scans
 
 - Use **OCR → Save searchable PDF** with a local Tesseract installation that

@@ -559,6 +559,10 @@ renders it and saves a Writer copy. The test edits a paragraph there and
 renders again. Poppler checks the page order, accents, changed paragraph
 and blank middle page. The layout tests check that two columns read in
 sequence and that editing one table cell leaves the other values intact.
+For the illustrated sample, verify that each inline picture has an internal
+relationship to a new PNG. Check color, orientation and reading order after
+a Writer round trip and a cell edit. Cropped and overlapping artwork must
+stay out of the package.
 Set `NINEHUNDREDPDF_REQUIRE_DOCX_READER=1` with the
 native command above to require this locally. The check looks for
 `libreoffice` or `soffice` on the executable search path.

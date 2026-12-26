@@ -10,6 +10,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Include isolated logos and figures from supported PDF pages in editable
+  Word copies. See how many pictures were included after saving.
 - Save visible signatures, initials, stamps and watermarks together with
   ink on cropped and rotated pages. Headers, footers, page numbers and
   Bates labels also follow the displayed page. Labels that share a corner
@@ -78,7 +80,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Compatibility
 
 - Rebuild the desktop backend and frontend together. The command, PDF and
-  localization contracts now use revisions 9, 10 and 11. The runtime protocol
+  localization contracts now use revisions 10, 11 and 12. The runtime protocol
   remains at 1. Earlier desktop manifests are rejected. The new font path
   and object identifier fields are optional.
 

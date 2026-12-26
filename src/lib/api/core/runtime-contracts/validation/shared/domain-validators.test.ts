@@ -144,6 +144,7 @@ describe('api/runtime-contracts/validation/shared/domain-validators', () => {
         reason: 'No selectable text.',
         pageCount: 2,
         pagesWithoutText: 2,
+        pictureCount: 0,
       })
     ).toBe(true)
     expect(
@@ -188,8 +189,27 @@ it('validates DOCX results and rejects contradictory or malformed outputs', () =
     reason: '',
     pageCount: 3,
     pagesWithoutText: 1,
+    pictureCount: 0,
   }
   expect(isPdfDocxExportResult(mixed)).toBe(true)
+  expect(isPdfDocxExportResult({ ...mixed, pictureCount: 4 })).toBe(true)
+  for (const pictureCount of [
+    -1,
+    0.5,
+    Number.MAX_SAFE_INTEGER + 1,
+    NaN,
+    Infinity,
+    '2',
+    null,
+    undefined,
+  ]) {
+    expect(isPdfDocxExportResult({ ...mixed, pictureCount })).toBe(false)
+  }
+  const { pictureCount: _pictureCount, ...withoutPictureCount } = mixed
+  expect(isPdfDocxExportResult(withoutPictureCount)).toBe(false)
+  expect(
+    isPdfDocxExportResult({ ...mixed, supported: false, outputPath: null, pictureCount: 1 })
+  ).toBe(false)
   expect(isPdfDocxExportResult({ ...mixed, outputPath: 'result.docx.pdf' })).toBe(false)
   expect(isPdfDocxExportResult({ ...mixed, outputPath: null })).toBe(false)
   expect(isPdfDocxExportResult({ ...mixed, pagesWithoutText: 3 })).toBe(false)

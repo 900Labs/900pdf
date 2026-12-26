@@ -451,6 +451,7 @@ export const TRANSLATION_KEYS = [
   'toolbar.export.docxNoText',
   'toolbar.export.docxSave',
   'toolbar.export.docxSaved',
+  'toolbar.export.docxPictures',
   'toolbar.export.docxSourceChanged',
   'toolbar.export.docxSummary',
   'toolbar.export.flattenSignedPdf',

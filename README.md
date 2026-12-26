@@ -19,7 +19,7 @@ A school may need to print one page of a workbook. A small business may need to 
 | Organize | Merge or split files. Reorder, rotate, crop, duplicate, extract or delete pages. Insert blank pages or insert and replace pages from another PDF. |
 | Fill and mark | Fill supported PDF forms. Add visible signatures, initials, stamps and watermarks. Inspect signature fields. |
 | Edit | Add text boxes, images, shapes and links over existing pages. Move, resize or delete supported objects and replace simple text. Inspect page boundaries, tags and document metadata. Measure distances and areas. Edit or scrub metadata in a copy. |
-| Export | Save one page or a batch as PNG, JPEG or TIFF. Export selectable text to DOCX, TXT, RTF, HTML or XML. Try CSV extraction for simple tables. Save an optimized copy without downsampling images. |
+| Export | Save one page or a batch as PNG, JPEG or TIFF. Export editable DOCX with supported pictures, or save text as TXT, RTF, HTML or XML. Try CSV extraction for simple tables. Save an optimized copy without downsampling images. |
 | Create | Turn PNG or JPEG files into a PDF, one image per page. Convert TXT, Markdown or HTML to a simple text PDF. |
 | Protect | Set or change PDF passwords and choose whether readers may print, copy or modify a document. Save a separate protected or unprotected copy. |
 | Print | Choose page ranges and scaling, then print through your system dialog. Cancel while pages are being prepared. |
@@ -36,8 +36,9 @@ Choose **Export → Word document (.docx)** and save to a new file. 900PDF turns
 
 - Two clear columns become a single flow of text, left column first.
 - Regularly aligned rows can become a table with editable cells. Detection covers 3 to 128 rows and 2 to 12 columns. In a two-column table, the right column needs numbers below the first row.
+- On simple, unrotated pages with selectable text, 900PDF can place separate logos and figures between paragraphs as inline pictures. It uses pixels from the displayed page. Pictures that overlap text, extend beyond the crop or serve as backgrounds are skipped.
 
-Check the reading order and cell values against the original. Word may reflow the text. Rotated pages, right-to-left text and OCR-only pages use the simpler paragraph export. Uneven rows, merged cells and complex layouts can become ordinary paragraphs. Images are omitted.
+Check the picture count after saving. The export can include up to 128 pictures, with a limit of 8 MiB per picture and 32 MiB in total. Large or complex pages can reach the processing limits earlier. Compare the reading order, picture placement and cell values with the original. Word may reflow the text. Rotated pages, right-to-left text and OCR-only pages use the simpler paragraph export. Uneven rows, merged cells and complex layouts can become ordinary paragraphs. Complex artwork may be omitted.
 
 Use an unencrypted PDF with at most 1,000 pages and a file size of up to 256 MiB. For scans, save a searchable PDF first and open that copy. Pages without selectable text stay blank. A document with no extractable text produces no Word file. Hidden text layers can be included. Review the exported file before sharing it and apply redactions to the PDF first.
 

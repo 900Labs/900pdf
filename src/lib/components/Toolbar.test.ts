@@ -153,7 +153,8 @@ vi.mock('$lib/stores/settings/index.js', () => ({
 }))
 
 vi.mock('$lib/i18n/index.js', () => ({
-  t: (key: string) => key,
+  t: (key: string, params?: { count?: number }) =>
+    key === 'toolbar.export.docxPictures' ? `${key}:${params?.count}` : key,
 }))
 
 function flushPromises(): Promise<void> {
@@ -1688,6 +1689,7 @@ describe('Toolbar Word export', () => {
       reason: '',
       pageCount: 3,
       pagesWithoutText: 0,
+      pictureCount: 0,
     })
   })
 
@@ -1716,8 +1718,14 @@ describe('Toolbar Word export', () => {
       docId: 'doc-1',
       outputPath: 'copy.docx',
     })
-    expect(toastStoreMock.toastSuccess).toHaveBeenCalledWith('toolbar.export.docxSaved')
-    expect(document.querySelector('dialog')).toBeNull()
+    expect(document.querySelector('[role=status]')?.textContent).toContain(
+      'toolbar.export.docxSaved'
+    )
+    expect(document.querySelector('[role=status]')?.textContent).toContain(
+      'toolbar.export.docxPictures:0'
+    )
+    expect(document.querySelector('dialog')).not.toBeNull()
+    expect(document.querySelector('[role=alert]')).toBeNull()
     await unmount(component)
   })
 
@@ -1728,6 +1736,7 @@ describe('Toolbar Word export', () => {
       reason: '',
       pageCount: 3,
       pagesWithoutText: 1,
+      pictureCount: 2,
     })
     const component = await editor()
     findButton('toolbar.export.docxSave').click()
@@ -1735,11 +1744,55 @@ describe('Toolbar Word export', () => {
     expect(document.querySelector('[role=alert]')?.textContent).toBe(
       'toolbar.export.docxMissingText'
     )
-    expect(document.querySelector('[role=status]')?.textContent).toBe('toolbar.export.docxSaved')
+    expect(document.querySelector('[role=status]')?.textContent).toContain(
+      'toolbar.export.docxSaved'
+    )
+    expect(document.querySelector('[role=status]')?.textContent).toContain(
+      'toolbar.export.docxPictures:2'
+    )
     expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
     findButton('actions.close').click()
     await tick()
     expect(document.querySelector('dialog')).toBeNull()
+    await unmount(component)
+  })
+
+  it.each([-1, 1.5, Number.MAX_SAFE_INTEGER + 1])(
+    'rejects invalid picture count %s',
+    async pictureCount => {
+      pdfApiMocks.exportPdfToDocx.mockResolvedValueOnce({
+        supported: true,
+        outputPath: 'copy.docx',
+        reason: '',
+        pageCount: 3,
+        pagesWithoutText: 0,
+        pictureCount,
+      })
+      const component = await editor()
+      findButton('toolbar.export.docxSave').click()
+      await flushPromises()
+      expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.export.docxFailed')
+      expect(document.querySelector('[role=status]')).toBeNull()
+      await unmount(component)
+    }
+  )
+
+  it.each([
+    { pageCount: 2, pagesWithoutText: 2, pictureCount: 0 },
+    { pageCount: 3, pagesWithoutText: 3, pictureCount: 1 },
+  ])('does not present malformed no-text results as OCR advice', async result => {
+    pdfApiMocks.exportPdfToDocx.mockResolvedValueOnce({
+      supported: false,
+      outputPath: null,
+      reason: '',
+      ...result,
+    })
+    const component = await editor()
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    const alert = document.querySelector<HTMLElement>('[role=alert]')!
+    expect(alert.textContent).toBe('toolbar.export.docxFailed')
+    expect(document.activeElement).toBe(alert)
     await unmount(component)
   })
 
@@ -1760,6 +1813,7 @@ describe('Toolbar Word export', () => {
       reason: 'native detail',
       pageCount: 3,
       pagesWithoutText: 3,
+      pictureCount: 0,
     })
     saveCopy.click()
     await flushPromises()
@@ -1770,6 +1824,7 @@ describe('Toolbar Word export', () => {
       reason: '',
       pageCount: 3,
       pagesWithoutText: 0,
+      pictureCount: 0,
     })
     saveCopy.click()
     await flushPromises()
@@ -1805,6 +1860,7 @@ describe('Toolbar Word export', () => {
       reason: '',
       pageCount: 3,
       pagesWithoutText: 0,
+      pictureCount: 0,
     })
     await flushPromises()
     expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()

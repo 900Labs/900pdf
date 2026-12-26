@@ -614,6 +614,7 @@ export interface PdfDocxExportResult {
   reason: string
   pageCount: number
   pagesWithoutText: number
+  pictureCount: number
 }
 
 export type PdfBatchOperation =

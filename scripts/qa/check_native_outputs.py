@@ -978,9 +978,10 @@ if __name__ == "__main__":
             for check in (
                 check_office_workflow, check_password_copies, check_direct_objects, check_object_batch, check_unicode_boxes,
                 check_unicode_replacements, check_rotated_objects, check_rotated_insertions, check_rotated_overlays,
-                check_searchable_ocr, check_annotation, check_form, check_redaction, check_docx, check_pdfa,
+                check_searchable_ocr, check_annotation, check_form, check_redaction, check_pdfa,
             ):
                 check(directory)
+            check_docx(directory, raster)
             check_batch(directory, Path(sys.argv[2]).resolve(strict=True))
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         sys.exit(f"Native PDF outputs: {error}")
