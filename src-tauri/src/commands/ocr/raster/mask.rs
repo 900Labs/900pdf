@@ -44,10 +44,14 @@ pub(super) fn apply(
     // boxes in page space, so the same projection works for nested text.
     for index in 0..chars.len() {
         let glyph = chars.get(index)?;
-        if glyph.is_generated()? || glyph.unicode_char().is_some_and(char::is_whitespace) {
+        if glyph.is_generated()? {
             continue;
         }
-        let bounds = glyph_bounds(&glyph)?;
+        let mode = glyph.render_mode()?;
+        if !masks_character(mode, glyph.unicode_char()) {
+            continue;
+        }
+        let bounds = glyph_bounds(&glyph, mode)?;
         if !bounds.does_overlap(&visible) {
             continue;
         }
@@ -64,10 +68,18 @@ pub(super) fn apply(
     Ok(())
 }
 
-fn glyph_bounds(glyph: &PdfPageTextChar<'_>) -> AppResult<PdfRect> {
+fn masks_character(mode: PdfPageTextRenderMode, character: Option<char>) -> bool {
     use PdfPageTextRenderMode::*;
 
-    let bounds = match glyph.render_mode()? {
+    // An OCR layer can include a space in an invisible word's scaled
+    // advance. Its box can cover the last of the photographed word's ink.
+    matches!(mode, Invisible | InvisibleClipping) || !character.is_some_and(char::is_whitespace)
+}
+
+fn glyph_bounds(glyph: &PdfPageTextChar<'_>, mode: PdfPageTextRenderMode) -> AppResult<PdfRect> {
+    use PdfPageTextRenderMode::*;
+
+    let bounds = match mode {
         FilledUnstroked | FilledUnstrokedClipping => glyph.tight_bounds(),
         // Hidden OCR may have a font with empty outlines. Its typographic
         // box describes the photographed text that must be hidden from OCR.
@@ -149,6 +161,17 @@ fn mask_limit() -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn masks_explicit_invisible_spaces_and_leaves_painted_spaces_alone() {
+        use PdfPageTextRenderMode::*;
+
+        assert!(masks_character(Invisible, Some(' ')));
+        assert!(masks_character(InvisibleClipping, Some('\u{a0}')));
+        assert!(!masks_character(FilledUnstroked, Some(' ')));
+        assert!(!masks_character(FilledUnstrokedClipping, Some('\u{a0}')));
+        assert!(masks_character(FilledUnstroked, Some('G')));
+    }
 
     #[test]
     fn rounds_outward_flips_display_y_and_pads_the_mask() {
