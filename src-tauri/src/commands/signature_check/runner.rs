@@ -221,21 +221,20 @@ fn parse_finding(line: &str, has_pin: bool) -> Option<Finding> {
     })
 }
 
+#[cfg(not(windows))]
 fn local_absolute(path: &Path) -> bool {
-    if !path.is_absolute() {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-        matches!(
+    path.is_absolute()
+}
+
+#[cfg(windows)]
+fn local_absolute(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    path.is_absolute()
+        && matches!(
             path.components().next(),
             Some(Component::Prefix(prefix))
                 if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
         )
-    }
-    #[cfg(not(windows))]
-    true
 }
 
 fn java_path() -> Option<PathBuf> {
@@ -497,6 +496,14 @@ fn missing_java_runtime(stderr: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verifier_paths_require_an_absolute_local_directory() {
+        assert!(!local_absolute(Path::new("validators")));
+        assert!(local_absolute(&std::env::current_dir().unwrap()));
+        #[cfg(windows)]
+        assert!(!local_absolute(Path::new(r"\\server\share\validators")));
+    }
 
     #[test]
     fn report_accepts_only_the_expected_number_of_consistent_enum_records() {
