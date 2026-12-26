@@ -877,6 +877,26 @@ it('validates PDF/A results at each command boundary', () => {
   expect(PDF_COMMAND_SCHEMAS.export_pdfa.args({ docId: 'd1', outputPath: 'archive.pdf' })).toBe(
     true
   )
+  expect(
+    PDF_COMMAND_SCHEMAS.export_pdfa.args({
+      docId: 'd1',
+      outputPath: 'archive.pdf',
+      searchable: true,
+    })
+  ).toBe(true)
+  expect(
+    PDF_COMMAND_SCHEMAS.export_pdfa.args({
+      docId: 'd1',
+      outputPath: 'archive.pdf',
+      searchable: false,
+    })
+  ).toBe(true)
+  for (const searchable of [null, 'true', 1, [], {}]) {
+    expect(
+      PDF_COMMAND_SCHEMAS.export_pdfa.args({ docId: 'd1', outputPath: 'archive.pdf', searchable })
+    ).toBe(false)
+  }
+  expect(PDF_COMMAND_SCHEMAS.check_pdfa.args({ docId: 'd1', searchable: true })).toBe(false)
   expect(PDF_COMMAND_SCHEMAS.check_pdfa.result(checked)).toBe(true)
   expect(PDF_COMMAND_SCHEMAS.check_pdfa.result(issue)).toBe(true)
   expect(PDF_COMMAND_SCHEMAS.export_pdfa.result(exported)).toBe(true)
@@ -925,6 +945,15 @@ it('validates PDF/A results at each command boundary', () => {
     expect(PDF_COMMAND_SCHEMAS.export_pdfa.result({ ...checked, status })).toBe(true)
     expect(PDF_COMMAND_SCHEMAS.export_pdfa.result({ ...exported, status })).toBe(false)
     expect(PDF_COMMAND_SCHEMAS.check_pdfa.result({ ...checked, status, pageCount: 0 })).toBe(true)
+  }
+  for (const status of ['noText', 'ocrUnavailable']) {
+    const result = { status, findings: [], outputPath: null, pageCount: 2 }
+    expect(PDF_COMMAND_SCHEMAS.export_pdfa.result(result)).toBe(true)
+    expect(PDF_COMMAND_SCHEMAS.check_pdfa.result(result)).toBe(false)
+    expect(PDF_COMMAND_SCHEMAS.export_pdfa.result({ ...result, outputPath: 'archive.pdf' })).toBe(
+      false
+    )
+    expect(PDF_COMMAND_SCHEMAS.export_pdfa.result({ ...result, findings: ['6.1.3-1'] })).toBe(false)
   }
 })
 

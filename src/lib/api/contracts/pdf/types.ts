@@ -591,10 +591,21 @@ export interface PdfOptimizationResult {
 }
 
 export interface PdfaResult {
-  status: 'compliant' | 'nonCompliant' | 'unavailable' | 'failed' | 'unsupported'
+  status:
+    | 'compliant'
+    | 'nonCompliant'
+    | 'unavailable'
+    | 'failed'
+    | 'unsupported'
+    | 'noText'
+    | 'ocrUnavailable'
   findings: string[]
   outputPath: string | null
   pageCount: number
+}
+
+export type PdfaCheckResult = Omit<PdfaResult, 'status'> & {
+  status: Exclude<PdfaResult['status'], 'noText' | 'ocrUnavailable'>
 }
 
 export interface PdfDocxExportResult {

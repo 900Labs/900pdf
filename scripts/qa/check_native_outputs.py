@@ -96,6 +96,58 @@ def check_pdfa(directory):
         require(len(color_positions(saved, lambda r, g, b: max(r, g, b) < 120)) > 40,
                 "Rasterized label missing from PDF/A copy")
     print("Poppler verified image-only PDF/A page order, crop, rotation, colors and labels")
+    check_searchable_pdfa(directory)
+
+
+def check_searchable_pdfa(directory):
+    source = directory / "pdfa-searchable-source.pdf"
+    image_only = directory / "pdfa-searchable-image-only.pdf"
+    archive = directory / "pdfa-searchable-archive.pdf"
+    if not archive.exists() and "NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR" not in os.environ:
+        return
+    require(page_text(image_only) == ["", ""], "Image-only PDF/A contains selectable text")
+    from_archive = directory / "pdfa-searchable-from-archive.pdf"
+    require([" ".join(page.split()) for page in page_text(from_archive)]
+            == ["OFFLINE READING TEST", ""], "Prior PDF/A did not become searchable")
+    pages = ET.fromstring(poppler("pdftotext", "-bbox", archive, "-")).findall(".//{*}page")
+    require(len(pages) == 2, "Searchable PDF/A changed the page count")
+    for number, size in enumerate([(400, 230), (240, 180)], start=1):
+        before = raster(source, number)
+        saved = raster(archive, number)
+        require(saved[:2] == before[:2] == size, "Searchable PDF/A changed page geometry")
+        require(raster(image_only, number) == saved, "PDF/A text layer changed visible pixels")
+        for actual in (saved, raster(from_archive, number)):
+            require(actual[:2] == size, "PDF/A conversion changed page dimensions")
+            difference = sum(abs(a - b) for a, b in zip(before[2], actual[2]))
+            require(difference <= 5 * len(before[2]), "Searchable PDF/A changed the page image")
+            original_ink, actual_ink = (
+                color_positions(image, lambda r, g, b: max(r, g, b) < 120)
+                for image in (before, actual)
+            )
+            if number == 1:
+                require(0 < 0.8 * len(original_ink) <= len(actual_ink) <= 1.2 * len(original_ink),
+                        "Searchable PDF/A changed the amount of visible ink")
+                require(all(abs(a - b) <= 2 for a, b in zip(bounds(original_ink), bounds(actual_ink))),
+                        "Searchable PDF/A moved the scan")
+            else:
+                require(not original_ink and not actual_ink, "Expected a blank PDF/A page")
+        words = pages[number - 1].findall(".//{*}word")
+        expected = ["OFFLINE", "READING", "TEST"] if number == 1 else []
+        require([word.text for word in words] == expected,
+                "PDF/A search text missing, duplicated or copied from hidden or cropped content")
+        ink = color_positions(saved, lambda r, g, b: max(r, g, b) < 120)
+        require(bool(ink) == bool(expected), "Searchable PDF/A lost the scan or added visible ink")
+        for word, center in zip(words, (122, 232, 330)):
+            left, top, right, bottom = (
+                float(word.attrib[key]) for key in ("xMin", "yMin", "xMax", "yMax")
+            )
+            require(abs((left + right) / 2 - center) <= 16 and 96 <= (top + bottom) / 2 <= 129,
+                    "Searchable PDF/A word in the wrong position")
+            require(30 <= right - left <= 120 and 8 <= bottom - top <= 35,
+                    "Unexpected searchable PDF/A word size")
+            require(sum(left <= x <= right and top <= y <= bottom for x, y in ink) > 100,
+                    "Searchable PDF/A word does not overlap its printed letters")
+    print("Poppler verified PDF/A OCR positions, unchanged pixels and a blank second page")
 
 
 def check_office_workflow(directory):

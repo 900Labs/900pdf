@@ -38,7 +38,9 @@ Use an unencrypted PDF with at most 1,000 pages and a file size of up to 256 MiB
 
 ### Checking an archival PDF
 
-Choose **Export → Check PDF/A-2b** to check the saved file offline with [Java and veraPDF](./docs/PDFA.md). If a simple PDF fails, you can create a separate image-only copy. Each page becomes a 150 dpi image, losing searchable text, links and accessibility tags. The app saves the copy only after it passes validation.
+Choose **Export → Check PDF/A-2b** to check the saved file offline with [Java and veraPDF](./docs/PDFA.md). If a simple PDF fails, you can save an image-only copy at 150 dpi. Choose **Make searchable with English OCR** to recognize words in the page images. You can also use this option on a PDF/A file that already passes.
+
+Both options lose links, accessibility tags and the original text layer. The app saves the copy only after it passes validation. Check the recognized words against the page before relying on them.
 
 ### Editing a page
 
@@ -179,7 +181,7 @@ Before offering downloads, we still need production signatures and installed tes
 
 ### Planned for 1.1
 
-- Improve Office layout conversion and preserve selectable text in archival copies.
+- Improve Office layout conversion and preserve original selectable text in archival copies.
 - Create digital signatures and validate certificates.
 - Add plugin support and extend language coverage.
 

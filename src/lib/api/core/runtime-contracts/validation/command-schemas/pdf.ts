@@ -4,6 +4,7 @@ import {
   type PdfDirectEditBounds,
   type PdfDirectObjectEdit,
   type PdfaResult,
+  type PdfaCheckResult,
 } from '../../../../contracts/pdf/types.js'
 import {
   PDF_IMAGE_EXPORT_FORMATS,
@@ -85,7 +86,15 @@ import {
 function isPdfaResult(value: unknown): value is PdfaResult {
   if (
     !hasStrictShape(value, {
-      status: isOneOf('compliant', 'nonCompliant', 'unavailable', 'failed', 'unsupported'),
+      status: isOneOf(
+        'compliant',
+        'nonCompliant',
+        'unavailable',
+        'failed',
+        'unsupported',
+        'noText',
+        'ocrUnavailable'
+      ),
       findings: (candidate): candidate is string[] =>
         isArrayOf(
           candidate,
@@ -108,8 +117,13 @@ function isPdfaResult(value: unknown): value is PdfaResult {
   )
 }
 
-function isPdfaCheckResult(value: unknown): value is PdfaResult {
-  return isPdfaResult(value) && value.outputPath === null
+function isPdfaCheckResult(value: unknown): value is PdfaCheckResult {
+  return (
+    isPdfaResult(value) &&
+    value.outputPath === null &&
+    value.status !== 'noText' &&
+    value.status !== 'ocrUnavailable'
+  )
 }
 
 function isPdfaExportResult(value: unknown): value is PdfaResult {
@@ -654,7 +668,7 @@ export const PDF_COMMAND_SCHEMAS = {
   ),
   export_pdfa: schemaFor<'export_pdfa'>(
     (value): value is ApiCommandArgs<'export_pdfa'> =>
-      hasStrictShape(value, { docId: isString, outputPath: isString }),
+      hasStrictShape(value, { docId: isString, outputPath: isString }, { searchable: isBoolean }),
     isPdfaExportResult
   ),
   run_batch_job: schemaFor<'run_batch_job'>(

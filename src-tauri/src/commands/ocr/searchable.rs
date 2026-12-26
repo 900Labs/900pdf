@@ -1,6 +1,6 @@
 //! Searchable copies retain the original pages. Only the recognition input is rasterized.
 use std::collections::HashSet;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -9,10 +9,10 @@ use lopdf::{Document, Object, ObjectId};
 use pdfium_render::prelude::PdfRect;
 
 use super::{
-    get_open_document, inspect_tesseract, layer, raster, resolve_page_indices, run_tesseract,
-    searchable_job::cancellation_error, AppError, AppResult, AppState, OcrOptions, OcrScratch,
-    OcrSearchablePdfResult, PendingOutput, RecognitionEngine, SearchablePdfJob,
-    SearchablePdfOptions,
+    get_open_document, inspect_tesseract, layer, raster, resolve_page_indices,
+    run_tesseract_text_layer, searchable_job::cancellation_error, AppError, AppResult, AppState,
+    OcrOptions, OcrScratch, OcrSearchablePdfResult, PendingOutput, RecognitionEngine,
+    SearchablePdfJob, SearchablePdfOptions,
 };
 use crate::commands::file::{
     lock_document_file_operation_cancelable, lock_file_operation_cancelable,
@@ -344,30 +344,7 @@ fn recognize(
     let png = scratch.0.join("page.png");
     let geometry = raster::render_searchable_page(handle, index, dpi, &png, mask_existing_text)?;
     let output = scratch.0.join("layer");
-    run_tesseract(
-        recognition,
-        &png,
-        &output,
-        options,
-        &[
-            "--dpi",
-            &dpi.round().to_string(),
-            "-c",
-            "textonly_pdf=1",
-            "-c",
-            "tessedit_create_pdf=1",
-        ],
-        job,
-    )?;
-    check_job(job)?;
-    let pdf = output.with_extension("pdf");
-    if !fs::metadata(&pdf).is_ok_and(|info| info.len() <= 8 * 1024 * 1024) {
-        return Err(AppError::PdfEngine(
-            "Tesseract did not produce a usable text-only PDF. Check its PDF support and tessdata."
-                .into(),
-        ));
-    }
-    let layer = Document::load(pdf).map_err(layer::pdf_error)?;
+    let layer = run_tesseract_text_layer(recognition.command(), &png, &output, options, job)?;
     Ok((geometry, layer))
 }
 

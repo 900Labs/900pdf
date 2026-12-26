@@ -1,4 +1,5 @@
 //! Offline PDF/A-2b checking and validated raster copies.
+mod text;
 mod validator;
 mod writer;
 
@@ -14,9 +15,12 @@ use sha2::{Digest, Sha256};
 
 use crate::commands::annotation_export::{inherited_entry, page_rotation, visible_page_box};
 use crate::commands::file::{get_open_document, lock_document_file_operation};
+use crate::commands::ocr::pdfa::PdfaOcr;
 use crate::commands::output_safety::{guard_outputs, publish_no_clobber, OutputGuard};
 use crate::commands::pdf_write::{has_pdf_encryption, reject_pending_redactions};
-use crate::commands::policy::{enforce_path_allowed, enforce_resolved_path_allowed};
+use crate::commands::policy::{
+    enforce_ocr_allowed, enforce_path_allowed, enforce_resolved_path_allowed,
+};
 use crate::pdf_engine::{metadata, renderer::document_id_from_bytes, DocumentHandle};
 use crate::utils::error::{AppError, AppResult};
 use crate::AppState;
@@ -109,6 +113,15 @@ pub fn export_pdfa(
     doc_id: String,
     output_path: String,
 ) -> AppResult<PdfaResult> {
+    export_pdfa_with_options(state, doc_id, output_path, false)
+}
+
+pub fn export_pdfa_with_options(
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    output_path: String,
+    searchable: bool,
+) -> AppResult<PdfaResult> {
     let requested = PathBuf::from(&output_path);
     if !requested
         .extension()
@@ -127,6 +140,9 @@ pub fn export_pdfa(
     let destination = guard.output(0).to_owned();
     require_new_destination(&destination)?;
     enforce_destination_policy(&state, &destination)?;
+    if searchable {
+        enforce_ocr_allowed(&state.app_data_dir)?;
+    }
     drop(guard);
 
     let Source {
@@ -142,13 +158,22 @@ pub fn export_pdfa(
     if !validator::available(&state.app_data_dir) {
         return Ok(PdfaResult::new("unavailable", page_count));
     }
+    let recognition = if searchable {
+        let Some(recognition) = PdfaOcr::prepare(&state.app_data_dir)? else {
+            return Ok(PdfaResult::new("ocrUnavailable", page_count));
+        };
+        Some(recognition)
+    } else {
+        None
+    };
 
     let parent = destination.parent().ok_or_else(destination_error)?;
     let staging = PrivateStage::new(parent)?;
     let staged_pdf = staging.path.join("archive.pdf");
     drop(create_private_pdf(&staged_pdf)?);
-    match writer::write(&handle, page_count, &staged_pdf) {
-        Ok(()) => {}
+    match writer::write(&handle, page_count, &staged_pdf, recognition.as_ref()) {
+        Ok(false) if searchable => return Ok(PdfaResult::new("noText", page_count)),
+        Ok(_) => {}
         Err(AppError::InvalidInput(_)) => return Ok(PdfaResult::new("unsupported", page_count)),
         Err(_) => return Ok(PdfaResult::new("failed", page_count)),
     }
@@ -178,6 +203,9 @@ pub fn export_pdfa(
     require_new_destination(&destination)?;
     enforce_destination_policy(&state, &destination)?;
     recheck_source(&state, &doc_id, &handle, source_revision)?;
+    if searchable {
+        enforce_ocr_allowed(&state.app_data_dir)?;
+    }
     if same_file::Handle::from_path(&staged_pdf).ok().as_ref() != Some(&identity)
         || fingerprint(&staged_pdf) != Some(original)
     {
@@ -209,9 +237,15 @@ pub(crate) mod ipc {
         app: tauri::AppHandle,
         doc_id: String,
         output_path: String,
+        searchable: Option<bool>,
     ) -> AppResult<PdfaResult> {
         tauri::async_runtime::spawn_blocking(move || {
-            super::export_pdfa(app.state(), doc_id, output_path)
+            super::export_pdfa_with_options(
+                app.state(),
+                doc_id,
+                output_path,
+                searchable.unwrap_or_default(),
+            )
         })
         .await
         .map_err(|_| AppError::PdfEngine("The PDF/A worker stopped.".into()))?

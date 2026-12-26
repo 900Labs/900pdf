@@ -2,11 +2,13 @@
 
 mod engine;
 mod layer;
+pub(crate) mod pdfa;
 mod raster;
 mod searchable;
 mod searchable_job;
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
@@ -34,6 +36,7 @@ const MAX_OCR_DPI: f32 = 300.0;
 const MAX_LANGUAGE_LEN: usize = 96;
 const OCR_TIMEOUT_SECONDS: u64 = 25;
 const INSPECTION_TIMEOUT_SECONDS: u64 = 4;
+const MAX_TEXT_LAYER_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -745,7 +748,14 @@ fn run_tesseract_to_file(
     let output_path = output_base.with_extension(extension);
     let _ = fs::remove_file(&output_path);
 
-    let output = run_tesseract(recognition, image_path, &output_base, options, config, None);
+    let output = run_tesseract(
+        recognition.command(),
+        image_path,
+        &output_base,
+        options,
+        config,
+        None,
+    );
     if output.is_err() {
         let _ = fs::remove_file(&output_path);
     }
@@ -770,15 +780,61 @@ fn tesseract_output_base(image_path: &Path, suffix: &str) -> PathBuf {
     image_path.with_file_name(format!("{stem}-{suffix}"))
 }
 
+fn run_tesseract_text_layer(
+    command: Command,
+    image_path: &Path,
+    output_base: &Path,
+    options: &OcrOptions,
+    job: Option<&SearchablePdfJob<'_>>,
+) -> AppResult<lopdf::Document> {
+    run_tesseract(
+        command,
+        image_path,
+        output_base,
+        options,
+        &[
+            "--dpi",
+            &options.dpi.round().to_string(),
+            "-c",
+            "textonly_pdf=1",
+            "-c",
+            "tessedit_create_pdf=1",
+        ],
+        job,
+    )?;
+    job.map_or(Ok(()), SearchablePdfJob::check)?;
+    read_tesseract_text_layer(&output_base.with_extension("pdf"))
+}
+
+fn read_tesseract_text_layer(path: &Path) -> AppResult<lopdf::Document> {
+    let unusable_layer = || {
+        AppError::PdfEngine(
+            "Tesseract did not produce a usable text-only PDF. Check its PDF support and tessdata."
+                .into(),
+        )
+    };
+    let metadata = fs::symlink_metadata(path).map_err(|_| unusable_layer())?;
+    if !metadata.is_file() || metadata.len() > MAX_TEXT_LAYER_BYTES {
+        return Err(unusable_layer());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(MAX_TEXT_LAYER_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|_| unusable_layer())?;
+    if bytes.len() as u64 > MAX_TEXT_LAYER_BYTES {
+        return Err(unusable_layer());
+    }
+    lopdf::Document::load_mem(&bytes).map_err(layer::pdf_error)
+}
+
 fn run_tesseract(
-    recognition: &RecognitionEngine<'_>,
+    mut command: Command,
     image_path: &Path,
     output_base: &Path,
     options: &OcrOptions,
     config: &[&str],
     job: Option<&SearchablePdfJob<'_>>,
 ) -> AppResult<()> {
-    let mut command = recognition.command();
     command
         .arg(subprocess_path(image_path).as_ref())
         .arg(subprocess_path(output_base).as_ref());

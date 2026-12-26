@@ -25,15 +25,28 @@ The expected SHA-256 is `f00c4d2a18dd3af7e9450bc9ac6688726fc4acf1a9d97d52e3e9920
 ## Read the result
 
 - **Compliant** means the saved document passed this profile. Keep the original. Other archival or accessibility requirements may still apply.
-- **Not compliant** shows up to 12 rule identifiers. The final number after the hyphen is the test within a clause. For example, `6.1.3-1` checks the document identifier, `6.2.11.4.1-1` checks embedded fonts and `6.6.2.1-1` checks the metadata stream. For a searchable or tagged archive, fix the source in its authoring app and export again.
+- **Not compliant** shows up to 12 rule identifiers. The final number after the hyphen is the test within a clause. For example, `6.1.3-1` checks the document identifier, `6.2.11.4.1-1` checks embedded fonts and `6.6.2.1-1` checks the metadata stream. To retain document structure and tags, fix the source in its authoring app and export again.
 - **Validator unavailable** means the app needs a working Java installation and the pinned JAR. A missing validator never counts as a pass.
 - **Unsupported or failed** means the app could not complete the operation. Check the limits below, the saved revision and file permissions. A timeout or unreadable report cannot approve a copy.
 
-## Save a new image-only copy
+## Save a new copy
 
-If the original fails validation, review the warning, select the acknowledgement and choose **Create image-only copy**. Pick a new PDF filename. 900PDF validates the proposed file before saving it. Keep the original and inspect the new copy page by page.
+If the original fails validation, choose either option below. If it already passes, you can still choose the searchable option. For example, reopen an image-only archive to add search.
 
-**Each page becomes a 150 dpi image.** Searchable text, reading order, accessibility tags, links, document outlines and interactive features are lost. Fine details may change. This workflow does not redact sensitive information or preserve digital signatures.
+- **Image only** is the default. Choose this for pages that do not need text search.
+- **Make searchable with English OCR** runs [local recognition](OCR.md) on the visible page images, including any printed text. The copy gets an invisible text layer for search and selection. Hidden text in the source and text outside the visible crop are excluded.
+
+Review the warning, select the acknowledgement and choose **Create image-only copy** or **Create searchable PDF/A copy**. Pick a new PDF filename. Changing the option clears the acknowledgement. You can cancel at the file picker. After you choose a filename, wait for the copy to finish. Recognition runs on every page and can take time. 900PDF checks the proposed file with veraPDF before saving it.
+
+**Both modes turn each page into a 150 dpi image.** The original text layer, reading order, accessibility tags, links, outlines and interactive features are lost. Fine detail may change. Apply redactions before converting. Keep the original and inspect the copy page by page.
+
+### Check the search results
+
+Try finding a few words, names and numbers, then compare the matches with the page images. The PDF/A verdict covers file conformance. OCR can miss words or read them incorrectly. A page with no recognized words stays image-only.
+
+If English recognition is unavailable or no words are recognized anywhere in the document, no searchable copy is saved. Check that [Tesseract and English](OCR.md) are available. If the original failed validation, you can also choose image-only conversion.
+
+### Limits
 
 - Use simple unencrypted PDFs up to 128 MiB and 256 pages. Apply redactions first. Files with forms, annotations, attachments or signatures cannot be converted.
 - Each rendered page is limited to 16 million pixels and 16,384 pixels on either edge. The copy may be larger than its source and is limited to 128 MiB.
