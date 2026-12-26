@@ -1201,6 +1201,15 @@ test command with `TMPDIR="$PWD/.tmp"`.
   credentials, aliases, prior destinations, redactions and source revisions.
   Poppler checks visible pages, text and permission flags independently.
 
+### Offline digital signature inspection
+
+- Check the signed bytes of supported saved PDFs and flag later revisions.
+  Report current certificate dates and any local fingerprint match separately.
+  See [signature setup and limitations](SIGNATURES.md).
+- Test against generated signatures, changed content, later revisions,
+  malformed ranges, expired certificates and matching or unrelated pins.
+  Confirm the source remains unchanged and stale results stay hidden.
+
 ### Sprint 4 · Page edits, Unicode text and languages
 
 - Use the Insert menu to inspect a page and edit supported simple objects.

@@ -590,6 +590,18 @@ export interface PdfOptimizationResult {
   warnings: string[]
 }
 
+export interface PdfSignatureInspectionEntry {
+  integrity: 'valid' | 'invalid' | 'unsupported'
+  coverage: 'entireFile' | 'earlierRevision' | 'unknown'
+  certificate: 'current' | 'expired' | 'notYetValid' | 'unknown'
+  trust: 'pinned' | 'untrusted' | 'notChecked'
+}
+
+export interface PdfSignatureInspectionResult {
+  status: 'unsigned' | 'unsupported' | 'unavailable' | 'failed' | 'checked'
+  signatures: PdfSignatureInspectionEntry[]
+}
+
 export interface PdfaResult {
   status:
     | 'compliant'

@@ -286,6 +286,7 @@ pub fn run() {
             commands::forms::save_filled_form,
             // Local signing and flattening
             commands::signatures::flatten_pdf,
+            commands::signature_check::ipc::inspect_pdf_signatures,
             // Text search
             commands::search::ipc::search_document,
             commands::search::extract_page_text,

@@ -40,6 +40,7 @@ import type {
   PdfTableCsvExportResult,
   PdfDocxExportResult,
   PdfaResult,
+  PdfSignatureInspectionResult,
   PdfaCheckResult,
   RecentFile,
   SearchResult,
@@ -73,6 +74,7 @@ export type ExportTablesToCsvRequest = PdfApiCommandMap['export_tables_to_csv'][
 export type ConvertImagesToPdfRequest = PdfApiCommandMap['convert_images_to_pdf']['args']
 export type ConvertTextFileToPdfRequest = PdfApiCommandMap['convert_text_file_to_pdf']['args']
 export type OptimizePdfLosslessRequest = PdfApiCommandMap['optimize_pdf_lossless']['args']
+export type InspectPdfSignaturesRequest = PdfApiCommandMap['inspect_pdf_signatures']['args']
 export type CheckPdfaRequest = PdfApiCommandMap['check_pdfa']['args']
 export type ExportPdfaRequest = PdfApiCommandMap['export_pdfa']['args']
 export type ExportPdfToDocxRequest = PdfApiCommandMap['export_pdf_to_docx']['args']
@@ -180,6 +182,7 @@ export interface PdfApiClient {
   convertTextFileToPdf(request: ConvertTextFileToPdfRequest): Promise<PdfFileConversionResult>
   optimizePdfLossless(request: OptimizePdfLosslessRequest): Promise<PdfOptimizationResult>
   exportPdfToDocx(request: ExportPdfToDocxRequest): Promise<PdfDocxExportResult>
+  inspectPdfSignatures(request: InspectPdfSignaturesRequest): Promise<PdfSignatureInspectionResult>
   checkPdfa(request: CheckPdfaRequest): Promise<PdfaCheckResult>
   exportPdfa(request: ExportPdfaRequest): Promise<PdfaResult>
   runBatchJob(job: PdfBatchJob, protectedPaths?: string[]): Promise<PdfBatchJobResult>
@@ -488,6 +491,11 @@ export function createPdfApiClient(runner?: ApiCommandRunner): PdfApiClient {
       (request: ExportPdfToDocxRequest) => request,
       runner
     ),
+    inspectPdfSignatures: createCommandHandler(
+      'inspect_pdf_signatures',
+      (request: InspectPdfSignaturesRequest) => request,
+      runner
+    ),
     checkPdfa: createCommandHandler('check_pdfa', (request: CheckPdfaRequest) => request, runner),
     exportPdfa: createCommandHandler(
       'export_pdfa',
@@ -524,6 +532,7 @@ export const {
   exportPageAsImage,
   exportPagesAsImageBatch,
   exportPdfToDocx,
+  inspectPdfSignatures,
   checkPdfa,
   exportPdfa,
   exportText,

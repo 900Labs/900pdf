@@ -567,15 +567,20 @@ Set `NINEHUNDREDPDF_REQUIRE_DOCX_READER=1` with the
 native command above to require this locally. The check looks for
 `libreoffice` or `soffice` on the executable search path.
 
-The desktop CI matrix also requires Java and the [pinned veraPDF validator](docs/PDFA.md). To repeat the PDF/A checks on Linux or macOS with a separate test directory, run the following from the project root. Use a disposable directory outside the checkout for the JAR. The helper also accepts `--from-file` for offline use.
+The desktop CI matrix also requires a JDK (17 or newer), [veraPDF](docs/PDFA.md) and the [signature checker libraries](docs/SIGNATURES.md). Set `JAVA_HOME` to the JDK and use a disposable directory outside the checkout. The helpers also accept `--from-file` for veraPDF and `--from-dir` for the signature checker. On Linux or macOS run these commands from the project root.
 
 ```sh
 validator_dir="$(mktemp -d)"
 python3 scripts/qa/prepare_verapdf.py --output-dir "$validator_dir"
-NINEHUNDREDPDF_VERAPDF_JAR="$validator_dir/cli-1.30.4.jar" NINEHUNDREDPDF_REQUIRE_PDFA=1 NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR=1 NINEHUNDREDPDF_CHECK_OUTPUTS=1 npm run test:e2e:native
+python3 scripts/qa/prepare_signature_checker.py --output-dir "$validator_dir"
+NINEHUNDREDPDF_SIGNATURE_DIR="$validator_dir" NINEHUNDREDPDF_REQUIRE_SIGNATURES=1 \
+NINEHUNDREDPDF_VERAPDF_JAR="$validator_dir/cli-1.30.4.jar" NINEHUNDREDPDF_REQUIRE_PDFA=1 \
+NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR=1 NINEHUNDREDPDF_CHECK_OUTPUTS=1 npm run test:e2e:native
 ```
 
 Install Tesseract with English data and Poppler for this command. The fixtures check a noncompliant source and all three validated copy modes. Poppler compares the rendered pages and verifies word positions on a rotated scan and a digital document. For original text, check punctuation, accents, identifiers, amounts and line order with OCR disabled. Invisible and cropped-out words must stay out of the copy. Test the UI with synthetic documents and keep validator reports private.
+
+Signature tests generate disposable credentials in memory and exercise signed, changed and expired examples, later revisions and local certificate fingerprint comparisons. Do not commit keys, certificates, personal documents or verifier output.
 
 Both Playwright suites use a simulated desktop bridge. The print tests write PDFs through Chromium, then use Poppler to render all 112 sheets and a five-page selection and read text from rotated forms. They never submit a printer job. Install `pdfinfo`, `pdftoppm` and `pdftotext` locally for these checks. Ubuntu CI requires the tools.
 

@@ -21,7 +21,7 @@ A school may need to print one page of a workbook. A small business may need to 
 | Edit | Add text boxes, images, shapes and links over existing pages. Move, resize or delete supported objects and replace simple text. Inspect page boundaries, tags and document metadata. Measure distances and areas. Edit or scrub metadata in a copy. |
 | Export | Save one page or a batch as PNG, JPEG or TIFF. Export editable DOCX with supported pictures, or save text as TXT, RTF, HTML or XML. Try CSV extraction for simple tables. Save an optimized copy without downsampling images. |
 | Create | Turn PNG or JPEG files into a PDF, one image per page. Convert TXT, Markdown or HTML to a simple text PDF. |
-| Protect | Set or change PDF passwords and choose whether readers may print, copy or modify a document. Save a separate protected or unprotected copy. |
+| Protect | Set or change PDF passwords and choose whether readers may print, copy or modify a document. Save a protected or unprotected copy. [Check digital PDF signatures offline](./docs/SIGNATURES.md). |
 | Print | Choose page ranges and scaling, then print through your system dialog. Cancel while pages are being prepared. |
 
 Production builds include **Tesseract** and English for offline recognition. You can [add other languages](./docs/OCR.md) locally. Development builds use a system installation of Tesseract with PDF support. Use **OCR → Save searchable PDF** to select one or more installed languages and, optionally, a page range. The new copy keeps every page and adds invisible text to recognized scans. Pages with selectable text are skipped by default. You can also export plain text.
@@ -134,7 +134,8 @@ The app refuses redaction on encrypted or tagged PDFs, interactive forms, files 
 - Simple text, choice and checkbox fields in flat forms can be duplicated independently. Nested fields and signature widgets can prevent duplication. Check non-ASCII values in the recipient’s reader and re-enter garbled values from older builds.
 - To include ink with visible signatures, initials, stamps and watermarks, open **Insert → Sign / initials**. Under **Flatten Copy**, choose **All markups**, then **Save flattened copy**. Check their positions on the page as displayed, including cropped pages at 90°, 180° and 270°. Signature and stamp text shrink to fit. Enlarge the box if the text looks too small.
 - Page numbers, headers, footers and Bates labels follow the displayed edges. When two of these labels would overlap, the next moves inward. If they cannot fit, saving stops. Try shorter labels or turn off numbering. Check the copy for overlap with the original page content.
-- A visible signature is a graphic or text. 900PDF cannot create cryptographic PDF signatures or validate certificates. For lettering outside WinAnsi, use **Signatures → Source → Image** with a PNG or JPEG. Text-to-PDF conversion also requires WinAnsi characters.
+- With the [optional local checker](./docs/SIGNATURES.md), choose **Protect → Check digital PDF signatures** to see whether a signature matches the saved bytes, whether later changes exist and whether the certificate is within its validity dates. A match cannot establish who signed the document.
+- A visible signature is a graphic or text. 900PDF cannot create digital signatures. For lettering outside WinAnsi, use **Signatures → Source → Image** with a PNG or JPEG. Text-to-PDF conversion also requires WinAnsi characters.
 - If the app cannot protect unsaved changes on close, form and page object editing stay disabled. You can still read and search.
 - New text and images are overlays. Editing existing content is limited to [simple objects](#editing-a-page). Objects with complex transformations can remain read-only. Early alpha drawings stored only as rectangles retain that appearance.
 - Use Undo and Redo for annotations in the active tab. Switching documents clears the undo history. On Windows and Linux use Ctrl+Z and Ctrl+Shift+Z. On macOS use Command+Z and Command+Shift+Z.
@@ -196,7 +197,7 @@ Before offering downloads, we still need production signatures and installed tes
 ### Planned for 1.1
 
 - Improve Office layout conversion and support more fonts and layouts in selectable archival copies.
-- Create digital signatures and validate certificates.
+- Create digital PDF signatures and validate certificate chains.
 - Add plugin support and extend language coverage.
 
 ### Longer term

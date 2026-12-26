@@ -73,6 +73,7 @@ const { pdfApiMocks, openDialogMock, saveDialogMock, shellStoreMock, toastStoreM
       getPageDimensions: vi.fn(),
       inspectDocumentMetadata: vi.fn(),
       inspectOcrAvailability: vi.fn(),
+      inspectPdfSignatures: vi.fn(),
       ocrPageText: vi.fn(),
       optimizePdfLossless: vi.fn(),
       rotatePages: vi.fn(),
@@ -3601,6 +3602,136 @@ describe('Toolbar page editor', () => {
     expect(pdfApiMocks.applyDirectObjectEdits).not.toHaveBeenCalled()
     expect(toastStoreMock.toastError).toHaveBeenCalledWith('toolbar.insert.changed')
     expect(document.querySelector('dialog')).toBeNull()
+    await unmount(component)
+  })
+})
+
+describe('Toolbar digital signature inspection', () => {
+  beforeEach(() => {
+    Object.assign(documentStoreMock.activeDocument, { filePath: 'source.pdf' })
+    pdfApiMocks.inspectPdfSignatures
+      .mockReset()
+      .mockResolvedValue({ status: 'unsigned', signatures: [] })
+  })
+  async function editor() {
+    const component = mountToolbar()
+    findButton('toolbar.signatureCheck.title').click()
+    await flushPromises()
+    expect(pdfApiMocks.inspectPdfSignatures).toHaveBeenCalledWith({ docId: 'doc-1' })
+    return component
+  }
+  it.each(['unsigned', 'unsupported', 'unavailable', 'failed'])(
+    'reports %s without claiming validity',
+    async status => {
+      pdfApiMocks.inspectPdfSignatures.mockResolvedValueOnce({ status, signatures: [] })
+      const component = await editor()
+      expect(document.querySelector('dialog')?.textContent).toContain(
+        `toolbar.signatureCheck.${status}`
+      )
+      expect(document.querySelector('dialog')?.textContent).not.toContain(
+        'toolbar.signatureCheck.valid'
+      )
+      await unmount(component)
+    }
+  )
+  it('separates signed revision integrity, later changes, certificate dates and trust', async () => {
+    pdfApiMocks.inspectPdfSignatures.mockResolvedValueOnce({
+      status: 'checked',
+      signatures: [
+        {
+          integrity: 'valid',
+          coverage: 'earlierRevision',
+          certificate: 'expired',
+          trust: 'untrusted',
+        },
+        {
+          integrity: 'invalid',
+          coverage: 'entireFile',
+          certificate: 'notYetValid',
+          trust: 'notChecked',
+        },
+        {
+          integrity: 'unsupported',
+          coverage: 'unknown',
+          certificate: 'unknown',
+          trust: 'notChecked',
+        },
+        { integrity: 'valid', coverage: 'entireFile', certificate: 'current', trust: 'pinned' },
+      ],
+    })
+    const component = await editor()
+    const entries = document.querySelectorAll('dialog .result')
+    expect(entries).toHaveLength(4)
+    expect(entries[0].textContent).toContain('toolbar.signatureCheck.valid')
+    expect(entries[0].querySelector('[role=alert]')?.textContent).toBe(
+      'toolbar.signatureCheck.laterChanges'
+    )
+    expect(entries[0].textContent).toContain('toolbar.signatureCheck.expired')
+    expect(entries[0].textContent).toContain('toolbar.signatureCheck.untrusted')
+    for (const label of ['invalid', 'entireFile', 'notYetValid', 'notChecked'])
+      expect(entries[1].textContent).toContain('toolbar.signatureCheck.' + label)
+    for (const label of ['integrityUnsupported', 'unknown', 'notChecked'])
+      expect(entries[2].textContent).toContain('toolbar.signatureCheck.' + label)
+    expect(entries[3].textContent).toContain('toolbar.signatureCheck.pinned')
+    await unmount(component)
+  })
+  it('keeps rejected check details out of the dialog', async () => {
+    pdfApiMocks.inspectPdfSignatures.mockRejectedValueOnce(new Error('synthetic verifier detail'))
+    const component = await editor()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe(
+      'toolbar.signatureCheck.failed'
+    )
+    expect(document.querySelector('dialog')?.textContent).not.toContain('synthetic verifier detail')
+    await unmount(component)
+  })
+  it('fails safely on malformed results', async () => {
+    pdfApiMocks.inspectPdfSignatures.mockResolvedValueOnce({ status: 'checked', signatures: [] })
+    const component = await editor()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe(
+      'toolbar.signatureCheck.failed'
+    )
+    await unmount(component)
+  })
+  it.each([
+    { integrity: 'valid', coverage: 'unknown', certificate: 'current', trust: 'pinned' },
+    { integrity: 'valid', coverage: 'entireFile', certificate: 'unknown', trust: 'notChecked' },
+    { integrity: 'unsupported', coverage: 'unknown', certificate: 'unknown', trust: 'pinned' },
+    { integrity: 'unsupported', coverage: 'unknown', certificate: 'current', trust: 'notChecked' },
+    { integrity: 'invalid', coverage: 'entireFile', certificate: 'current', trust: 'untrusted' },
+  ])('fails safely for inconsistent signature status fields', async signature => {
+    pdfApiMocks.inspectPdfSignatures.mockResolvedValueOnce({
+      status: 'checked',
+      signatures: [signature],
+    })
+    const component = await editor()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe(
+      'toolbar.signatureCheck.failed'
+    )
+    await unmount(component)
+  })
+  it('drops a pending result after the active document changes', async () => {
+    let notify!: (id: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return () => {}
+    })
+    let finish!: (value: unknown) => void
+    pdfApiMocks.inspectPdfSignatures.mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+    const component = mountToolbar()
+    findButton('toolbar.signatureCheck.title').click()
+    await tick()
+    notify('doc-2')
+    notify('doc-1')
+    finish({
+      status: 'checked',
+      signatures: [
+        { integrity: 'valid', coverage: 'entireFile', certificate: 'current', trust: 'pinned' },
+      ],
+    })
+    await flushPromises()
+    expect(document.querySelector('dialog')).toBeNull()
+    expect(toastStoreMock.toastError).toHaveBeenCalledWith('toolbar.signatureCheck.sourceChanged')
     await unmount(component)
   })
 })

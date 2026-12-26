@@ -49,6 +49,7 @@ import type {
   PdfTableCsvExportResult,
   PdfDocxExportResult,
   PdfaResult,
+  PdfSignatureInspectionResult,
   PdfaCheckResult,
   PageRange,
   PageRender,
@@ -403,6 +404,10 @@ export interface PdfApiCommandMap {
     args: { docId: string; outputPath: string }
     result: PdfDocxExportResult
   }
+  inspect_pdf_signatures: {
+    args: { docId: string }
+    result: PdfSignatureInspectionResult
+  }
   check_pdfa: {
     args: { docId: string }
     result: PdfaCheckResult
@@ -483,6 +488,7 @@ export const PDF_COMMANDS = [
   'convert_text_file_to_pdf',
   'optimize_pdf_lossless',
   'export_pdf_to_docx',
+  'inspect_pdf_signatures',
   'check_pdfa',
   'export_pdfa',
   'run_batch_job',

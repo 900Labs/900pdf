@@ -81,6 +81,7 @@ import {
   isPdfTagTreeInspection,
   isPdfTableCsvExportResult,
   isPdfDocxExportResult,
+  isPdfSignatureInspectionResult,
 } from '../shared/domain-validators.js'
 
 function isPdfaResult(value: unknown): value is PdfaResult {
@@ -671,6 +672,11 @@ export const PDF_COMMAND_SCHEMAS = {
     (value): value is ApiCommandArgs<'export_pdf_to_docx'> =>
       hasStrictShape(value, { docId: isString, outputPath: isString }),
     isPdfDocxExportResult
+  ),
+  inspect_pdf_signatures: schemaFor<'inspect_pdf_signatures'>(
+    (value): value is ApiCommandArgs<'inspect_pdf_signatures'> =>
+      hasStrictShape(value, { docId: isString }),
+    isPdfSignatureInspectionResult
   ),
   check_pdfa: schemaFor<'check_pdfa'>(
     (value): value is ApiCommandArgs<'check_pdfa'> => hasStrictShape(value, { docId: isString }),

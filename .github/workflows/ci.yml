@@ -143,7 +143,7 @@ jobs:
       - name: Test offline OCR staging
         run: python -B -m unittest discover -s scripts/ocr
 
-      - name: Test large document viewport detection
+      - name: Test document checks and offline validator setup
         if: runner.os == 'Linux'
         run: python -B -m unittest discover -s scripts/qa
 
@@ -168,15 +168,19 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib --bins
 
-      - name: Prepare the pinned PDF/A validator for tests
+      - name: Prepare the pinned PDF/A and signature validators for tests
         shell: bash
         run: |
           set -euo pipefail
           java -version
-          python scripts/qa/prepare_verapdf.py --output-dir "$RUNNER_TEMP/validator"
+          javac -version
+          python -B scripts/qa/prepare_verapdf.py --output-dir "$RUNNER_TEMP/validator"
+          python -B scripts/qa/prepare_signature_checker.py --output-dir "$RUNNER_TEMP/validator"
 
       - name: Run native PDF command tests
         env:
+          NINEHUNDREDPDF_REQUIRE_SIGNATURES: "1"
+          NINEHUNDREDPDF_SIGNATURE_DIR: ${{ runner.temp }}/validator
           NINEHUNDREDPDF_REQUIRE_PDFA: "1"
           NINEHUNDREDPDF_VERAPDF_JAR: ${{ runner.temp }}/validator/cli-1.30.4.jar
         run: npm run test:e2e:native
