@@ -277,6 +277,7 @@ fn run_batch(state: tauri::State<'_, AppState>, dir: &Path) {
             object_id: object_id(&second, Kind::Text).into(),
             search_text: "Untouched".into(),
             replacement_text: "Revised".into(),
+            font_path: None,
         },
     ]);
 
@@ -296,6 +297,7 @@ fn run_batch(state: tauri::State<'_, AppState>, dir: &Path) {
         object_id: object_id(&second, Kind::Text).into(),
         search_text: "Untouch".into(),
         replacement_text: "Revised".into(),
+        font_path: None,
     });
     let failed = apply(&id, bad_last, &refused).unwrap();
     assert!(!failed.supported && failed.output_path.is_none());

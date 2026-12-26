@@ -23,6 +23,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   number of pages without text.
   The direct Rust dependency budget increases from 18 to 19 for the
   DOCX container writer, `zip` with default features disabled.
+- Replace supported text runs with accented text using a local embeddable
+  TrueType font. Each queued replacement keeps its own font selection.
 - Queue changes to supported objects across pages, undo or redo them and
   save one new PDF. The writer checks each selection against the original
   revision and rejects the whole set if any change fails.
@@ -66,12 +68,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Compatibility
 
 - Rebuild the desktop backend and frontend together. The command, PDF and
-  localization contracts now use revisions 8, 9 and 9. The runtime protocol
+  localization contracts now use revisions 9, 10 and 10. The runtime protocol
   remains at 1. Earlier desktop manifests are rejected. The new font path
   and object identifier fields are optional.
 
 ### Fixed
 
+- Use the visible page bounds for plain text extraction so a shifted crop
+  keeps text at the far edge and excludes words fully outside the crop.
 - Parallel policy tests now use separate temporary directories even when they start on the same clock tick.
 - Release AppImages use system GTK 3 and WebKitGTK 4.1 to stay within the
   installer size limit. Install these dependencies before offline use.

@@ -24,6 +24,9 @@ async function openSample(
       const savePaths = Array.isArray(results.workflowSavePaths)
         ? [...results.workflowSavePaths]
         : null
+      const fontPaths = Array.isArray(results.workflowFontPaths)
+        ? [...results.workflowFontPaths]
+        : null
       const editOutcomes = Array.isArray(results.workflowEditOutcomes)
         ? [...results.workflowEditOutcomes]
         : null
@@ -136,8 +139,8 @@ async function openSample(
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 8,
-                  pdfContractVersion: 9,
+                  commandContractVersion: 9,
+                  pdfContractVersion: 10,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
@@ -150,6 +153,9 @@ async function openSample(
                 return null
               case 'plugin:dialog|open':
                 if ((args.options as { directory?: boolean })?.directory) return 'pages'
+                if (fontPaths && JSON.stringify(args.options).includes('ttf')) {
+                  return fontPaths.shift() ?? null
+                }
                 return JSON.stringify(args.options).includes('ttf')
                   ? 'Selected.ttf'
                   : 'Synthetic.pdf'
@@ -1198,4 +1204,89 @@ test('adds a searchable validated copy from an already compliant image-only PDF'
   await expect(dialog.getByRole('status')).toContainText(
     'PDF/A-2b copy saved after independent validation.'
   )
+})
+
+test('binds distinct fonts to queued accented replacements and retains them on a failed save', async ({
+  page,
+}) => {
+  const outputPath = 'edited.pdf'
+  await page.setViewportSize({ width: 800, height: 500 })
+  await openSample(page, outputPath, {
+    ...objectFixture(outputPath),
+    workflowFontPaths: ['First.ttf', 'Second.ttf'],
+    workflowSavePaths: ['Second.ttf', 'failed.pdf', outputPath],
+    workflowEditOutcomes: ['reject', { outputPath, supported: true, reason: '' }],
+  })
+  const dialog = await openEditor(page, 'Replace text')
+  const text = dialog.getByLabel('Replacement text')
+  const save = dialog.getByRole('button', { name: 'Save copy' })
+  await text.fill('Café')
+  await expect(save).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: 'Add change' })).toBeDisabled()
+  await dialog.getByRole('button', { name: /choose font/i }).click()
+  await expect(dialog.locator('.font-row').getByText('First.ttf', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Add change' }).click()
+  await dialog.getByLabel('Page', { exact: true }).fill('2')
+  await dialog.getByLabel('Page', { exact: true }).press('Tab')
+  await expect
+    .poll(() => calls(page, 'inspect_direct_page_objects'))
+    .toMatchObject([
+      { docId: id, pageIndex: 0 },
+      { docId: id, pageIndex: 1 },
+    ])
+  await text.fill('Ångström')
+  await expect(dialog.getByRole('button', { name: 'Add change' })).toBeDisabled()
+  await dialog.getByRole('button', { name: /choose font/i }).click()
+  await expect(dialog.locator('.font-row').getByText('Second.ttf', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Add change' }).click()
+  await expect(dialog.getByRole('heading', { name: 'Pending changes: 2' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Undo change' }).click()
+  await expect(dialog.getByRole('heading', { name: 'Pending changes: 1' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Redo change' }).click()
+  await expect(dialog.getByRole('heading', { name: 'Pending changes: 2' })).toBeVisible()
+  await dialog
+    .locator('.change-list li')
+    .filter({ hasText: 'Page 1' })
+    .getByRole('button', { name: 'Edit pending change' })
+    .click()
+  await expect(dialog.locator('.font-row').getByText('First.ttf', { exact: true })).toBeVisible()
+  await expect(text).toHaveValue('Café')
+  await text.fill('Crème')
+  await dialog.getByRole('button', { name: 'Update change' }).click()
+  await save.click()
+  await expect(dialog.getByRole('alert')).toContainText('Choose a different file')
+  await expect(dialog.getByRole('alert')).toBeInViewport()
+  expect(await calls(page, 'apply_direct_object_edits')).toHaveLength(0)
+  await save.click()
+  await expect(dialog.getByRole('alert')).toContainText('Could not save this edit.')
+  await expect(dialog.getByRole('alert')).toBeInViewport()
+  await expect(dialog.getByRole('heading', { name: 'Pending changes: 2' })).toBeVisible()
+  await expect(dialog.locator('.font-row').getByText('First.ttf', { exact: true })).toBeVisible()
+  await save.click()
+  const edits = [
+    {
+      pageIndex: 0,
+      objectId: 'text-run',
+      action: 'replace',
+      searchText: 'Old label',
+      replacementText: 'Crème',
+      fontPath: 'First.ttf',
+    },
+    {
+      pageIndex: 1,
+      objectId: 'text-run-2',
+      action: 'replace',
+      searchText: 'Old label',
+      replacementText: 'Ångström',
+      fontPath: 'Second.ttf',
+    },
+  ]
+  await expect
+    .poll(() => calls(page, 'apply_direct_object_edits'))
+    .toEqual([
+      { docId: id, outputPath: 'failed.pdf', edits },
+      { docId: id, outputPath, edits },
+    ])
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByText('Edited PDF copy saved.', { exact: true })).toBeVisible()
 })

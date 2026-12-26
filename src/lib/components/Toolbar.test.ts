@@ -2128,12 +2128,400 @@ describe('Toolbar page editor', () => {
       ],
     })
     expect(document.querySelector('[role=alert]')?.textContent).toBe('Unsupported run')
+    expect(document.activeElement).toBe(document.querySelector('[role=alert]'))
     expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
     save.click()
     await flushPromises()
     expect(toastStoreMock.toastSuccess).toHaveBeenCalledOnce()
     await unmount(component)
   })
+
+  it.each([5, 241])(
+    'disables font choice at known unsupported source size %s while preserving ASCII replacement',
+    async fontSize => {
+      pdfApiMocks.inspectDirectPageObjects.mockResolvedValueOnce({
+        pageIndex: 1,
+        pageWidth: 612,
+        pageHeight: 792,
+        warnings: [],
+        objects: [{ ...item, kind: 'text', objectId: 'text-1', label: 'Original', fontSize }],
+      })
+      const { component, save } = await editor('replaceText')
+      expect(findButton('toolbar.insert.chooseFont').disabled).toBe(true)
+      setInputValue('#replacement', 'Étude')
+      await tick()
+      expect(save.disabled).toBe(true)
+      setInputValue('#replacement', 'Updated')
+      await tick()
+      expect(save.disabled).toBe(false)
+      save.click()
+      await flushPromises()
+      expect(pdfApiMocks.applyDirectObjectEdits).toHaveBeenCalledWith({
+        docId: 'doc-1',
+        outputPath,
+        edits: [
+          {
+            pageIndex: 1,
+            objectId: 'text-1',
+            action: 'replace',
+            searchText: 'Original',
+            replacementText: 'Updated',
+          },
+        ],
+      })
+      await unmount(component)
+    }
+  )
+
+  it.each([6, 240, null])(
+    'allows font selection for supported or unknown source size %s',
+    async fontSize => {
+      pdfApiMocks.inspectDirectPageObjects.mockResolvedValueOnce({
+        pageIndex: 1,
+        pageWidth: 612,
+        pageHeight: 792,
+        warnings: [],
+        objects: [{ ...item, kind: 'text', objectId: 'text-1', label: 'Original', fontSize }],
+      })
+      const { component } = await editor('replaceText')
+      expect(findButton('toolbar.insert.chooseFont').disabled).toBe(false)
+      await unmount(component)
+    }
+  )
+
+  it('requires an embeddable TrueType selection for Unicode and keeps only its basename visible', async () => {
+    const { component, save } = await editor('replaceText')
+    setInputValue('#replacement', 'Étude')
+    await tick()
+    expect(save.disabled).toBe(true)
+    expect(document.querySelector('#replacement')?.getAttribute('aria-describedby')).toBe(
+      'replacement-font-help'
+    )
+    openDialogMock
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce('fonts/other.otf')
+      .mockResolvedValueOnce('fonts/alpha.ttf')
+      .mockResolvedValueOnce(null)
+    findButton('toolbar.insert.chooseFont').click()
+    await flushPromises()
+    expect(save.disabled).toBe(true)
+    findButton('toolbar.insert.chooseFont').click()
+    await flushPromises()
+    expect(save.disabled).toBe(true)
+    findButton('toolbar.insert.chooseFont').click()
+    await flushPromises()
+    expect(save.disabled).toBe(false)
+    expect(document.querySelector('.font-row bdi')?.textContent).toBe('alpha.ttf')
+    expect(document.querySelector('dialog')?.textContent).not.toContain('fonts/')
+    findButton('toolbar.insert.chooseFont').click()
+    await flushPromises()
+    expect(document.querySelector('.font-row bdi')?.textContent).toBe('alpha.ttf')
+    saveDialogMock.mockResolvedValueOnce('fonts/alpha.ttf')
+    save.click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('security.chooseCopy')
+    expect(document.activeElement).toBe(document.querySelector('[role=alert]'))
+    expect(pdfApiMocks.applyDirectObjectEdits).not.toHaveBeenCalled()
+    save.click()
+    await flushPromises()
+    expect(pdfApiMocks.applyDirectObjectEdits).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      outputPath,
+      edits: [
+        {
+          pageIndex: 1,
+          objectId: 'text-1',
+          action: 'replace',
+          searchText: 'Original',
+          replacementText: 'Étude',
+          fontPath: 'fonts/alpha.ttf',
+        },
+      ],
+    })
+    await unmount(component)
+  })
+
+  it('focuses a failed font-picker alert without stealing focus during later typing', async () => {
+    const { component } = await editor('replaceText')
+    openDialogMock.mockRejectedValueOnce(new Error('private detail'))
+    findButton('toolbar.insert.chooseFont').click()
+    await flushPromises()
+    const alert = document.querySelector<HTMLElement>('dialog [role=alert]')!
+    expect(alert.textContent).toBe('toolbar.insert.replacementFontHelp')
+    expect(document.activeElement).toBe(alert)
+    expect(document.body.textContent).not.toContain('private detail')
+    const input = document.querySelector<HTMLInputElement>('#replacement')!
+    input.focus()
+    setInputValue('#replacement', 'Updated')
+    await tick()
+    expect(document.querySelector('dialog [role=alert]')).toBeNull()
+    expect(document.activeElement).toBe(input)
+    await unmount(component)
+  })
+
+  it('rejects line breaks, directional controls and lone surrogates without altering pasted text', async () => {
+    const { component, save } = await editor('replaceText')
+    openDialogMock.mockResolvedValueOnce('fonts/alpha.ttf')
+    findButton('toolbar.insert.chooseFont').click()
+    await flushPromises()
+    setInputValue('#replacement', 'Résumé')
+    await tick()
+    expect(save.disabled).toBe(false)
+    const input = document.querySelector<HTMLInputElement>('#replacement')!
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(paste, 'clipboardData', { value: { getData: () => 'first\nsecond' } })
+    input.dispatchEvent(paste)
+    await tick()
+    expect(paste.defaultPrevented).toBe(true)
+    expect(input.value).toBe('Résumé')
+    expect(document.querySelector('[role=alert]')?.textContent).toBe(
+      'toolbar.insert.replacementFontHelp'
+    )
+    for (const invalid of [
+      'a\u061cb',
+      'a\u200eb',
+      'a\u202eb',
+      'a\u2066b',
+      'a\ud800b',
+      'Café 😀',
+      'aΩ',
+      '東京',
+      ' \u0301',
+    ]) {
+      setInputValue('#replacement', invalid)
+      await tick()
+      expect(save.disabled).toBe(true)
+    }
+    setInputValue('#replacement', 'Café ' + String.fromCodePoint(0x10780))
+    await tick()
+    expect(save.disabled).toBe(false)
+    await unmount(component)
+  })
+
+  it('protects the original queued font even when an unsent change chooses another', async () => {
+    const { component, save } = await editor('replaceText')
+    setInputValue('#replacement', 'Café')
+    openDialogMock.mockResolvedValueOnce('fonts/alpha.ttf').mockResolvedValueOnce('fonts/beta.ttf')
+    findButton('toolbar.insert.chooseFont').click()
+    await flushPromises()
+    findButton('toolbar.insert.addChange').click()
+    await tick()
+    findButton('toolbar.insert.chooseFont').click()
+    await flushPromises()
+    saveDialogMock.mockResolvedValueOnce('fonts/alpha.ttf')
+    save.click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('security.chooseCopy')
+    expect(pdfApiMocks.applyDirectObjectEdits).not.toHaveBeenCalled()
+    expect(document.querySelector('.font-row bdi')?.textContent).toBe('beta.ttf')
+    await unmount(component)
+  })
+
+  it('ignores a replacement font chosen after switching away and back', async () => {
+    let notify!: (id: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return () => {}
+    })
+    const { component } = await editor('replaceText')
+    openDialogMock.mockImplementationOnce(async () => {
+      notify('doc-2')
+      notify('doc-1')
+      return 'fonts/alpha.ttf'
+    })
+    findButton('toolbar.insert.chooseFont').click()
+    await flushPromises()
+    expect(document.querySelector('dialog')).toBeNull()
+    expect(document.body.textContent).not.toContain('alpha.ttf')
+    expect(pdfApiMocks.applyDirectObjectEdits).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('keeps queued replacement fonts per object through editing, undo, redo and protected save', async () => {
+    pdfApiMocks.inspectDirectPageObjects.mockResolvedValueOnce({
+      pageIndex: 1,
+      pageWidth: 612,
+      pageHeight: 792,
+      warnings: [],
+      objects: [
+        { ...item, kind: 'text', objectId: 'text-1', label: 'Original', fontName: 'Helvetica' },
+        { ...item, kind: 'text', objectId: 'text-2', label: 'Second', fontName: 'Helvetica' },
+      ],
+    })
+    const { component, save } = await editor('replaceText')
+    setInputValue('#replacement', 'Café')
+    openDialogMock
+      .mockResolvedValueOnce('fonts/alpha.ttf')
+      .mockResolvedValueOnce('fonts/beta.ttf')
+      .mockResolvedValueOnce('fonts/gamma.ttf')
+    findButton('toolbar.insert.chooseFont').click()
+    await flushPromises()
+    findButton('toolbar.insert.addChange').click()
+    await tick()
+    setSelectValue('#edit-object', '1')
+    await tick()
+    expect(document.querySelector('.font-row bdi')).toBeNull()
+    setInputValue('#replacement', 'Καλημέρα')
+    findButton('toolbar.insert.chooseFont').click()
+    await flushPromises()
+    findButton('toolbar.insert.addChange').click()
+    await tick()
+    expect(document.querySelectorAll('.change-list li')).toHaveLength(2)
+    expect(document.querySelector('dialog')?.textContent).not.toContain('fonts/')
+    findButton('toolbar.insert.undoChange').click()
+    await tick()
+    expect(document.querySelector('.font-row bdi')).toBeNull()
+    findButton('toolbar.insert.redoChange').click()
+    await tick()
+    expect(document.querySelector('.font-row bdi')?.textContent).toBe('beta.ttf')
+    findButton('toolbar.insert.chooseFont').click()
+    await flushPromises()
+    findButton('toolbar.insert.updateChange').click()
+    await tick()
+    expect(document.querySelector('.font-row bdi')?.textContent).toBe('gamma.ttf')
+    findButton('toolbar.insert.undoChange').click()
+    await tick()
+    expect(document.querySelector('.font-row bdi')?.textContent).toBe('beta.ttf')
+    findButton('toolbar.insert.redoChange').click()
+    await tick()
+    expect(document.querySelector('.font-row bdi')?.textContent).toBe('gamma.ttf')
+    setSelectValue('#edit-object', '0')
+    await tick()
+    expect(document.querySelector('.font-row bdi')?.textContent).toBe('alpha.ttf')
+    saveDialogMock.mockResolvedValueOnce('fonts/alpha.ttf').mockResolvedValueOnce('fonts/gamma.ttf')
+    save.click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('security.chooseCopy')
+    save.click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('security.chooseCopy')
+    expect(pdfApiMocks.applyDirectObjectEdits).not.toHaveBeenCalled()
+    save.click()
+    await flushPromises()
+    expect(pdfApiMocks.applyDirectObjectEdits).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      outputPath,
+      edits: [
+        {
+          pageIndex: 1,
+          objectId: 'text-1',
+          action: 'replace',
+          searchText: 'Original',
+          replacementText: 'Café',
+          fontPath: 'fonts/alpha.ttf',
+        },
+        {
+          pageIndex: 1,
+          objectId: 'text-2',
+          action: 'replace',
+          searchText: 'Second',
+          replacementText: 'Καλημέρα',
+          fontPath: 'fonts/gamma.ttf',
+        },
+      ],
+    })
+    await unmount(component)
+  })
+
+  it('allows an explicit font for ASCII and removes it with its queued change', async () => {
+    const { component, save } = await editor('replaceText')
+    setInputValue('#replacement', 'Updated')
+    openDialogMock.mockResolvedValueOnce('fonts/alpha.ttf')
+    findButton('toolbar.insert.chooseFont').click()
+    await flushPromises()
+    findButton('toolbar.insert.addChange').click()
+    await tick()
+    expect(document.querySelector('.change-list')?.textContent).toContain('alpha.ttf')
+    findButton('toolbar.insert.removeQueued').click()
+    await tick()
+    expect(document.querySelector('.font-row bdi')).toBeNull()
+    expect(document.querySelector('.change-list')?.textContent).not.toContain('alpha.ttf')
+    expect(save.disabled).toBe(true)
+    setInputValue('#replacement', 'Updated')
+    openDialogMock.mockResolvedValueOnce('fonts/alpha.ttf')
+    findButton('toolbar.insert.chooseFont').click()
+    await flushPromises()
+    save.click()
+    await flushPromises()
+    expect(pdfApiMocks.applyDirectObjectEdits).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      outputPath,
+      edits: [
+        {
+          pageIndex: 1,
+          objectId: 'text-1',
+          action: 'replace',
+          searchText: 'Original',
+          replacementText: 'Updated',
+          fontPath: 'fonts/alpha.ttf',
+        },
+      ],
+    })
+    await unmount(component)
+  })
+
+  it('keeps replacement fonts attached to their own pages', async () => {
+    const { component } = await editor('replaceText')
+    setInputValue('#replacement', 'Café')
+    openDialogMock.mockResolvedValueOnce('fonts/alpha.ttf').mockResolvedValueOnce('fonts/beta.ttf')
+    findButton('toolbar.insert.chooseFont').click()
+    await flushPromises()
+    findButton('toolbar.insert.addChange').click()
+    await tick()
+    pdfApiMocks.inspectDirectPageObjects.mockImplementation(async ({ pageIndex }) => ({
+      pageIndex,
+      pageWidth: 612,
+      pageHeight: 792,
+      warnings: [],
+      objects: [
+        {
+          ...item,
+          pageIndex,
+          kind: 'text',
+          objectId: pageIndex === 1 ? 'text-1' : 'text-2',
+          label: pageIndex === 1 ? 'Original' : 'Second',
+          fontName: 'Helvetica',
+        },
+      ],
+    }))
+    setInputValue('#edit-page', '3')
+    document.querySelector('#edit-page')!.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushPromises()
+    expect(document.querySelector('.font-row bdi')).toBeNull()
+    setInputValue('#replacement', 'Καλημέρα')
+    findButton('toolbar.insert.chooseFont').click()
+    await flushPromises()
+    findButton('toolbar.insert.addChange').click()
+    await tick()
+    setInputValue('#edit-page', '2')
+    document.querySelector('#edit-page')!.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushPromises()
+    expect(document.querySelector('.font-row bdi')?.textContent).toBe('alpha.ttf')
+    expect(document.querySelector('dialog')?.textContent).not.toContain('fonts/')
+    await unmount(component)
+  })
+
+  it.each(['Résumé', '   ', 'A'.repeat(8193)])(
+    'offers no replacement for an unsupported source run',
+    async label => {
+      pdfApiMocks.inspectDirectPageObjects.mockResolvedValueOnce({
+        pageIndex: 1,
+        pageWidth: 612,
+        pageHeight: 792,
+        warnings: [],
+        objects: [{ ...item, kind: 'text', objectId: 'text-1', label, fontName: 'Helvetica' }],
+      })
+      const { component, save } = await editor('replaceText')
+      expect(document.querySelector('#replacement')).toBeNull()
+      expect(document.querySelector('.bounds input')).toBeNull()
+      expect(document.querySelector('dialog [role=status]')?.textContent).toBe(
+        'toolbar.insert.readOnly'
+      )
+      expect(save.disabled).toBe(true)
+      await unmount(component)
+    }
+  )
 
   it('shows read-only objects and submits new coordinates and size for the selected item only', async () => {
     const { component, save } = await editor('inspectObjects')

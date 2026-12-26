@@ -49,11 +49,13 @@ Both options lose links, accessibility tags and the original text layer. The app
 
 ### Editing a page
 
-Open **Insert → Inspect objects** to select a text run, picture or shape. When the editor recognizes the object, you can move it, resize it or delete it. **Insert → Replace text** replaces a complete supported text run with printable ASCII. For one edit, choose **Save copy**.
+Open **Insert → Inspect objects** to select a text run, picture or shape. When the editor recognizes the object, you can move it, resize it or delete it. For one edit, choose **Save copy**.
+
+Use **Insert → Replace text** to replace one complete, unique run of printable ASCII in standard Helvetica or Courier. For accented text such as **Ångström** or **café**, choose a local static TrueType font that covers the new text. Use one script per replacement, either Latin, Greek or Cyrillic. A selected font requires an unscaled text run of 6 to 240 points. The app keeps the original baseline, size and color. A missing glyph or text extending beyond the visible page stops the save. Longer replacements can overlap nearby objects because the surrounding text stays in place. Check the result before sharing. After you reopen the copy, the new embedded text no longer qualifies for standard-font replacement.
 
 For several edits, choose **Add change** after each one. Switch pages inside the editor to continue. You can undo and redo changes before saving. Changing the same object again replaces its previous entry. Review the list and choose **Save copy** with a new file name. This also includes a valid change you are still editing. The editor saves up to 512 objects in one copy. If the original has changed or any edit cannot be applied, the app leaves the files untouched.
 
-For new text in other scripts, choose **Insert → Text box** and select a local static TrueType font that covers the characters. Use one line and one writing direction per box. The app embeds the full font, up to 16 MiB. Check the font license before sharing the PDF.
+For new text in other scripts, choose **Insert → Text box** and select a local static TrueType font that covers the characters. Use one line and one writing direction per box. Text boxes and replacements embed the full selected fonts, up to 16 MiB each and 32 MiB in total. Check the font licenses before sharing the PDF.
 
 Complex content and rotated pages have editing limits. **Deleting an object is not secure redaction.** Use the [redaction workflow](#redaction-limits) to remove sensitive information.
 

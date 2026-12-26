@@ -148,12 +148,16 @@ function isPdfDirectObjectEdit(value: unknown): value is PdfDirectObjectEdit {
         isPdfDirectEditBounds(candidate) && candidate.width > 0 && candidate.height > 0,
     }) ||
     hasStrictShape(value, { ...target, action: isOneOf('delete') }) ||
-    hasStrictShape(value, {
-      ...target,
-      action: isOneOf('replace'),
-      searchText: isString,
-      replacementText: isString,
-    })
+    hasStrictShape(
+      value,
+      {
+        ...target,
+        action: isOneOf('replace'),
+        searchText: isString,
+        replacementText: isString,
+      },
+      { fontPath: isString }
+    )
   )
 }
 
@@ -382,14 +386,18 @@ export const PDF_COMMAND_SCHEMAS = {
   ),
   replace_direct_text: schemaFor<'replace_direct_text'>(
     (value): value is ApiCommandArgs<'replace_direct_text'> =>
-      hasStrictShape(value, {
-        docId: isString,
-        pageIndex: isNumber,
-        bounds: candidate => candidate === null || isPdfDirectEditBounds(candidate),
-        searchText: isString,
-        replacementText: isString,
-        outputPath: isString,
-      }),
+      hasStrictShape(
+        value,
+        {
+          docId: isString,
+          pageIndex: isNumber,
+          bounds: candidate => candidate === null || isPdfDirectEditBounds(candidate),
+          searchText: isString,
+          replacementText: isString,
+          outputPath: isString,
+        },
+        { fontPath: isString }
+      ),
     isPdfDirectTextEditResult
   ),
   edit_direct_page_object: schemaFor<'edit_direct_page_object'>(

@@ -388,7 +388,7 @@ export type PdfDirectObjectEdit = {
 } & (
   | { action: 'transform'; bounds: PdfDirectEditBounds }
   | { action: 'delete' }
-  | { action: 'replace'; searchText: string; replacementText: string }
+  | { action: 'replace'; searchText: string; replacementText: string; fontPath?: string }
 )
 
 export interface PdfDirectEditTextStyle {

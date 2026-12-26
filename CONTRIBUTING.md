@@ -524,7 +524,9 @@ at four rotations. A second export must retain one searchable copy of each
 word, including on the page omitted from the first selection.
 
 Set `NINEHUNDREDPDF_TEST_FONT` to an embeddable DejaVu Sans TrueType file
-to run the Unicode text-box round trip. Set `NINEHUNDREDPDF_TEST_BENGALI`
+to run the Unicode text-box and replacement round trips. Poppler checks
+single and queued replacements for positioning, text, color, unchanged
+neighbors and embedded fonts. Set `NINEHUNDREDPDF_TEST_BENGALI`
 and `NINEHUNDREDPDF_TEST_ETHIOPIC` to the regular static TrueType files for
 Noto Sans Bengali and Noto Sans Ethiopic to exercise those scripts. Ubuntu
 CI uses Fontconfig to select the fonts from `fonts-dejavu-core` and

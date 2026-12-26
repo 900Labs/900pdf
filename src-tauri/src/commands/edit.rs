@@ -205,6 +205,8 @@ pub enum DirectObjectEdit {
         object_id: String,
         search_text: String,
         replacement_text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        font_path: Option<String>,
     },
 }
 
@@ -1200,7 +1202,6 @@ pub fn apply_direct_object_edits(
     objects::write_batch(&state, &doc_id, &edits, output_path)
 }
 
-#[tauri::command(async)]
 pub fn replace_direct_text(
     state: tauri::State<'_, AppState>,
     doc_id: String,
@@ -1210,13 +1211,69 @@ pub fn replace_direct_text(
     replacement_text: String,
     output_path: String,
 ) -> AppResult<DirectTextEditResult> {
+    replace_direct_text_with_font(
+        state,
+        doc_id,
+        page_index,
+        bounds,
+        search_text,
+        replacement_text,
+        output_path,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn replace_direct_text_with_font(
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    page_index: u32,
+    bounds: Option<DirectEditBounds>,
+    search_text: String,
+    replacement_text: String,
+    output_path: String,
+    font_path: Option<String>,
+) -> AppResult<DirectTextEditResult> {
     objects::write_copy(
         &state,
         &doc_id,
         page_index,
-        objects::Edit::Replace(&search_text, &replacement_text, bounds.as_ref()),
+        objects::Edit::Replace {
+            search: &search_text,
+            replacement: &replacement_text,
+            selection: bounds.as_ref(),
+            font_path: font_path.as_deref(),
+        },
         output_path,
     )
+}
+
+pub(crate) mod ipc {
+    use super::{AppResult, AppState, DirectEditBounds, DirectTextEditResult};
+
+    #[allow(clippy::too_many_arguments)]
+    #[tauri::command(async)]
+    pub(crate) fn replace_direct_text(
+        state: tauri::State<'_, AppState>,
+        doc_id: String,
+        page_index: u32,
+        bounds: Option<DirectEditBounds>,
+        search_text: String,
+        replacement_text: String,
+        output_path: String,
+        font_path: Option<String>,
+    ) -> AppResult<DirectTextEditResult> {
+        super::replace_direct_text_with_font(
+            state,
+            doc_id,
+            page_index,
+            bounds,
+            search_text,
+            replacement_text,
+            output_path,
+            font_path,
+        )
+    }
 }
 
 #[tauri::command(async)]
