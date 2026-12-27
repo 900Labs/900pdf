@@ -9,8 +9,11 @@ use crate::commands::{
     annotation_export::{inherited_entry, page_rotation, visible_page_box},
     edit::PageSpace,
 };
-use crate::pdf_engine::{geometry::PageGeometry, DocumentHandle};
+use crate::pdf_engine::DocumentHandle;
 use crate::utils::error::{AppError, AppResult};
+
+mod rotation;
+use rotation::{upright_axes, Rotation};
 
 const MAX_PAGE_CONTENT: usize = 256 * 1024;
 const MAX_STREAMS: usize = 32;
@@ -56,6 +59,12 @@ pub(super) struct VisibleGlyph {
     pub(super) bounds: Bounds,
 }
 
+struct SourcePage {
+    crop: Bounds,
+    rotation: u16,
+    lines: Vec<SourceLine>,
+}
+
 struct SourceLine {
     bytes: Vec<u8>,
     origin: [f64; 2],
@@ -77,18 +86,19 @@ pub(super) fn verified_lines(
     handle: &DocumentHandle,
     page_index: u16,
 ) -> AppResult<VisiblePage> {
-    let (crop, source_lines) = source_page(source, page_id).ok_or_else(unsupported)?;
+    let source = source_page(source, page_id).ok_or_else(unsupported)?;
     handle.with_document(move |document| {
         let page = document
             .pages()
             .get(page_index)
             .map_err(|_| unsupported())?;
-        let geometry = PageGeometry::from_page(&page).map_err(|_| unsupported())?;
-        verify_page(&page, geometry, crop, source_lines).ok_or_else(unsupported)
+        let rotation =
+            Rotation::checked(&page, source.crop, source.rotation).map_err(|_| unsupported())?;
+        verify_page(&page, &rotation, source).ok_or_else(unsupported)
     })
 }
 
-fn source_page(document: &Document, id: ObjectId) -> Option<(Bounds, Vec<SourceLine>)> {
+fn source_page(document: &Document, id: ObjectId) -> Option<SourcePage> {
     let catalog = document.catalog().ok()?;
     if [b"AcroForm".as_slice(), b"OCProperties"]
         .into_iter()
@@ -101,9 +111,7 @@ fn source_page(document: &Document, id: ObjectId) -> Option<(Bounds, Vec<SourceL
         return None;
     }
     PageSpace::for_page(document, id).ok()?;
-    if page_rotation(document, id).ok()? != 0 {
-        return None;
-    }
+    let rotation = u16::try_from(page_rotation(document, id).ok()?).ok()?;
     let crop = visible_page_box(document, id).ok()?.map(f64::from);
     if !crop
         .into_iter()
@@ -138,8 +146,12 @@ fn source_page(document: &Document, id: ObjectId) -> Option<(Bounds, Vec<SourceL
         None
     };
     let content = read_contents(document, page)?;
-    let lines = parse_text(document, fonts, &content)?;
-    Some((crop, lines))
+    let lines = parse_text(document, fonts, &content, rotation)?;
+    Some(SourcePage {
+        crop,
+        rotation,
+        lines,
+    })
 }
 
 fn read_contents(document: &Document, page: &Dictionary) -> Option<Vec<u8>> {
@@ -213,7 +225,11 @@ fn parse_text(
     document: &Document,
     fonts: Option<&Dictionary>,
     content: &[u8],
+    rotation: u16,
 ) -> Option<Vec<SourceLine>> {
+    let axes = upright_axes(rotation)?;
+    let [_, _, up_x, up_y] = axes;
+    let displayed_baseline = |[x, y]: [f64; 2]| up_x * x + up_y * y;
     let operations = Content::decode_strict(content).ok()?.operations;
     if operations.len() > MAX_OPERATORS {
         return None;
@@ -245,7 +261,7 @@ fn parse_text(
             }
             (Some(current), "Tm") => {
                 let [a, b, c, d, x, y] = numbers(args)?;
-                if [a, b, c, d] != [1., 0., 0., 1.] {
+                if [a, b, c, d] != axes {
                     return None;
                 }
                 current.reposition([x, y]);
@@ -255,11 +271,11 @@ fn parse_text(
                 if op == "TD" {
                     current.leading = -dy;
                 }
-                current.translate(dx, dy)?;
+                current.translate(dx, dy, axes)?;
             }
             (Some(current), "TL") => current.leading = numbers::<1>(args)?[0],
             (Some(current), "T*") if args.is_empty() && current.leading > 0. => {
-                current.translate(0., -current.leading)?;
+                current.translate(0., -current.leading, axes)?;
             }
             (Some(_), "Tr" | "Tc" | "Tw" | "Ts") if numbers(args) == Some([0.]) => {}
             (Some(_), "Tz") if numbers(args) == Some([100.]) => {}
@@ -276,10 +292,10 @@ fn parse_text(
                     return None;
                 }
                 let origin = current.origin?;
-                if lines
-                    .last()
-                    .is_some_and(|previous| origin[1] + GEOMETRY_TOLERANCE >= previous.origin[1])
-                {
+                if lines.last().is_some_and(|previous| {
+                    displayed_baseline(origin) + GEOMETRY_TOLERANCE
+                        >= displayed_baseline(previous.origin)
+                }) {
                     return None;
                 }
                 let (font, font_size) = current.font?;
@@ -303,9 +319,15 @@ impl TextState {
         self.shown_at_origin = false;
     }
 
-    fn translate(&mut self, dx: f64, dy: f64) -> Option<()> {
-        let [x, y] = self.origin.unwrap_or_default();
-        let origin = [x + dx, y + dy];
+    fn translate(&mut self, dx: f64, dy: f64, axes: [f64; 4]) -> Option<()> {
+        let [x, y] = match self.origin {
+            Some(origin) => origin,
+            None if axes == [1., 0., 0., 1.] => [0., 0.],
+            // Td does not establish a rotated basis. Require an initial Tm.
+            None => return None,
+        };
+        let [a, b, c, d] = axes;
+        let origin = [x + a * dx + c * dy, y + b * dx + d * dy];
         if !origin
             .into_iter()
             .all(|coordinate| coordinate.abs() <= MAX_PAGE_COORDINATE)
@@ -387,13 +409,12 @@ fn valid_literal(bytes: &[u8]) -> bool {
     *first != b' ' && *last != b' ' && bytes.iter().all(|&code| win_ansi_char(code).is_some())
 }
 
-fn verify_page(
-    page: &PdfPage<'_>,
-    geometry: PageGeometry,
-    crop: Bounds,
-    source: Vec<SourceLine>,
-) -> Option<VisiblePage> {
-    let renderer_crop = matching_crop(geometry, crop)?;
+fn verify_page(page: &PdfPage<'_>, rotation: &Rotation, source: SourcePage) -> Option<VisiblePage> {
+    let SourcePage {
+        crop,
+        rotation: degrees,
+        lines: source,
+    } = source;
     if !page.annotations().is_empty() {
         return None;
     }
@@ -412,11 +433,21 @@ fn verify_page(
     if characters.len() > MAX_GLYPHS + 2 * MAX_LINES {
         return None;
     }
+    let line_ends: Vec<_> = source
+        .iter()
+        .take(source.len().saturating_sub(1))
+        .scan(0, |total, line| {
+            *total += line.bytes.len();
+            Some(*total)
+        })
+        .collect();
     let mut literal_glyphs = Vec::new();
     for index in 0..characters.len() {
         let glyph = characters.get(index).ok()?;
         if glyph.is_generated().ok()? {
-            if !matches!(glyph.unicode_char()?, '\r' | '\n') {
+            if !matches!(glyph.unicode_char()?, '\r' | '\n')
+                || (degrees != 0 && line_ends.binary_search(&literal_glyphs.len()).is_err())
+            {
                 return None;
             }
         } else {
@@ -426,7 +457,7 @@ fn verify_page(
     let mut actual = literal_glyphs.iter();
     let mut lines: Vec<VisibleLine> = Vec::with_capacity(source.len());
     for expected in source {
-        let line = visible_line(expected, &mut actual, crop, renderer_crop)?;
+        let line = visible_line(expected, &mut actual, crop, rotation)?;
         if let Some(previous) = lines.last() {
             if line.bounds[3] + LINE_GAP > previous.bounds[1] {
                 return None;
@@ -444,34 +475,36 @@ fn verify_page(
         .map(|line| line.text.as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    if copy_text.replace("\r\n", "\n") != required {
-        return None;
-    }
+    let copy_text = verified_copy_text(copy_text, &required, degrees)?;
+    let [width, height] = rotation.size();
     Some(VisiblePage {
         lines,
         copy_text,
-        width: geometry.width,
-        height: geometry.height,
+        width,
+        height,
     })
 }
 
-fn matching_crop(geometry: PageGeometry, crop: Bounds) -> Option<Bounds> {
-    let matrix = geometry.image_matrix;
-    let width = f64::from(geometry.width);
-    let height = f64::from(geometry.height);
-    let left = f64::from(matrix.e());
-    let bottom = f64::from(matrix.f());
-    let renderer = [left, bottom, left + width, bottom + height];
-    (geometry.rotation == 0
-        && matrix.b() == 0.
-        && matrix.c() == 0.
-        && substantially_equal(f64::from(matrix.a()), width)
-        && substantially_equal(f64::from(matrix.d()), height)
-        && renderer
-            .into_iter()
-            .zip(crop)
-            .all(|(actual, expected)| substantially_equal(actual, expected)))
-    .then_some(renderer)
+fn verified_copy_text(native: String, required: &str, rotation: u16) -> Option<String> {
+    if rotation == 0 {
+        return (native.replace("\r\n", "\n") == required).then_some(native);
+    }
+
+    // PDFium's bounded copy can omit CR/LF on quarter-turned raw text.
+    // Permit omission only between proved displayed lines. Literal spaces
+    // and all other characters must match exactly.
+    let mut remaining = native.as_str();
+    let mut lines = required.split('\n').peekable();
+    while let Some(line) = lines.next() {
+        remaining = remaining.strip_prefix(line)?;
+        if lines.peek().is_some() {
+            remaining = remaining
+                .strip_prefix("\r\n")
+                .or_else(|| remaining.strip_prefix('\n'))
+                .unwrap_or(remaining);
+        }
+    }
+    remaining.is_empty().then(|| required.replace('\n', "\r\n"))
 }
 
 fn substantially_equal(a: f64, b: f64) -> bool {
@@ -482,8 +515,10 @@ fn visible_line<'a, 'page: 'a>(
     expected: SourceLine,
     actual: &mut impl Iterator<Item = &'a PdfPageTextChar<'page>>,
     crop: Bounds,
-    renderer: Bounds,
+    rotation: &Rotation,
 ) -> Option<VisibleLine> {
+    let renderer = rotation.raw_crop();
+    let expected_origin = rotation.point(expected.origin);
     let mut glyphs: Vec<VisibleGlyph> = Vec::with_capacity(expected.bytes.len());
     let mut text = String::new();
     let mut bounds = [
@@ -495,9 +530,11 @@ fn visible_line<'a, 'page: 'a>(
     for code in expected.bytes {
         let glyph = actual.next()?;
         let character = win_ansi_char(code)?;
+        let matrix = glyph.matrix().ok()?;
         if glyph.unicode_char()? != character
             || glyph.render_mode().ok()? != PdfPageTextRenderMode::FilledUnstroked
-            || !substantially_equal(f64::from(glyph.angle_degrees().ok()?), 0.)
+            || !rotation
+                .admits_matrix([matrix.a(), matrix.b(), matrix.c(), matrix.d()].map(f64::from))
             || !substantially_equal(
                 f64::from(glyph.unscaled_font_size().value),
                 expected.font_size,
@@ -513,10 +550,9 @@ fn visible_line<'a, 'page: 'a>(
         {
             return None;
         }
-        let (x, baseline) = glyph.origin().ok()?;
-        let x = f64::from(x.value);
-        let baseline = f64::from(baseline.value);
-        if !x.is_finite() || !substantially_equal(baseline, expected.origin[1]) {
+        let (raw_x, raw_y) = glyph.origin().ok()?;
+        let [x, baseline] = rotation.point([f64::from(raw_x.value), f64::from(raw_y.value)]);
+        if !x.is_finite() || !substantially_equal(baseline, expected_origin[1]) {
             return None;
         }
         let loose = glyph.loose_bounds().ok()?;
@@ -525,37 +561,24 @@ fn visible_line<'a, 'page: 'a>(
         } else {
             glyph.tight_bounds().ok()?
         };
-        let raw_bounds = [
-            rect.left().value,
-            rect.bottom().value,
-            rect.right().value,
-            rect.top().value,
-        ]
-        .map(f64::from);
+        let raw_bounds = rect_edges(rect);
         if !within_crop(raw_bounds, crop) || !within_crop(raw_bounds, renderer) {
             return None;
         }
-        let x = x - renderer[0];
-        let baseline = baseline - renderer[1];
         if let Some(previous) = glyphs.last_mut() {
             let distance = x - previous.x;
             if !(GEOMETRY_TOLERANCE..=expected.font_size * 1.25).contains(&distance) {
                 return None;
             }
             previous.advance = distance;
-        } else if !substantially_equal(x + renderer[0], expected.origin[0]) {
+        } else if !substantially_equal(x, expected_origin[0]) {
             return None;
         }
-        let advance = f64::from(loose.right().value) - (x + renderer[0]);
+        let advance = rotation.rect(rect_edges(loose))?[2] - x;
         if !(GEOMETRY_TOLERANCE..=expected.font_size * 1.25).contains(&advance) {
             return None;
         }
-        let glyph_bounds = [
-            raw_bounds[0] - renderer[0],
-            raw_bounds[1] - renderer[1],
-            raw_bounds[2] - renderer[0],
-            raw_bounds[3] - renderer[1],
-        ];
+        let glyph_bounds = rotation.rect(raw_bounds)?;
         if character != ' ' {
             bounds = [
                 bounds[0].min(glyph_bounds[0]),
@@ -580,6 +603,16 @@ fn visible_line<'a, 'page: 'a>(
         font_size: expected.font_size,
         glyphs,
     })
+}
+
+fn rect_edges(rect: PdfRect) -> Bounds {
+    [
+        rect.left().value,
+        rect.bottom().value,
+        rect.right().value,
+        rect.top().value,
+    ]
+    .map(f64::from)
 }
 
 fn within_crop([left, bottom, right, top]: Bounds, crop: Bounds) -> bool {
@@ -670,7 +703,7 @@ mod tests {
     }
 
     fn text_ops(content: &[u8]) -> Option<Vec<SourceLine>> {
-        parse_text(&Document::new(), Some(&fonts()), content)
+        parse_text(&Document::new(), Some(&fonts()), content, 0)
     }
 
     const EXAMPLE: &[u8] = b"q 0.1 g BT /F0 16 Tf 1 0 0 1 60.5 265 Tm (R\\351sum\\351 ID 12) Tj 0 -21 TD (Total 1,234.50) Tj T* (Caf\\351) Tj ET Q\n";
@@ -730,6 +763,71 @@ mod tests {
     }
 
     #[test]
+    fn quarter_turns_require_upright_matrices_and_move_in_text_space() {
+        let pdf = Document::new();
+        let fonts = fonts();
+        for (rotation, matrix, next, last) in [
+            (0, "1 0 0 1", [96., 99.], [96., 78.]),
+            (90, "0 1 -1 0", [121., 116.], [142., 116.]),
+            (180, "-1 0 0 -1", [104., 141.], [104., 162.]),
+            (270, "0 -1 1 0", [79., 124.], [58., 124.]),
+        ] {
+            let program = format!(
+                "BT /F0 16 Tf {matrix} 100 120 Tm (Title) Tj -4 -21 TD (Total 1,234.50) Tj T* (End) Tj ET"
+            );
+            let lines = parse_text(&pdf, Some(&fonts), program.as_bytes(), rotation).unwrap();
+            assert_eq!(lines[0].origin, [100., 120.]);
+            assert_eq!(lines[1].origin, next);
+            assert_eq!(lines[2].origin, last);
+            assert!(parse_text(
+                &pdf,
+                Some(&fonts),
+                program.as_bytes(),
+                (rotation + 90) % 360
+            )
+            .is_none());
+        }
+        let no_basis = b"BT /F0 16 Tf 100 120 Td (Sideways) Tj ET";
+        assert!(parse_text(&pdf, Some(&fonts), no_basis, 90).is_none());
+        let upside_down = b"BT /F0 16 Tf 0 -1 1 0 100 120 Tm (Inverted) Tj ET";
+        assert!(parse_text(&pdf, Some(&fonts), upside_down, 90).is_none());
+        let backwards = b"BT /F0 16 Tf 0 1 -1 0 100 120 Tm (Title) Tj 0 21 Td (Previous) Tj ET";
+        assert!(parse_text(&pdf, Some(&fonts), backwards, 90).is_none());
+    }
+
+    #[test]
+    fn rotated_copy_allows_omitted_breaks_only_between_complete_lines() {
+        let expected = "Résumé ID 12\nTotal 1,234.50\nCafé";
+        let canonical = "Résumé ID 12\r\nTotal 1,234.50\r\nCafé";
+        for rotation in [90, 180, 270] {
+            for native in [
+                canonical,
+                "Résumé ID 12\r\nTotal 1,234.50Café",
+                "Résumé ID 12Total 1,234.50\nCafé",
+            ] {
+                assert_eq!(
+                    verified_copy_text(native.into(), expected, rotation).as_deref(),
+                    Some(canonical)
+                );
+            }
+            for native in [
+                "Résumé ID\r\n 12Total 1,234.50Café",
+                "Résumé ID  12Total 1,234.50Café",
+                "Résumé ID 12Total1,234.50Café",
+                "Résumé ID 12Total 1,234.50 Cafe",
+                "Résumé ID 12\r\n\r\nTotal 1,234.50Café",
+            ] {
+                assert!(verified_copy_text(native.into(), expected, rotation).is_none());
+            }
+        }
+        assert!(verified_copy_text("Résumé ID 12Total 1,234.50Café".into(), expected, 0).is_none());
+        assert_eq!(
+            verified_copy_text(canonical.into(), expected, 0).as_deref(),
+            Some(canonical)
+        );
+    }
+
+    #[test]
     fn tracks_exact_regular_standard_fonts_across_lines() {
         let fonts = dictionary! {
             "F0" => font("Helvetica"),
@@ -737,7 +835,7 @@ mod tests {
             "F2" => font("Times-Roman"),
         };
         let program = b"BT /F1 14 Tf 50 265 Td (R\\351sum\\351 1,234.50) Tj 0 -21 Td /F2 12 Tf (R\\351sum\\351 1,234.50) Tj 0 -20 Td /F0 16 Tf (R\\351sum\\351 1,234.50) Tj ET";
-        let lines = parse_text(&Document::new(), Some(&fonts), program).unwrap();
+        let lines = parse_text(&Document::new(), Some(&fonts), program, 0).unwrap();
         assert_eq!(lines.len(), 3);
         assert_eq!(
             (lines[0].font, lines[0].font_size),
@@ -761,7 +859,7 @@ mod tests {
         let fonts = dictionary! { "F0" => font("Courier"), "F1" => font("Times-Roman") };
         let program =
             b"BT /F0 14 Tf 50 265 Td (Total) Tj /F1 14 Tf 1 0 0 1 260 265 Tm (1,234.50) Tj ET";
-        assert!(parse_text(&Document::new(), Some(&fonts), program).is_none());
+        assert!(parse_text(&Document::new(), Some(&fonts), program, 0).is_none());
     }
 
     #[test]
@@ -790,7 +888,7 @@ mod tests {
                 let mut font = font(name);
                 font.set(key, Object::Reference((20, 0)));
                 let fonts = dictionary! { "F0" => font };
-                assert!(parse_text(&Document::new(), Some(&fonts), EXAMPLE).is_none());
+                assert!(parse_text(&Document::new(), Some(&fonts), EXAMPLE, 0).is_none());
             }
             for encoding in ["StandardEncoding", "MacRomanEncoding"] {
                 let mut font = font(name);
@@ -831,9 +929,10 @@ mod tests {
             }
             .into(),
         );
-        let (crop, lines) = source_page(&pdf, page).unwrap();
-        assert_eq!(crop, [35., 30., 465., 310.]);
-        assert_eq!(lines.len(), 3);
+        let source = source_page(&pdf, page).unwrap();
+        assert_eq!(source.crop, [35., 30., 465., 310.]);
+        assert_eq!(source.rotation, 0);
+        assert_eq!(source.lines.len(), 3);
         pdf.get_dictionary_mut(page)
             .unwrap()
             .set("CropBox", Object::Null);

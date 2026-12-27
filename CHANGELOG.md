@@ -10,6 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Keep original text selectable in eligible PDF/A copies of rotated
+  pages when the lines read upright inside the displayed crop.
+
 - Recognize scanned pages directly during Word export. Choose installed
   languages in order, follow progress and cancel before saving.
 

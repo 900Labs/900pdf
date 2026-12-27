@@ -43,9 +43,11 @@ Acknowledge the changes, choose a new PDF filename and wait for conversion. You 
 
 ### When original text can be preserved
 
-Look for unrotated, text-only pages with clearly separated lines of dark text. The supported fonts are regular **Helvetica**, **Courier** and **Times-Roman** using standard Type 1 definitions with explicit WinAnsi encoding. Different lines can use different supported fonts. A line that switches fonts partway through is unsupported. Embedded fonts, bold or italic variants, custom encodings and images are outside this method. Unusual spacing or very dense text may also require another method.
+Look for text-only pages with clearly separated lines of dark text that read upright on screen. Pages rotated by 90°, 180° or 270° can qualify when the text orientation compensates for that rotation. A crop can start away from the original page corner. All characters must fit inside the displayed crop. Sideways lines and skewed text are unsupported.
 
-900PDF checks the source characters, positions and visible ink. It then reopens the proposed copy and compares the text and placement before validation. Check an identifier, an accented word and a number with punctuation in your PDF reader.
+The supported fonts are regular **Helvetica**, **Courier** and **Times-Roman** using standard Type 1 definitions with explicit WinAnsi encoding. Different lines can use different supported fonts. A line that switches fonts partway through is unsupported. Embedded fonts, bold or italic variants, custom encodings and images are outside this method. Unusual spacing or very dense text may also require another method.
+
+900PDF checks the source characters, positions and visible ink. It then reopens the proposed copy and compares the text and placement before validation. Search for an identifier, an accented word and a number with punctuation in your PDF reader. Check that the highlights sit over the visible letters and digits, especially near cropped edges.
 
 If a page has hidden text, clipped words, uncertain character mappings or unsupported artwork, this method can stop the whole conversion. No copy is saved. To proceed, select a different method and confirm the warning again. The app never starts OCR automatically.
 

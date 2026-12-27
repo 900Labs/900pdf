@@ -288,6 +288,73 @@ def check_standard_fonts(directory):
     print("Poppler verified standard-font PDF/A text, word positions, font mappings and pixels")
 
 
+ROTATED_SELECTABLE_LINES = [
+    "Faktura / Invoice 00042",
+    "Résumé Ångström",
+    "Antal / Qty 007",
+    "Totalt / Total 1 234,50",
+]
+ROTATED_SELECTABLE_STARTS = ((34, 52), (43, 99), (38, 147), (47, 197))
+
+
+def check_rotated_source_geometry(info):
+    rows = re.findall(r"^Page\s+(\d+) (rot|CropBox):[ \t]+([^\n]+)$", info, re.MULTILINE)
+    standard_require(len(rows) == 8, "Rotated source page geometry is incomplete")
+    parsed = {(int(page), kind): value.split() for page, kind, value in rows}
+    standard_require(len(parsed) == 8, "Rotated source page geometry is duplicated")
+    for number, angle in enumerate((0, 90, 180, 270), 1):
+        expected = [35, 30, 465, 310] if angle in (0, 180) else [35, 30, 315, 460]
+        standard_require(parsed.get((number, "rot")) == [str(angle)] and
+                         list(map(float, parsed.get((number, "CropBox"), []))) == expected,
+                         "Rotated source crop or rotation changed")
+
+
+def check_rotated_source_positions(words):
+    index = 0
+    for line, (x, baseline) in zip(ROTATED_SELECTABLE_LINES, ROTATED_SELECTABLE_STARTS):
+        first = words[index]
+        left = float(first.attrib["xMin"])
+        top = float(first.attrib["yMin"])
+        bottom = float(first.attrib["yMax"])
+        standard_require(abs(left - x) <= 2 and abs((top + bottom) / 2 - baseline) <= 15,
+                         "Rotated source word placement changed")
+        index += len(line.split())
+
+
+def check_rotated_selectable(directory):
+    source = directory / "pdfa-rotated-text-source.pdf"
+    image_only = directory / "pdfa-rotated-text-image-only.pdf"
+    archive = directory / "pdfa-rotated-text-selectable.pdf"
+
+    def lines(path):
+        result = standard_font_poppler("pdftotext", "-cropbox", "-raw", "-enc", "UTF-8", path, "-").decode("utf-8").split("\f")
+        standard_require(len(result) == 5 and result[-1] == "", "Rotated selectable page boundaries changed")
+        return [page.strip().splitlines() for page in result[:-1]]
+
+    def words(path):
+        tree = ET.fromstring(standard_font_poppler("pdftotext", "-cropbox", "-bbox", path, "-"))
+        pages = tree.findall(".//{*}page")
+        standard_require(len(pages) == 4, "Rotated selectable page count changed")
+        return [page.findall(".//{*}word") for page in pages]
+
+    check_rotated_source_geometry(standard_font_poppler("pdfinfo", "-box", "-f", "1", "-l", "4", source).decode("utf-8"))
+    standard_require(lines(source) == [ROTATED_SELECTABLE_LINES] * 4, "Rotated source text or order changed")
+    standard_require(lines(archive) == [ROTATED_SELECTABLE_LINES] * 4, "Rotated selectable text or order changed")
+    standard_require(lines(image_only) == [[]] * 4, "Rotated image-only reference contains text")
+    for number in range(1, 5):
+        validate_standard_font_listing(standard_font_poppler("pdffonts", "-f", str(number), "-l", str(number), source),
+                                       ("Helvetica", "Times-Roman", "Courier"))
+    validate_archival_font_listing(standard_font_poppler("pdffonts", archive))
+    standard_require(len(standard_font_poppler("pdffonts", image_only).decode("utf-8").splitlines()) == 2,
+                     "Rotated image-only reference unexpectedly contains fonts")
+    for number, (before, after) in enumerate(zip(words(source), words(archive)), 1):
+        check_rotated_source_positions(before)
+        compare_standard_font_page(before, after, standard_font_raster(source, number),
+                                   standard_font_raster(archive, number), standard_font_raster(image_only, number),
+                                   ROTATED_SELECTABLE_LINES)
+    print("Poppler verified rotated PDF/A text, word positions, font mappings and pixels")
+
+
 def check_searchable_pdfa(directory):
     source = directory / "pdfa-searchable-source.pdf"
     image_only = directory / "pdfa-searchable-image-only.pdf"
@@ -1286,7 +1353,9 @@ def check_batch(directory, executable):
 if __name__ == "__main__":
     try:
         directory = Path(sys.argv[1])
-        if sys.argv[2] == "--standard-fonts-only":
+        if sys.argv[2] == "--rotated-selectable-only":
+            check_rotated_selectable(directory)
+        elif sys.argv[2] == "--standard-fonts-only":
             check_standard_fonts(directory)
         elif sys.argv[2] == "--signed-copies-only":
             check_signed_copies(directory)
@@ -1304,6 +1373,9 @@ if __name__ == "__main__":
             check_docx(directory, raster)
             check_batch(directory, Path(sys.argv[2]).resolve(strict=True))
     except (OSError, ValueError, KeyError, IndexError, subprocess.TimeoutExpired, ET.ParseError) as error:
+        if len(sys.argv) > 2 and sys.argv[2] == "--rotated-selectable-only":
+            detail = str(error) if isinstance(error, StandardFontError) else "verification failed"
+            sys.exit(f"Rotated selectable outputs: {detail}")
         if len(sys.argv) > 2 and sys.argv[2] == "--standard-fonts-only":
             detail = str(error) if isinstance(error, StandardFontError) else "verification failed"
             sys.exit(f"Standard-font outputs: {detail}")
