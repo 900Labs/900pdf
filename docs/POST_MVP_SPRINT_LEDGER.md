@@ -1169,6 +1169,10 @@ test command with `TMPDIR="$PWD/.tmp"`.
 
 ### Editable Word copies
 
+- Verify recognized invoice rows as real Word table cells on scans and
+  pages with selectable headings. Check amounts, leading zeros and an
+  edited cell in Writer. Check that aligned prose stays in paragraphs.
+
 - For mixed scans, compare the default and opt-in Word copies. Check
   cropped and rotated pages for one header, the scanned body and one
   footer in order. Verify invisible text permission independently and

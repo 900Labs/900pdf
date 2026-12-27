@@ -5,6 +5,8 @@ use std::cell::RefCell;
 
 #[path = "scan_ocr/mixed.rs"]
 mod mixed;
+#[path = "scan_ocr/tables.rs"]
+mod tables;
 
 const LANGUAGE: &str = "swe+eng";
 const MISSING: &str = "swe+zzzz_900pdf_fixture";

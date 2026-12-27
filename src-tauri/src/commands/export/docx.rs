@@ -149,15 +149,11 @@ pub(super) fn export(
         excluded_hidden_text |= layout.excluded_hidden_text();
         let recognized = if let Some((engine, job)) = &recognition {
             match layout.ocr_input()? {
-                OcrInput::Scan => {
-                    let paragraphs = engine.recognize_page(&handle, index as u32, job)?;
-                    write_ocr_paragraphs(&mut package, &mut budget, paragraphs)?
-                }
-                OcrInput::Mixed => {
-                    let lines = engine.recognize_mixed_page(&handle, index as u32, job)?;
-                    let recognized = !lines.is_empty();
-                    layout.merge_ocr(lines);
-                    recognized
+                input @ (OcrInput::Scan | OcrInput::Mixed) => {
+                    let mixed = matches!(input, OcrInput::Mixed);
+                    let recognized =
+                        engine.recognize_positioned_page(&handle, index as u32, job, mixed)?;
+                    layout.merge_ocr_page(recognized, mixed)
                 }
                 _ => false,
             }
@@ -168,10 +164,8 @@ pub(super) fn export(
             ocr_page_count += 1;
         }
         if layout.is_empty() {
-            if !recognized {
-                pages_without_text += 1;
-                package.write_paragraph("", ParagraphStyle::Body)?;
-            }
+            pages_without_text += 1;
+            package.write_paragraph("", ParagraphStyle::Body)?;
         } else {
             let pictures = candidates.map_or_else(Vec::new, |candidates| {
                 pictures::extract(
@@ -281,22 +275,6 @@ fn guard_export_output(
     } else {
         guard_outputs(Some(state), &outputs, &inputs)
     }
-}
-
-fn write_ocr_paragraphs(
-    package: &mut DocxPackage<File>,
-    budget: &mut TextBudget,
-    paragraphs: Vec<String>,
-) -> AppResult<bool> {
-    let mut has_text = false;
-    for text in paragraphs {
-        if !text.trim().is_empty() {
-            budget.record_counts(text.len(), 1)?;
-            package.write_paragraph(&text, ParagraphStyle::Body)?;
-            has_text = true;
-        }
-    }
-    Ok(has_text)
 }
 
 struct TextBudget {

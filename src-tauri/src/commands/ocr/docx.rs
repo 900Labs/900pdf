@@ -1,6 +1,6 @@
-//! Recognize editable Word paragraphs from a checked, visible page raster.
+//! Recognize editable Word text and word positions from a checked page raster.
 mod positioned;
-pub(crate) use positioned::DocxOcrLine;
+pub(crate) use positioned::{DocxOcrLine, DocxOcrWord};
 
 use std::fs::{self, File};
 use std::io::Read;
@@ -23,6 +23,14 @@ pub(crate) struct DocxOcr {
     app_data_dir: PathBuf,
     recognition: RecognitionEngine,
     options: OcrOptions,
+}
+
+pub(crate) struct DocxOcrPage {
+    pub(crate) lines: Vec<DocxOcrLine>,
+    /// Original plain OCR reading order for image-only pages.
+    pub(crate) paragraphs: Vec<String>,
+    /// Width of the cropped, rotated page in displayed PDF points.
+    pub(crate) width: f32,
 }
 
 pub(crate) fn validate_docx_ocr_language(language: &str) -> AppResult<()> {
@@ -53,27 +61,29 @@ pub(crate) fn prepare_docx_ocr(
 }
 
 impl DocxOcr {
-    pub(crate) fn recognize_page(
+    pub(crate) fn recognize_positioned_page(
         &self,
         handle: &DocumentHandle,
         index: u32,
         job: &SearchablePdfJob<'_>,
-    ) -> AppResult<Vec<String>> {
-        self.with_page_raster(handle, index, job, false, |png, directory, _| {
-            self.recognize_raster(png, directory, job)
-        })
-    }
-
-    pub(crate) fn recognize_mixed_page(
-        &self,
-        handle: &DocumentHandle,
-        index: u32,
-        job: &SearchablePdfJob<'_>,
-    ) -> AppResult<Vec<DocxOcrLine>> {
-        self.with_page_raster(handle, index, job, true, |png, directory, raster| {
-            let path = self.recognize_to_file(png, directory, job, "tsv")?;
-            positioned::read_lines(&path, raster.pixels, raster.geometry.height)
-        })
+        mask_existing_text: bool,
+    ) -> AppResult<DocxOcrPage> {
+        self.with_page_raster(
+            handle,
+            index,
+            job,
+            mask_existing_text,
+            |png, directory, raster| {
+                let include_text = !mask_existing_text;
+                let base = self.recognize_to_files(png, directory, job, include_text)?;
+                read_recognition(
+                    &base,
+                    raster.pixels,
+                    [raster.geometry.width, raster.geometry.height],
+                    include_text,
+                )
+            },
+        )
     }
 
     fn with_page_raster<T>(
@@ -106,28 +116,20 @@ impl DocxOcr {
         Ok(result)
     }
 
-    fn recognize_raster(
+    fn recognize_to_files(
         &self,
         png: &Path,
         directory: &Path,
         job: &SearchablePdfJob<'_>,
-    ) -> AppResult<Vec<String>> {
-        let path = self.recognize_to_file(png, directory, job, "txt")?;
-        let result = read_paragraphs(&path)?;
-        job.check()?;
-        Ok(result)
-    }
-
-    fn recognize_to_file(
-        &self,
-        png: &Path,
-        directory: &Path,
-        job: &SearchablePdfJob<'_>,
-        format: &str,
+        include_text: bool,
     ) -> AppResult<PathBuf> {
         job.check()?;
         let base = directory.join("recognition");
-        let output_option = format!("tessedit_create_{format}=1");
+        let text_option = if include_text {
+            "tessedit_create_txt=1"
+        } else {
+            "tessedit_create_txt=0"
+        };
         let mut command = self.recognition.command();
         command.env("OMP_THREAD_LIMIT", "1");
         let result = run_tesseract_output(
@@ -139,7 +141,9 @@ impl DocxOcr {
                 "--dpi",
                 &self.options.dpi.round().to_string(),
                 "-c",
-                &output_option,
+                text_option,
+                "-c",
+                "tessedit_create_tsv=1",
                 "-c",
                 "tessedit_create_pdf=0",
             ],
@@ -149,8 +153,33 @@ impl DocxOcr {
             return Err(language_unavailable());
         }
         check_recognition(result.status.success(), &result.stderr)?;
-        Ok(base.with_extension(format))
+        job.check()?;
+        Ok(base)
     }
+}
+
+fn read_recognition(
+    base: &Path,
+    raster: (u32, u32),
+    display_size: [f32; 2],
+    include_text: bool,
+) -> AppResult<DocxOcrPage> {
+    let (paragraphs, lines) = if include_text {
+        let paragraphs = read_paragraphs(&base.with_extension("txt"))?;
+        // Pure scans keep their established TXT fallback when optional word
+        // geometry is unavailable. Mixed pages require a validated TSV.
+        let lines = positioned::read_lines(&base.with_extension("tsv"), raster, display_size)
+            .unwrap_or_default();
+        (paragraphs, lines)
+    } else {
+        let lines = positioned::read_lines(&base.with_extension("tsv"), raster, display_size)?;
+        (Vec::new(), lines)
+    };
+    Ok(DocxOcrPage {
+        lines,
+        paragraphs,
+        width: display_size[0],
+    })
 }
 
 fn read_paragraphs(path: &Path) -> AppResult<Vec<String>> {
@@ -266,7 +295,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn word_ocr_uses_one_text_only_invocation_and_refuses_partial_success() {
+    fn word_ocr_uses_one_invocation_for_text_and_positions_and_refuses_partial_success() {
         use super::super::{cancel_ocr_searchable_pdf, TesseractEngine};
         use std::os::unix::fs::PermissionsExt;
 
@@ -278,10 +307,16 @@ mod tests {
             r#"#!/bin/sh
 set -eu
 [ "$OMP_THREAD_LIMIT" = 1 ]
-[ "$#" = 10 ]
-[ "$3 $4 $5 $6 $7 $8 $9 ${10}" = '-l swe+eng --dpi 200 -c tessedit_create_txt=1 -c tessedit_create_pdf=0' ]
+[ "$#" = 12 ]
+[ "$3 $4 $5 $6 $7 $9 ${10} ${11} ${12}" = '-l swe+eng --dpi 200 -c -c tessedit_create_tsv=1 -c tessedit_create_pdf=0' ]
 [ -s "$1" ]
-printf '%s\n\n%s\n' 'Välkommen' 'Editable phrase' > "$2.txt"
+printf 'call\n' >> "$2.calls"
+case "$8" in
+    tessedit_create_txt=1) printf '%s\n\n%s\n' 'Välkommen' 'Editable phrase' > "$2.txt" ;;
+    tessedit_create_txt=0) ;;
+    *) exit 1 ;;
+esac
+printf 'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n5\t1\t1\t1\t1\t1\t2\t4\t20\t8\t92\tVälkommen\n' > "$2.tsv"
 if [ -e "$0.partial" ]; then
     printf '%s\n' "Failed loading language 'swe'" >&2
 fi
@@ -305,22 +340,47 @@ fi
         fs::write(&png, b"synthetic raster placeholder").unwrap();
         let job_id = uuid::Uuid::new_v4().to_string();
         let job = SearchablePdfJob::new(&job_id, |_, _| {}).unwrap();
-        let paragraphs = recognition
-            .recognize_raster(&png, &scratch.0, &job)
+        let base = recognition
+            .recognize_to_files(&png, &scratch.0, &job, true)
             .unwrap();
-        assert_eq!(paragraphs, ["Välkommen", "Editable phrase"]);
-        assert!(!scratch.0.join("recognition.pdf").exists());
+        let pixels = (128, 128);
+        let display = [320., 256.];
+        let result = read_recognition(&base, pixels, display, true).unwrap();
+        assert_eq!(result.paragraphs, ["Välkommen", "Editable phrase"]);
+        assert_eq!(result.width, 320.);
+        assert_eq!(result.lines[0].words[0].text, "Välkommen");
+        assert_eq!(result.lines[0].words[0].confidence, Some(92.));
+        assert_eq!(
+            fs::read_to_string(base.with_extension("calls")).unwrap(),
+            "call\n"
+        );
+        assert!(!base.with_extension("pdf").exists());
+
+        fs::write(base.with_extension("tsv"), b"invalid").unwrap();
+        let fallback = read_recognition(&base, pixels, display, true).unwrap();
+        assert_eq!(fallback.paragraphs, result.paragraphs);
+        assert!(fallback.lines.is_empty());
+        assert!(read_recognition(&base, pixels, display, false).is_err());
+
+        let text = base.with_extension("txt");
+        fs::remove_file(&text).unwrap();
+        recognition
+            .recognize_to_files(&png, &scratch.0, &job, false)
+            .unwrap();
+        let mixed = read_recognition(&base, pixels, display, false).unwrap();
+        assert!(mixed.paragraphs.is_empty());
+        assert_eq!(mixed.lines[0].words[0].sequence, 0);
+        assert!(!text.exists());
 
         fs::write(executable.with_extension("partial"), []).unwrap();
         assert!(matches!(
-            recognition.recognize_raster(&png, &scratch.0, &job),
+            recognition.recognize_to_files(&png, &scratch.0, &job, true),
             Err(AppError::InvalidInput(message)) if message == "Word OCR language unavailable."
         ));
-        let text = scratch.0.join("recognition.txt");
         fs::remove_file(&text).unwrap();
         assert!(cancel_ocr_searchable_pdf(job_id));
         assert!(recognition
-            .recognize_raster(&png, &scratch.0, &job)
+            .recognize_to_files(&png, &scratch.0, &job, true)
             .is_err());
         assert!(!text.exists());
         let stage = scratch.0.clone();
