@@ -1,6 +1,7 @@
 //! Export selectable PDF text, simple tables, and isolated pictures to Word.
 pub(super) mod display;
 mod layout;
+pub(super) use layout::extract_csv_tables;
 mod package;
 mod pictures;
 

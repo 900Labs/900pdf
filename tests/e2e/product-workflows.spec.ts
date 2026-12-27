@@ -143,6 +143,25 @@ async function openSample(
               if (outcome === 'reject') throw new Error('Synthetic export failure')
               return outcome
             }
+            if (command === 'run_batch_job' && typeof results.workflowBatchMessage === 'string') {
+              const job = args.job as {
+                id: string
+                label: string
+                operation: { kind: string; outputPath: string }
+              }
+              return {
+                id: job.id,
+                label: job.label,
+                kind: job.operation.kind,
+                status: 'succeeded',
+                outputPaths: [job.operation.outputPath],
+                message: results.workflowBatchMessage,
+                warnings: [],
+                startedAt: null,
+                completedAt: null,
+                durationMs: 0,
+              }
+            }
             if (command === 'run_batch_job' && results.workflowBatchFailure) {
               throw new Error('Synthetic batch failure')
             }
@@ -201,8 +220,8 @@ async function openSample(
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 16,
-                  pdfContractVersion: 17,
+                  commandContractVersion: 17,
+                  pdfContractVersion: 18,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
@@ -514,6 +533,37 @@ test('compact batch queue keeps invisible-text consent per job and retry', async
   expect((retry?.[3].job as { operation: object }).operation).not.toHaveProperty(
     'includeHiddenText'
   )
+})
+
+test('compact CSV batch reports table gaps without truncation', async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 450 })
+  const message =
+    'Exported 4 best-effort table row(s) from 5 page(s). No tables found on pages 2, 4, 5.'
+  await openSample(page, 'tables.csv', { workflowBatchMessage: message })
+  await page.getByRole('button', { name: 'Pages', exact: true }).hover()
+  await page.getByRole('button', { name: 'Batch Queue', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Batch queue' })
+  await dialog.getByRole('button', { name: 'Tables', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Run Queue' }).click()
+  const feedback = dialog.locator('.job-list li small').filter({ hasText: message })
+  await expect(feedback).toHaveText(message)
+  await feedback.scrollIntoViewIfNeeded()
+  await expect(feedback).toBeInViewport()
+  const layout = await feedback.evaluate(element => {
+    const style = getComputedStyle(element)
+    return {
+      clippedX: element.scrollWidth > element.clientWidth,
+      clippedY: element.scrollHeight > element.clientHeight,
+      whiteSpace: style.whiteSpace,
+      lineClamp: style.getPropertyValue('-webkit-line-clamp'),
+    }
+  })
+  expect(layout).toEqual({
+    clippedX: false,
+    clippedY: false,
+    whiteSpace: 'normal',
+    lineClamp: 'none',
+  })
 })
 
 test.afterEach(async ({ page }) => {
@@ -2513,6 +2563,7 @@ for (const { label, mode, command } of [
             pageCount: 1,
             tableCount: 1,
             rowCount: 1,
+            pagesWithoutTables: [],
             bestEffort: true,
             heuristic: 'synthetic',
           }
@@ -2530,6 +2581,10 @@ for (const { label, mode, command } of [
     })
     await expect(option).not.toBeChecked()
     await dialog.getByRole('button', { name: 'Save copy' }).click()
+    if (mode === 'csv') {
+      await expect(dialog).toContainText('CSV copy saved.')
+      await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+    }
     await expect(dialog).toHaveCount(0)
     const base =
       mode === 'csv'
@@ -2551,6 +2606,100 @@ for (const { label, mode, command } of [
       .toEqual([base, { ...base, includeHiddenText: true }])
   })
 }
+
+for (const scenario of [
+  {
+    name: 'every page',
+    pageCount: 2,
+    tableCount: 2,
+    missing: [],
+    message: 'Tables were detected on every page.',
+  },
+  {
+    name: 'some pages',
+    pageCount: 5,
+    tableCount: 3,
+    missing: [2, 4],
+    message: 'Pages without detected tables (2):',
+  },
+  {
+    name: 'no pages',
+    pageCount: 2,
+    tableCount: 0,
+    missing: [1, 2],
+    message: 'No tables were detected.',
+  },
+  {
+    name: 'many missing pages',
+    pageCount: 30,
+    tableCount: 5,
+    missing: Array.from({ length: 25 }, (_, i) => i + 2),
+    message: 'Pages without detected tables (25):',
+  },
+]) {
+  test(`CSV completion reports ${scenario.name}`, async ({ page }) => {
+    await openSample(page, 'tables.csv', {
+      workflowPageCount: scenario.pageCount,
+      export_tables_to_csv: {
+        outputPath: 'tables.csv',
+        pageCount: scenario.pageCount,
+        tableCount: scenario.tableCount,
+        rowCount: scenario.tableCount * 2,
+        pagesWithoutTables: scenario.missing,
+        bestEffort: true,
+        heuristic: 'synthetic',
+      },
+    })
+    await page.getByRole('button', { name: 'Export', exact: true }).hover()
+    await page.getByRole('button', { name: 'CSV tables (best effort)', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'CSV tables (best effort)' })
+    await dialog.getByRole('button', { name: 'Save copy' }).click()
+    const report = dialog.getByRole('status')
+    await expect(report).toContainText('CSV copy saved.')
+    await expect(report).toBeFocused()
+    await expect(report).toContainText(`Tables found: ${scenario.tableCount}.`)
+    await expect(report).toContainText(scenario.message)
+    if (scenario.name === 'some pages') await expect(report).toContainText('2, 4')
+    if (scenario.name === 'many missing pages') {
+      await expect(report).toContainText(scenario.missing.slice(0, 20).join(', '))
+      await expect(report).toContainText('and 5 more')
+    }
+    await expect
+      .poll(() => calls(page, 'export_tables_to_csv'))
+      .toEqual([{ docId: id, pageIndices: null, outputPath: 'tables.csv' }])
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+  })
+}
+
+test('CSV export reports an unconfirmed copy when the native result is inconsistent', async ({
+  page,
+}) => {
+  await openSample(page, 'tables.csv', {
+    export_tables_to_csv: {
+      outputPath: 'tables.csv',
+      pageCount: 1,
+      tableCount: 0,
+      rowCount: 1,
+      pagesWithoutTables: [],
+      bestEffort: true,
+      heuristic: 'synthetic',
+    },
+  })
+  await page.getByRole('button', { name: 'Export', exact: true }).hover()
+  await page.getByRole('button', { name: 'CSV tables (best effort)', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'CSV tables (best effort)' })
+  await dialog.getByRole('button', { name: 'Save copy' }).click()
+  await expect
+    .poll(() => calls(page, 'export_tables_to_csv'))
+    .toEqual([{ docId: id, pageIndices: null, outputPath: 'tables.csv' }])
+  const alert = dialog.getByRole('alert')
+  await expect(alert).toHaveText(
+    'Could not confirm whether a copy was saved. Check the destination before trying again.'
+  )
+  await expect(alert).toBeFocused()
+  await expect(dialog.getByRole('status')).toHaveCount(0)
+})
 
 test('canceling text export resets invisible-text permission', async ({ page }) => {
   await openSample(page, null)

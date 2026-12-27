@@ -1,7 +1,12 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { save } from '@tauri-apps/plugin-dialog'
-  import { exportText, exportTextAsFormat, exportTablesToCsv } from '$lib/api/pdf/index.js'
+  import {
+    exportText,
+    exportTextAsFormat,
+    exportTablesToCsv,
+    type PdfTableCsvExportResult,
+  } from '$lib/api/pdf/index.js'
   import type { OpenDocument } from '$lib/domain/document/contracts.js'
   import { t } from '$lib/i18n/index.js'
   import { documentStore } from '$lib/stores/app.js'
@@ -31,10 +36,40 @@
   )
   let dialog: HTMLDialogElement
   let errorAlert = $state<HTMLElement | undefined>()
+  let resultRegion = $state<HTMLElement | undefined>()
   let closed = false
-  let phase = $state<'ready' | 'choosing' | 'saving'>('ready')
+  let phase = $state<'ready' | 'choosing' | 'saving' | 'complete'>('ready')
   let includeHiddenText = $state(false)
   let error = $state('')
+  let csvReport = $state<{ tableCount: number; missingCount: number; pages: number[] } | null>(null)
+
+  function validCsvReport(value: PdfTableCsvExportResult, expectedPath: string): boolean {
+    return (
+      value.outputPath === expectedPath &&
+      Number.isSafeInteger(value.pageCount) &&
+      value.pageCount === source.pageCount &&
+      value.pageCount > 0 &&
+      Number.isSafeInteger(value.tableCount) &&
+      value.tableCount >= 0 &&
+      Number.isSafeInteger(value.rowCount) &&
+      value.rowCount >= 0 &&
+      Array.isArray(value.pagesWithoutTables) &&
+      value.pagesWithoutTables.length <= value.pageCount &&
+      value.pagesWithoutTables.every(
+        (page, index, pages) =>
+          Number.isSafeInteger(page) &&
+          page >= 1 &&
+          page <= value.pageCount &&
+          (index === 0 || page > pages[index - 1])
+      ) &&
+      value.rowCount >= value.tableCount &&
+      value.tableCount >= value.pageCount - value.pagesWithoutTables.length &&
+      (value.rowCount === 0) === (value.tableCount === 0) &&
+      (value.tableCount === 0
+        ? value.pagesWithoutTables.length === value.pageCount
+        : value.pagesWithoutTables.length < value.pageCount)
+    )
+  }
 
   async function showError(message: string): Promise<void> {
     error = message
@@ -110,24 +145,40 @@
         return
       }
       phase = 'saving'
+      if (mode === 'csv') {
+        const result = await exportTablesToCsv({
+          docId: source.docId,
+          pageIndices: null,
+          outputPath,
+          ...(useHidden ? { includeHiddenText: true } : {}),
+        })
+        if (!current()) return
+        if (!validCsvReport(result, outputPath)) {
+          await showError(t('toolbar.pdfa.copyUnknown'))
+          return
+        }
+        csvReport = {
+          tableCount: result.tableCount,
+          missingCount: result.pagesWithoutTables.length,
+          pages: result.pagesWithoutTables.slice(0, 20),
+        }
+        phase = 'complete'
+        await tick()
+        if (!closed) {
+          resultRegion?.focus({ preventScroll: true })
+          resultRegion?.scrollIntoView?.({ block: 'nearest' })
+        }
+        return
+      }
       const result =
-        mode === 'csv'
-          ? (
-              await exportTablesToCsv({
-                docId: source.docId,
-                pageIndices: null,
-                outputPath,
-                ...(useHidden ? { includeHiddenText: true } : {}),
-              })
-            ).outputPath
-          : mode === 'txt'
-            ? await exportText(source.docId, outputPath, ...(useHidden ? ([true] as const) : []))
-            : await exportTextAsFormat(
-                source.docId,
-                mode,
-                outputPath,
-                ...(useHidden ? ([true] as const) : [])
-              )
+        mode === 'txt'
+          ? await exportText(source.docId, outputPath, ...(useHidden ? ([true] as const) : []))
+          : await exportTextAsFormat(
+              source.docId,
+              mode,
+              outputPath,
+              ...(useHidden ? ([true] as const) : [])
+            )
       if (!current()) return
       if (result !== outputPath) {
         await showError(t('toolbar.pdfa.copyUnknown'))
@@ -138,6 +189,15 @@
     } catch (failure) {
       if (current()) {
         const apiError = toApiError(failure)
+        if (
+          mode === 'csv' &&
+          phase === 'saving' &&
+          apiError.details?.kind === 'response_payload_invalid' &&
+          apiError.details?.command === 'export_tables_to_csv'
+        ) {
+          await showError(t('toolbar.pdfa.copyUnknown'))
+          return
+        }
         const noText =
           apiError.code === 'InvalidInput' &&
           [
@@ -156,7 +216,7 @@
       }
     } finally {
       onBusyChange(false)
-      if (!closed) {
+      if (!closed && phase !== 'complete') {
         includeHiddenText = false
         phase = 'ready'
       }
@@ -171,35 +231,63 @@
   aria-describedby="text-export-warning"
   oncancel={event => {
     event.preventDefault()
-    if (phase === 'ready') close()
+    if (phase === 'ready' || phase === 'complete') close()
   }}
   onkeydown={event => event.stopPropagation()}
 >
   <div class="modal-header"><h2 id="text-export-title" class="modal-title">{title}</h2></div>
   <div class="modal-body">
-    <p id="text-export-warning">{t('toolbar.export.invisibleTextWarning')}</p>
-    <label for="text-export-hidden"
-      ><input
-        id="text-export-hidden"
-        type="checkbox"
-        bind:checked={includeHiddenText}
-        aria-describedby="text-export-hidden-help"
-        disabled={phase !== 'ready'}
-        onchange={() => (error = '')}
-      />
-      {t('toolbar.export.docxIncludeHidden')}
-    </label>
-    <p id="text-export-hidden-help" class="hint">{t('toolbar.export.invisibleTextHelp')}</p>
+    {#if phase === 'complete' && csvReport}
+      <div
+        id="text-export-warning"
+        role="status"
+        class="csv-report"
+        tabindex="-1"
+        bind:this={resultRegion}
+      >
+        <p>{t('toolbar.export.csvSaved')}</p>
+        <p>{t('toolbar.export.csvTablesFound', { count: csvReport.tableCount })}</p>
+        {#if csvReport.tableCount === 0}<p>{t('toolbar.export.csvNoTables')}</p>{/if}
+        {#if csvReport.missingCount === 0}
+          <p>{t('toolbar.export.csvAllPages')}</p>
+        {:else}
+          <p>
+            {t('toolbar.export.csvPagesMissing', { count: csvReport.missingCount })}
+            <bdi dir="ltr">{csvReport.pages.join(', ')}</bdi>
+            {#if csvReport.missingCount > csvReport.pages.length}{t('toolbar.export.csvPagesMore', {
+                count: csvReport.missingCount - csvReport.pages.length,
+              })}{/if}
+          </p>
+        {/if}
+      </div>
+    {:else}
+      {#if mode === 'csv'}<p>{t('toolbar.export.csvSummary')}</p>{/if}
+      <p id="text-export-warning">{t('toolbar.export.invisibleTextWarning')}</p>
+      <label for="text-export-hidden"
+        ><input
+          id="text-export-hidden"
+          type="checkbox"
+          bind:checked={includeHiddenText}
+          aria-describedby="text-export-hidden-help"
+          disabled={phase !== 'ready'}
+          onchange={() => (error = '')}
+        />
+        {t('toolbar.export.docxIncludeHidden')}
+      </label>
+      <p id="text-export-hidden-help" class="hint">{t('toolbar.export.invisibleTextHelp')}</p>
+    {/if}
     {#if error}<p role="alert" class="problem" tabindex="-1" bind:this={errorAlert}>{error}</p>{/if}
     {#if phase === 'saving'}<p role="status">{t('forms.saving')}</p>{/if}
   </div>
   <div class="modal-footer">
-    <button class="toolbar-btn" onclick={close} disabled={phase !== 'ready'}
-      >{t('dialog.cancel')}</button
+    <button class="toolbar-btn" onclick={close} disabled={phase !== 'ready' && phase !== 'complete'}
+      >{phase === 'complete' ? t('actions.close') : t('dialog.cancel')}</button
     >
-    <button class="toolbar-btn primary" onclick={saveCopy} disabled={phase !== 'ready'}
-      >{t('security.saveCopy')}</button
-    >
+    {#if phase !== 'complete'}
+      <button class="toolbar-btn primary" onclick={saveCopy} disabled={phase !== 'ready'}
+        >{t('security.saveCopy')}</button
+      >
+    {/if}
   </div>
 </dialog>
 
@@ -219,6 +307,11 @@
     display: grid;
     gap: var(--space-3);
     min-height: 0;
+  }
+  .csv-report {
+    display: grid;
+    gap: var(--space-2);
+    overflow-wrap: anywhere;
   }
   label {
     display: flex;

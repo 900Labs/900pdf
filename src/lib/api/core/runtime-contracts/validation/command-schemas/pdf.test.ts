@@ -212,6 +212,7 @@ describe('PDF command schemas', () => {
         pageCount: 2,
         tableCount: 1,
         rowCount: 3,
+        pagesWithoutTables: [6],
         bestEffort: true,
         heuristic: 'delimiter-based rows',
       })

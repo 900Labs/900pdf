@@ -721,7 +721,9 @@
                     </p>
                   {/if}
                   {#if job.result}
-                    <small>{job.result.message}</small>
+                    <small class:csv-result={job.operation.kind === 'exportTables'}
+                      >{job.result.message}</small
+                    >
                   {/if}
                 </div>
                 <div class="job-status">
@@ -999,6 +1001,12 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .job-list small.csv-result {
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .job-status {

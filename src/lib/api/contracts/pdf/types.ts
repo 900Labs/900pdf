@@ -370,6 +370,8 @@ export interface PdfTableCsvExportResult {
   pageCount: number
   tableCount: number
   rowCount: number
+  /** Original page numbers with no detected rows, in ascending order and counted from 1. */
+  pagesWithoutTables: number[]
   bestEffort: boolean
   heuristic: string
 }

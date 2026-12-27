@@ -155,7 +155,14 @@ vi.mock('$lib/stores/settings/index.js', () => ({
 
 vi.mock('$lib/i18n/index.js', () => ({
   t: (key: string, params?: { count?: number }) =>
-    key === 'toolbar.export.docxPictures' ? `${key}:${params?.count}` : key,
+    [
+      'toolbar.export.docxPictures',
+      'toolbar.export.csvTablesFound',
+      'toolbar.export.csvPagesMissing',
+      'toolbar.export.csvPagesMore',
+    ].includes(key)
+      ? `${key}:${params?.count}`
+      : key,
 }))
 
 function flushPromises(): Promise<void> {
@@ -4104,6 +4111,10 @@ describe('Toolbar text and table exports', () => {
       .mockReset()
       .mockImplementation(async (request: { outputPath: string }) => ({
         outputPath: request.outputPath,
+        pageCount: 3,
+        tableCount: 3,
+        rowCount: 3,
+        pagesWithoutTables: [],
       }))
   })
   it.each(formats)('exports $mode with fresh per-export permission', async ({ label, mode }) => {
@@ -4128,6 +4139,16 @@ describe('Toolbar text and table exports', () => {
       })
     else
       expect(pdfApiMocks.exportTextAsFormat).toHaveBeenLastCalledWith('doc-1', mode, `copy.${mode}`)
+    if (mode === 'csv') {
+      expect(document.querySelector('[role=status]')?.textContent).toContain(
+        'toolbar.export.csvTablesFound:3'
+      )
+      expect(document.querySelector('[role=status]')?.textContent).toContain(
+        'toolbar.export.csvAllPages'
+      )
+      findButton('actions.close').click()
+      await tick()
+    }
     findButton(label).click()
     await tick()
     checkbox = document.querySelector<HTMLInputElement>('#text-export-hidden')!
@@ -4177,6 +4198,127 @@ describe('Toolbar text and table exports', () => {
     checkbox.click()
     await tick()
     expect(document.querySelector('[role=alert]')).toBeNull()
+    await unmount(component)
+  })
+
+  it.each([
+    { tableCount: 2, pages: [2], expected: 'toolbar.export.csvTablesFound:2', none: false },
+    { tableCount: 0, pages: [1, 2, 3], expected: 'toolbar.export.csvTablesFound:0', none: true },
+  ])(
+    'reports CSV tables and missing pages without closing',
+    async ({ tableCount, pages, expected, none }) => {
+      pdfApiMocks.exportTablesToCsv.mockResolvedValueOnce({
+        outputPath: 'copy.csv',
+        pageCount: 3,
+        tableCount,
+        rowCount: tableCount,
+        pagesWithoutTables: pages,
+      })
+      saveDialogMock.mockResolvedValue('copy.csv')
+      const component = mountToolbar()
+      findButton('toolbar.export.csvTables').click()
+      await tick()
+      expect(document.querySelector('dialog')?.textContent).toContain('toolbar.export.csvSummary')
+      findButton('security.saveCopy').click()
+      await flushPromises()
+      const report = document.querySelector<HTMLElement>('dialog [role=status]')!
+      expect(document.activeElement).toBe(report)
+      expect(report.getAttribute('tabindex')).toBe('-1')
+      expect(report.textContent).toContain('toolbar.export.csvSaved')
+      expect(report.textContent).toContain(expected)
+      expect(report.textContent).toContain(`toolbar.export.csvPagesMissing:${pages.length}`)
+      expect(report.querySelector('bdi')?.textContent).toBe(pages.join(', '))
+      expect(report.querySelector('bdi')?.getAttribute('dir')).toBe('ltr')
+      expect(report.textContent?.includes('toolbar.export.csvNoTables')).toBe(none)
+      expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+      findButton('actions.close').click()
+      await tick()
+      expect(document.querySelector('dialog')).toBeNull()
+      await unmount(component)
+    }
+  )
+
+  it('bounds the displayed list of pages without detected tables', async () => {
+    documentStoreMock.pageCount = 30
+    const pages = Array.from({ length: 29 }, (_, index) => index + 1)
+    pdfApiMocks.exportTablesToCsv.mockResolvedValueOnce({
+      outputPath: 'copy.csv',
+      pageCount: 30,
+      tableCount: 1,
+      rowCount: 2,
+      pagesWithoutTables: pages,
+    })
+    saveDialogMock.mockResolvedValue('copy.csv')
+    const component = mountToolbar()
+    findButton('toolbar.export.csvTables').click()
+    await tick()
+    findButton('security.saveCopy').click()
+    await flushPromises()
+    const report = document.querySelector<HTMLElement>('dialog [role=status]')!
+    expect(report.textContent).toContain('toolbar.export.csvPagesMissing:29')
+    expect(report.querySelector('bdi')?.textContent).toBe(pages.slice(0, 20).join(', '))
+    expect(report.textContent).toContain('toolbar.export.csvPagesMore:9')
+    await unmount(component)
+  })
+
+  it.each([[2, 2], [0], [4], [3, 1]])(
+    'does not present malformed CSV page reports as success',
+    async (...pages) => {
+      pdfApiMocks.exportTablesToCsv.mockResolvedValueOnce({
+        outputPath: 'copy.csv',
+        pageCount: 3,
+        tableCount: 1,
+        rowCount: 2,
+        pagesWithoutTables: pages,
+      })
+      saveDialogMock.mockResolvedValue('copy.csv')
+      const component = mountToolbar()
+      findButton('toolbar.export.csvTables').click()
+      await tick()
+      findButton('security.saveCopy').click()
+      await flushPromises()
+      expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.pdfa.copyUnknown')
+      expect(document.querySelector('[role=status]')).toBeNull()
+      await unmount(component)
+    }
+  )
+
+  it.each([
+    { tableCount: 1, rowCount: 0, pagesWithoutTables: [2, 3] },
+    { tableCount: 1, rowCount: 3, pagesWithoutTables: [2] },
+    { tableCount: 0, rowCount: 1, pagesWithoutTables: [1, 2, 3] },
+    { tableCount: 1, rowCount: 1, pagesWithoutTables: [1, 2, 3] },
+  ])('does not report success for inconsistent CSV counts', async counts => {
+    pdfApiMocks.exportTablesToCsv.mockResolvedValueOnce({
+      outputPath: 'copy.csv',
+      pageCount: 3,
+      ...counts,
+    })
+    saveDialogMock.mockResolvedValue('copy.csv')
+    const component = mountToolbar()
+    findButton('toolbar.export.csvTables').click()
+    await tick()
+    findButton('security.saveCopy').click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.pdfa.copyUnknown')
+    expect(document.querySelector('[role=status]')).toBeNull()
+    await unmount(component)
+  })
+
+  it('reports uncertain output when a CSV response fails runtime validation', async () => {
+    pdfApiMocks.exportTablesToCsv.mockRejectedValueOnce({
+      code: 'runtime_contract_validation_failed',
+      message: 'synthetic private detail',
+      details: { kind: 'response_payload_invalid', command: 'export_tables_to_csv' },
+    })
+    saveDialogMock.mockResolvedValue('copy.csv')
+    const component = mountToolbar()
+    findButton('toolbar.export.csvTables').click()
+    await tick()
+    findButton('security.saveCopy').click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.pdfa.copyUnknown')
+    expect(document.activeElement).toBe(document.querySelector('[role=alert]'))
     await unmount(component)
   })
 

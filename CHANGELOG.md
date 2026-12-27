@@ -10,6 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Export simple aligned tables to CSV even when the cells have no
+  delimiters. Check the export result for pages without detected tables.
+
 - Choose whether to include invisible text layers in TXT, RTF, HTML,
   XML and table CSV exports. The default excludes them, including in
   existing batch plans that omit the new option. With no eligible text,

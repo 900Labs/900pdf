@@ -209,6 +209,7 @@ describe('pdf split API modules', () => {
         pageCount: 1,
         tableCount: 1,
         rowCount: 2,
+        pagesWithoutTables: [],
         bestEffort: true,
         heuristic: 'delimiter rows',
       })

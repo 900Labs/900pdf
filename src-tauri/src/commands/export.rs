@@ -98,6 +98,7 @@ pub struct TableCsvExportResult {
     pub row_count: u32,
     pub best_effort: bool,
     pub heuristic: String,
+    pub pages_without_tables: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -504,7 +505,7 @@ pub(crate) fn export_text_as_format_for_handle(
     Ok(output_path.to_string())
 }
 
-/// Writes conservative delimiter-based table candidates from selectable text to CSV.
+/// Writes best-effort aligned and delimited tables from selectable text to CSV.
 pub fn export_tables_to_csv(
     state: tauri::State<'_, AppState>,
     doc_id: String,
@@ -544,8 +545,8 @@ pub(crate) fn export_tables_to_csv_for_handle(
 
     let page_count = document_page_count(handle)?;
     let selected_pages = resolve_page_indices(page_count, page_indices)?;
-    let tables = extract_table_candidates(handle, &selected_pages, include_hidden_text)?;
-    let csv = table_candidates_to_csv(&tables);
+    let candidates = extract_table_candidates(handle, &selected_pages, include_hidden_text)?;
+    let csv = table_candidates_to_csv(&candidates.rows);
     check_outputs(
         &[PathBuf::from(output_path)],
         &[PathBuf::from(&handle.path)],
@@ -555,19 +556,14 @@ pub(crate) fn export_tables_to_csv_for_handle(
         Ok(())
     })?;
 
-    let table_count = tables
-        .iter()
-        .map(|row| (row.page_index, row.table_index))
-        .collect::<std::collections::BTreeSet<_>>()
-        .len() as u32;
-
     Ok(TableCsvExportResult {
         output_path: output_path.to_string(),
         page_count: selected_pages.len() as u32,
-        table_count,
-        row_count: tables.len() as u32,
+        table_count: candidates.table_count,
+        row_count: candidates.rows.len() as u32,
         best_effort: true,
-        heuristic: "Rows are only detected when selectable text lines contain pipe, tab, or repeated-space delimiters; no semantic table reconstruction is claimed.".to_string(),
+        heuristic: "Detects clearly aligned rows and rows separated by pipes, tabs, or repeated spaces. Review detected rows and pages with no detected table.".into(),
+        pages_without_tables: candidates.pages_without_tables,
     })
 }
 
@@ -981,22 +977,32 @@ fn path_to_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+#[derive(Default)]
+struct TableCandidates {
+    rows: Vec<TableCandidate>,
+    table_count: u32,
+    pages_without_tables: Vec<u32>,
+}
+
 fn extract_table_candidates(
     handle: &DocumentHandle,
     selected_pages: &[u32],
     include_hidden_text: bool,
-) -> AppResult<Vec<TableCandidate>> {
-    let mut tables = Vec::new();
+) -> AppResult<TableCandidates> {
+    let mut candidates = TableCandidates::default();
     let mut has_text = false;
     let mut excluded_hidden_text = false;
 
     for &page_index in selected_pages {
-        let page = text_layer::extract_page(handle, page_index, include_hidden_text)?;
-        has_text |= page.has_text();
+        let page = docx::extract_csv_tables(handle, page_index, include_hidden_text)?;
+        has_text |= page.has_text;
         excluded_hidden_text |= page.excluded_hidden_text;
-        tables.extend(extract_table_candidates_from_page_text(
-            page_index, &page.text,
-        ));
+        if page.tables.is_empty() {
+            candidates.pages_without_tables.push(page_index + 1);
+        } else {
+            candidates.table_count += page.tables.len() as u32;
+            append_csv_rows(&mut candidates.rows, page_index, page.tables);
+        }
     }
 
     if !has_text {
@@ -1004,47 +1010,24 @@ fn extract_table_candidates(
             text_layer::no_text_reason(excluded_hidden_text).into(),
         ));
     }
-    Ok(tables)
+    Ok(candidates)
 }
 
-fn flush_table_candidates(
-    tables: &mut Vec<TableCandidate>,
+fn append_csv_rows(
+    output: &mut Vec<TableCandidate>,
     page_index: u32,
-    table_index: &mut u32,
-    rows: &mut Vec<Vec<String>>,
+    tables: Vec<Vec<Vec<String>>>,
 ) {
-    if rows.is_empty() {
-        return;
-    }
-    *table_index += 1;
-    for (row_offset, columns) in rows.drain(..).enumerate() {
-        tables.push(TableCandidate {
-            page_index,
-            table_index: *table_index,
-            row_index: row_offset as u32 + 1,
-            columns,
-        });
-    }
-}
-
-fn extract_table_candidates_from_page_text(
-    page_index: u32,
-    page_text: &str,
-) -> Vec<TableCandidate> {
-    let mut tables = Vec::new();
-    let mut current_rows = Vec::<Vec<String>>::new();
-    let mut table_index = 0_u32;
-
-    for line in page_text.lines() {
-        if let Some(columns) = parse_table_row(line) {
-            current_rows.push(columns);
-        } else {
-            flush_table_candidates(&mut tables, page_index, &mut table_index, &mut current_rows);
+    for (table_offset, rows) in tables.into_iter().enumerate() {
+        for (row_offset, columns) in rows.into_iter().enumerate() {
+            output.push(TableCandidate {
+                page_index,
+                table_index: table_offset as u32 + 1,
+                row_index: row_offset as u32 + 1,
+                columns,
+            });
         }
     }
-    flush_table_candidates(&mut tables, page_index, &mut table_index, &mut current_rows);
-
-    tables
 }
 
 fn parse_table_row(line: &str) -> Option<Vec<String>> {
@@ -1755,10 +1738,9 @@ fn map_lopdf_error(context: &str, error: lopdf::Error) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::{
-        csv_field, encode_text_pdf_lines, extract_table_candidates_from_page_text,
-        normalize_text_input_format, parse_table_row, sanitize_batch_prefix, strip_html_to_text,
-        strip_markdown_to_text, table_candidates_to_csv, wrap_text_lines,
-        DEFAULT_IMAGE_BATCH_PREFIX, TEXT_WRAP_CHARS,
+        append_csv_rows, csv_field, encode_text_pdf_lines, normalize_text_input_format,
+        parse_table_row, sanitize_batch_prefix, strip_html_to_text, strip_markdown_to_text,
+        table_candidates_to_csv, wrap_text_lines, DEFAULT_IMAGE_BATCH_PREFIX, TEXT_WRAP_CHARS,
     };
     use std::path::Path;
 
@@ -1834,11 +1816,23 @@ mod tests {
 
     #[test]
     fn exports_table_candidates_with_stable_csv_headers() {
-        let mut rows = extract_table_candidates_from_page_text(0, "Intro\nName | Qty\nRice | 2");
-        rows.extend(extract_table_candidates_from_page_text(
+        let mut rows = Vec::new();
+        append_csv_rows(
+            &mut rows,
+            0,
+            vec![vec![
+                vec!["Name".into(), "Qty".into()],
+                vec!["Rice".into(), "2".into()],
+            ]],
+        );
+        append_csv_rows(
+            &mut rows,
             1,
-            "Other\nA  B\nC  D",
-        ));
+            vec![vec![
+                vec!["A".into(), "B".into()],
+                vec!["C".into(), "D".into()],
+            ]],
+        );
         let csv = table_candidates_to_csv(&rows);
         assert!(csv.starts_with("page,table,row,column_1,column_2"));
         assert!(csv.contains("1,1,1,Name,Qty"));

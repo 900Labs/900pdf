@@ -36,6 +36,10 @@ TXT, RTF, HTML, XML and table CSV exports skip invisible text layers by default.
 
 When no eligible text remains, the export stops and leaves the destination untouched. This also applies to blank or image-only documents. For a scan without a text layer, [create a searchable PDF](./docs/OCR.md) first. A page with eligible text and no detected tables can still produce a CSV with just a header.
 
+Table CSV uses the same alignment checks as [Word export](#exporting-an-editable-word-document) for simple tables. It also looks for pipes, tabs or repeated spaces between cells. The first three columns identify the original page, table and row. Check the reported pages without tables and compare totals against the PDF. When importing into a spreadsheet, choose text for identifiers such as `0017` to keep leading zeros.
+
+When a page mixes visible and invisible text, only visible text supplies the column positions. Opting in can still include delimited rows from the invisible layer. Check for duplicate values if the two layers overlap. On a page with only invisible text, opting in also enables alignment checks.
+
 The filter cannot remove sensitive information reliably. For example, text behind a picture or a white rectangle can still appear in the export. [Apply redactions](#redaction-limits) first and check the exported file before sharing it.
 
 ### Exporting an editable Word document

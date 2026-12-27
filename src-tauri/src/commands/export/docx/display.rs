@@ -18,6 +18,18 @@ pub(super) struct DisplayedPage {
 }
 
 impl DisplayedPage {
+    pub(super) fn from_renderer(geometry: PageGeometry) -> AppResult<Self> {
+        let size = [geometry.width, geometry.height];
+        let (raw, positioned) = renderer_viewport(geometry.rotation, size, geometry.image_matrix)?;
+        Ok(Self {
+            visible_raw: raw,
+            renderer_raw: raw,
+            size,
+            rotation: geometry.rotation,
+            positioned,
+        })
+    }
+
     pub(super) fn from_geometry(
         crop: [f32; 4],
         rotation: u16,

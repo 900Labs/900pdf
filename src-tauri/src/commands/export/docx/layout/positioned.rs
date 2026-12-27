@@ -17,6 +17,8 @@ pub(super) struct PositionedRows {
     pub(super) rows: Vec<Row>,
     // A row has an ordinal only if it represents a single source fragment.
     pub(super) source_order: Vec<Option<usize>>,
+    // (PDFium logical line, positioned row), one entry per fragment.
+    pub(super) line_rows: Vec<(usize, usize)>,
 }
 
 pub(super) struct Glyph {
@@ -74,6 +76,7 @@ impl Glyph {
 
 struct Fragment {
     run: Run,
+    source_line: usize,
     baseline: f32,
     top: f32,
     bottom: f32,
@@ -87,6 +90,7 @@ struct CurrentRun {
 
 #[derive(Default)]
 pub(super) struct PositionedPage {
+    source_line: usize,
     finished: Vec<Fragment>,
     current: Option<CurrentRun>,
     pending_space: String,
@@ -98,6 +102,7 @@ impl PositionedPage {
         match ch {
             '\r' | '\n' | '\u{2028}' | '\u{2029}' => {
                 self.end_run();
+                self.source_line += usize::from(ch == '\n');
                 self.skipped_glyph = false;
             }
             '\t' => self.pending_space.push(ch),
@@ -126,6 +131,7 @@ impl PositionedPage {
         }
         let current = self.current.get_or_insert_with(|| CurrentRun {
             fragment: Fragment {
+                source_line: self.source_line,
                 run: Run {
                     text: String::new(),
                     left: glyph.left,
@@ -168,7 +174,7 @@ impl PositionedPage {
         self.pending_space.clear();
     }
 
-    pub(super) fn rows(mut self) -> Option<PositionedRows> {
+    pub(super) fn rows(mut self, track_source_lines: bool) -> Option<PositionedRows> {
         self.end_run();
         let mut fragments = self.finished.into_iter().enumerate().collect::<Vec<_>>();
         fragments.sort_by(|(_, a), (_, b)| {
@@ -178,6 +184,7 @@ impl PositionedPage {
         });
         let mut rows: Vec<Row> = Vec::new();
         let mut source_order = Vec::new();
+        let mut line_rows = Vec::new();
         let mut row_baseline = f32::NEG_INFINITY;
         for (ordinal, fragment) in fragments {
             if (fragment.baseline - row_baseline).abs() > BASELINE_TOLERANCE {
@@ -196,6 +203,9 @@ impl PositionedPage {
                 row.bottom = row.bottom.max(fragment.bottom);
                 row.runs.push(fragment.run);
             }
+            if track_source_lines {
+                line_rows.push((fragment.source_line, rows.len() - 1));
+            }
         }
         for row in &mut rows {
             row.runs.sort_by(|a, b| a.left.total_cmp(&b.left));
@@ -207,7 +217,11 @@ impl PositionedPage {
                 return None;
             }
         }
-        Some(PositionedRows { rows, source_order })
+        Some(PositionedRows {
+            rows,
+            source_order,
+            line_rows,
+        })
     }
 }
 
