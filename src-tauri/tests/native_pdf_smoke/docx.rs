@@ -3,6 +3,8 @@ use lopdf::content::{Content, Operation};
 use lopdf::{dictionary, Dictionary, Object, Stream};
 use std::io::Read;
 
+#[path = "docx/invoice_csv.rs"]
+mod invoice_csv;
 #[path = "docx/pictures.rs"]
 mod pictures;
 #[path = "docx/rotations.rs"]

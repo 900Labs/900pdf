@@ -837,15 +837,39 @@ export function isPdfImageBatchExportResult(value: unknown): value is PdfImageBa
   })
 }
 
+function isCount(candidate: unknown): candidate is number {
+  return isNumber(candidate) && Number.isSafeInteger(candidate) && candidate >= 0
+}
+
+function isAscendingPageNumbers(candidate: unknown): candidate is number[] {
+  if (!Array.isArray(candidate)) return false
+  let previous = 0
+  for (const page of candidate) {
+    if (!Number.isSafeInteger(page) || page <= previous) return false
+    previous = page
+  }
+  return true
+}
+
 export function isPdfTableCsvExportResult(value: unknown): value is PdfTableCsvExportResult {
-  return hasShape(value, {
-    outputPath: isString,
-    pageCount: isNumber,
-    tableCount: isNumber,
-    rowCount: isNumber,
-    bestEffort: isBoolean,
-    heuristic: isString,
-  })
+  if (
+    !hasShape(value, {
+      outputPath: isString,
+      pageCount: isCount,
+      tableCount: isCount,
+      rowCount: isCount,
+      pagesWithoutTables: isAscendingPageNumbers,
+      bestEffort: isBoolean,
+      heuristic: isString,
+    })
+  )
+    return false
+  const result = value as unknown as PdfTableCsvExportResult
+  const pagesWithTables = result.pageCount - result.pagesWithoutTables.length
+  if (pagesWithTables < 0) return false
+  return pagesWithTables === 0
+    ? result.tableCount === 0 && result.rowCount === 0
+    : result.tableCount >= pagesWithTables && result.rowCount >= result.tableCount
 }
 
 export function isPdfFileConversionResult(value: unknown): value is PdfFileConversionResult {
@@ -902,8 +926,6 @@ export function isPdfSignatureInspectionResult(
 }
 
 export function isPdfDocxExportResult(value: unknown): value is PdfDocxExportResult {
-  const isCount = (candidate: unknown): candidate is number =>
-    isNumber(candidate) && Number.isSafeInteger(candidate) && candidate >= 0
   if (
     !hasShape(value, {
       outputPath: candidate => candidate === null || isString(candidate),

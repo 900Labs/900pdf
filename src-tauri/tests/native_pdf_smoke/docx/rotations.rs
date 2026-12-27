@@ -269,7 +269,7 @@ fn write_rotation_fixture(path: &Path) {
     pdf.save(path).unwrap();
 }
 
-fn add_page(
+pub(super) fn add_page(
     pdf: &mut LopdfDocument,
     parent: lopdf::ObjectId,
     operations: Vec<Operation>,
@@ -283,7 +283,7 @@ fn add_page(
     )
 }
 
-fn add_group(
+pub(super) fn add_group(
     pdf: &mut LopdfDocument,
     root: lopdf::ObjectId,
     id: lopdf::ObjectId,
@@ -310,7 +310,7 @@ fn crop(angle: i32) -> (i32, i32, i32, i32) {
     (left, bottom, left + width, bottom + height)
 }
 
-fn inverse(angle: i32) -> Vec<Object> {
+pub(super) fn inverse(angle: i32) -> Vec<Object> {
     let (left, bottom, right, top) = crop(angle);
     let values = match angle {
         0 => [1, 0, 0, 1, left, bottom],
@@ -322,7 +322,7 @@ fn inverse(angle: i32) -> Vec<Object> {
     values.into_iter().map(Object::from).collect()
 }
 
-fn add_text(ops: &mut Vec<Operation>, size: i32, x: i32, y: i32, bytes: &[u8]) {
+pub(super) fn add_text(ops: &mut Vec<Operation>, size: i32, x: i32, y: i32, bytes: &[u8]) {
     ops.extend([
         Operation::new("BT", vec![]),
         Operation::new("Tf", vec![Object::Name(b"F1".to_vec()), size.into()]),
@@ -332,10 +332,16 @@ fn add_text(ops: &mut Vec<Operation>, size: i32, x: i32, y: i32, bytes: &[u8]) {
     ]);
 }
 
-fn add_hidden(ops: &mut Vec<Operation>, mode: i32, x: i32, y: i32, text: &str) {
+pub(super) fn add_hidden(
+    ops: &mut Vec<Operation>,
+    mode: i32,
+    x: i32,
+    y: i32,
+    text: impl AsRef<[u8]>,
+) {
     ops.push(Operation::new("q", vec![]));
     let next = ops.len();
-    add_text(ops, 12, x, y, text.as_bytes());
+    add_text(ops, 12, x, y, text.as_ref());
     ops.insert(next + 1, Operation::new("Tr", vec![mode.into()]));
     ops.push(Operation::new("Q", vec![]));
 }

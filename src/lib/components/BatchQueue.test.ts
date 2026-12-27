@@ -432,3 +432,28 @@ it('clears permission again when a previously cancelled job is stopped on a late
     await unmount(component)
   }
 })
+
+it('wraps the CSV result message so the missing-page warning remains readable', async () => {
+  const message =
+    'Exported 2 best-effort table row(s) from 3 page(s). No tables found on pages 2, 3.'
+  vi.mocked(save).mockResolvedValueOnce('tables.csv')
+  vi.mocked(runBatchJob).mockImplementation(async job => ({
+    ...jobResult(job, 'succeeded', ['tables.csv']),
+    message,
+  }))
+  const component = mount(BatchQueue, { target: document.body, props: { onClose: vi.fn() } })
+  try {
+    await tick()
+    await click('batch.tables')
+    await click('batch.runQueue')
+    const result = await vi.waitFor(() => {
+      const element = document.querySelector<HTMLElement>('.job-list small.csv-result')
+      expect(element).not.toBeNull()
+      return element!
+    })
+    expect(result.textContent).toBe(message)
+    expect(result.classList.contains('csv-result')).toBe(true)
+  } finally {
+    await unmount(component)
+  }
+})

@@ -130,6 +130,7 @@ describe('api/runtime-contracts/validation/shared/domain-validators', () => {
         pageCount: 2,
         tableCount: 1,
         rowCount: 3,
+        pagesWithoutTables: [6],
         bestEffort: true,
         heuristic: 'delimiter-based rows',
       })
@@ -238,4 +239,63 @@ it('validates DOCX results and rejects contradictory or malformed outputs', () =
   expect(isPdfDocxExportResult({ ...mixed, pageCount: Number.MAX_SAFE_INTEGER + 1 })).toBe(false)
   expect(isPdfDocxExportResult({ ...mixed, supported: false })).toBe(false)
   expect(isPdfDocxExportResult({ ...mixed, supported: false, outputPath: null })).toBe(true)
+})
+
+it('requires valid original page numbers without tables in a CSV result', () => {
+  const base = {
+    outputPath: 'tables.csv',
+    pageCount: 3,
+    tableCount: 1,
+    rowCount: 4,
+    bestEffort: true,
+    heuristic: 'aligned table rows',
+  }
+  expect(isPdfTableCsvExportResult(base)).toBe(false)
+  expect(isPdfTableCsvExportResult({ ...base, tableCount: 3, pagesWithoutTables: [] })).toBe(true)
+  expect(isPdfTableCsvExportResult({ ...base, pagesWithoutTables: [6, 10] })).toBe(true)
+  for (const pagesWithoutTables of [
+    null,
+    '1,2',
+    {},
+    [0],
+    [-1],
+    [1.5],
+    [NaN],
+    [Infinity],
+    [Number.MAX_SAFE_INTEGER + 1],
+    ['2'],
+    Array(1),
+    [2, 2],
+    [4, 2],
+    [1, 2, 3, 4],
+  ]) {
+    expect(isPdfTableCsvExportResult({ ...base, pagesWithoutTables })).toBe(false)
+  }
+  for (const counts of [{ pageCount: -1 }, { tableCount: 1.5 }, { rowCount: -1 }]) {
+    expect(isPdfTableCsvExportResult({ ...base, ...counts, pagesWithoutTables: [6, 10] })).toBe(
+      false
+    )
+  }
+})
+
+it('requires CSV page, table and row counts to agree', () => {
+  const result = {
+    outputPath: 'tables.csv',
+    pageCount: 3,
+    pagesWithoutTables: [6],
+    tableCount: 2,
+    rowCount: 4,
+    bestEffort: true,
+    heuristic: 'aligned table rows',
+  }
+  expect(isPdfTableCsvExportResult(result)).toBe(true)
+  expect(isPdfTableCsvExportResult({ ...result, tableCount: 4 })).toBe(true)
+  expect(isPdfTableCsvExportResult({ ...result, tableCount: 1 })).toBe(false)
+  expect(isPdfTableCsvExportResult({ ...result, rowCount: 1 })).toBe(false)
+  expect(isPdfTableCsvExportResult({ ...result, tableCount: 0, rowCount: 0 })).toBe(false)
+
+  const empty = { ...result, pagesWithoutTables: [6, 10, 12], tableCount: 0, rowCount: 0 }
+  expect(isPdfTableCsvExportResult(empty)).toBe(true)
+  expect(isPdfTableCsvExportResult({ ...empty, rowCount: 1 })).toBe(false)
+  expect(isPdfTableCsvExportResult({ ...empty, tableCount: 1, rowCount: 1 })).toBe(false)
 })

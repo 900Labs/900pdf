@@ -1,8 +1,11 @@
 //! Visible text extraction with conservative column and table recognition.
+use pdfium_render::prelude::PdfPageTextChar;
 #[cfg(test)]
 use pdfium_render::prelude::{PdfPageTextRenderMode, PdfRect};
 
 mod columns;
+mod csv;
+pub(in crate::commands::export) use csv::extract_csv_tables;
 mod positioned;
 mod table;
 
@@ -215,32 +218,24 @@ pub(super) fn extract(
             if positioned.is_some() && positioned::bidi_control(ch) {
                 positioned = None;
             }
-            let axes = item.matrix().ok().map(|matrix| {
-                [
-                    displayed.raw_to_display_vector([matrix.a(), matrix.b()]),
-                    displayed.raw_to_display_vector([matrix.c(), matrix.d()]),
-                ]
-            });
-            let font_size = axes
-                .and_then(|[_, up]| displayed_font_size(item.unscaled_font_size().value, up))
-                .unwrap_or_else(|| item.scaled_font_size().value);
-            let (origin, angle) = (item.origin().ok(), item.angle_radians().ok());
-            let baseline = origin.zip(angle).and_then(|((x, y), angle)| {
-                let [x, y] = displayed.point_from_raw(x.value, y.value);
-                Baseline::new(x, y, displayed.angle_from_raw(angle))
-            });
-            let bounds = displayed.bounds_from_raw(bounds_as_edges(bounds));
+            let projected = project_glyph(&item, &displayed, bounds_as_edges(bounds));
+            let ProjectedGlyph {
+                bounds,
+                font_size,
+                baseline,
+                ..
+            } = projected;
             let position = VerticalSpan {
                 top: size[1] - bounds[3],
                 bottom: size[1] - bounds[1],
             };
             lines.glyph(ch, font_size, baseline, Some(position));
             if let Some(candidate) = &mut positioned {
-                let glyph = baseline
-                    .filter(|_| !hidden)
-                    .filter(|_| axes.is_some_and(upright_text_axes))
-                    .and_then(|baseline| Glyph::new(ch, bounds, font_size, baseline, size[1]));
-                if !glyph.is_some_and(|glyph| candidate.glyph(glyph)) {
+                if hidden
+                    || !projected
+                        .upright(ch, size[1])
+                        .is_some_and(|glyph| candidate.glyph(glyph))
+                {
                     positioned = None;
                 }
             }
@@ -248,7 +243,7 @@ pub(super) fn extract(
         Ok((lines.finish(), positioned, size, excluded_hidden_text))
     })?;
 
-    let positioned = positioned.and_then(PositionedPage::rows);
+    let positioned = positioned.and_then(|candidate| candidate.rows(false));
     let geometric = positioned
         .as_ref()
         .and_then(|page| geometric_layout(&page.rows, &page.source_order, size[0]));
@@ -280,6 +275,48 @@ pub(super) fn extract(
         picture_slots,
         excluded_hidden_text: omitted,
     })
+}
+
+struct ProjectedGlyph {
+    axes: Option<[[f32; 2]; 2]>,
+    bounds: [f32; 4],
+    font_size: f32,
+    baseline: Option<Baseline>,
+}
+
+impl ProjectedGlyph {
+    fn upright(&self, ch: char, height: f32) -> Option<Glyph> {
+        self.baseline
+            .filter(|_| self.axes.is_some_and(upright_text_axes))
+            .and_then(|baseline| Glyph::new(ch, self.bounds, self.font_size, baseline, height))
+    }
+}
+
+fn project_glyph(
+    item: &PdfPageTextChar<'_>,
+    displayed: &DisplayedPage,
+    raw_bounds: [f32; 4],
+) -> ProjectedGlyph {
+    let axes = item.matrix().ok().map(|matrix| {
+        [
+            displayed.raw_to_display_vector([matrix.a(), matrix.b()]),
+            displayed.raw_to_display_vector([matrix.c(), matrix.d()]),
+        ]
+    });
+    let font_size = axes
+        .and_then(|[_, up]| displayed_font_size(item.unscaled_font_size().value, up))
+        .unwrap_or_else(|| item.scaled_font_size().value);
+    let (origin, angle) = (item.origin().ok(), item.angle_radians().ok());
+    let baseline = origin.zip(angle).and_then(|((x, y), angle)| {
+        let [x, y] = displayed.point_from_raw(x.value, y.value);
+        Baseline::new(x, y, displayed.angle_from_raw(angle))
+    });
+    ProjectedGlyph {
+        axes,
+        font_size,
+        baseline,
+        bounds: displayed.bounds_from_raw(raw_bounds),
+    }
 }
 
 fn find_picture_slots(blocks: &[LocatedBlock], display_height: f32) -> Vec<PictureSlot> {

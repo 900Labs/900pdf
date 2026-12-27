@@ -1,5 +1,5 @@
 //! Shared visible text eligibility for document and table exports.
-use pdfium_render::prelude::{PdfPageTextChar, PdfPageTextRenderMode, PdfRect};
+use pdfium_render::prelude::{PdfPageText, PdfPageTextChar, PdfPageTextRenderMode, PdfRect};
 
 use super::docx::display::renderer_crop;
 use crate::pdf_engine::{geometry::PageGeometry, DocumentHandle};
@@ -7,6 +7,7 @@ use crate::utils::error::{AppError, AppResult};
 
 pub(super) const MAX_PAGE_CHARACTERS: i32 = 200_000;
 
+#[derive(Clone, Copy)]
 pub(super) enum LayerGlyph {
     Text {
         ch: char,
@@ -134,26 +135,38 @@ pub(super) fn extract_page(
         let Ok(text) = page.text() else {
             return Ok(PlainText::default().finish());
         };
-        let count = text.len();
-        if count < 0 {
-            return Err(AppError::PdfEngine(
-                "Could not read the PDF text page.".into(),
-            ));
-        }
-        if count > MAX_PAGE_CHARACTERS {
-            return Err(AppError::InvalidInput(
-                "A PDF page contains too much text to export.".into(),
-            ));
-        }
         let visible = renderer_crop(PageGeometry::from_page(&page)?)?;
         let mut output = PlainText::default();
-        let characters = text.chars();
-        for index in 0..characters.len() {
-            let item = characters.get(index)?;
-            output.push(filter_glyph(&item, visible, include_hidden_text)?);
-        }
+        visit_glyphs(&text, visible, include_hidden_text, |_, glyph| {
+            output.push(glyph);
+        })?;
         Ok(output.finish())
     })
+}
+
+pub(super) fn visit_glyphs(
+    text: &PdfPageText<'_>,
+    visible: [f32; 4],
+    include_hidden_text: bool,
+    mut visit: impl FnMut(&PdfPageTextChar<'_>, LayerGlyph),
+) -> AppResult<()> {
+    let count = text.len();
+    if count < 0 {
+        return Err(AppError::PdfEngine(
+            "Could not read the PDF text page.".into(),
+        ));
+    }
+    if count > MAX_PAGE_CHARACTERS {
+        return Err(AppError::InvalidInput(
+            "A PDF page contains too much text to export.".into(),
+        ));
+    }
+    let characters = text.chars();
+    for index in 0..characters.len() {
+        let item = characters.get(index)?;
+        visit(&item, filter_glyph(&item, visible, include_hidden_text)?);
+    }
+    Ok(())
 }
 
 pub(super) fn extract_all(handle: &DocumentHandle, include_hidden_text: bool) -> AppResult<String> {
@@ -191,7 +204,7 @@ pub(super) fn invalid_geometry() -> AppError {
 }
 
 #[derive(Default)]
-struct PlainText {
+pub(super) struct PlainText {
     text: String,
     spaces: String,
     omitted: bool,
@@ -199,7 +212,7 @@ struct PlainText {
 }
 
 impl PlainText {
-    fn push(&mut self, glyph: LayerGlyph) {
+    pub(super) fn push(&mut self, glyph: LayerGlyph) {
         match glyph {
             LayerGlyph::Text { ch, .. } => {
                 if self.omitted {
@@ -245,7 +258,7 @@ impl PlainText {
         self.spaces.clear();
     }
 
-    fn finish(mut self) -> PageText {
+    pub(super) fn finish(mut self) -> PageText {
         self.flush_spaces();
         PageText {
             text: self.text,

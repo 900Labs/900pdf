@@ -757,13 +757,41 @@ fn outcome_from_image_batch(result: ImageBatchExportResult) -> BatchOperationOut
 }
 
 fn outcome_from_table_csv(result: TableCsvExportResult) -> BatchOperationOutcome {
+    const MAX_LISTED_PAGES: usize = 8;
+    let mut message = format!(
+        "Exported {} best-effort table row(s) from {} page(s)",
+        result.row_count, result.page_count
+    );
+    let mut warnings = vec![result.heuristic];
+    let gap_warning = match result.pages_without_tables.as_slice() {
+        [] => None,
+        [page] => Some(format!("No tables found on page {page}.")),
+        pages => {
+            let listed_pages = pages
+                .iter()
+                .take(MAX_LISTED_PAGES)
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let remaining = pages.len().saturating_sub(MAX_LISTED_PAGES);
+            let more = if remaining == 0 {
+                String::new()
+            } else {
+                format!(" and {remaining} more")
+            };
+            Some(format!("No tables found on pages {listed_pages}{more}."))
+        }
+    };
+    if let Some(warning) = gap_warning {
+        // The batch queue and plain CLI both display the result message.
+        message.push_str(". ");
+        message.push_str(&warning);
+        warnings.push(warning);
+    }
     BatchOperationOutcome {
         output_paths: vec![result.output_path],
-        message: format!(
-            "Exported {} best-effort table row(s) from {} page(s)",
-            result.row_count, result.page_count
-        ),
-        warnings: vec![result.heuristic],
+        message,
+        warnings,
     }
 }
 
@@ -923,6 +951,54 @@ impl BatchOperation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn csv_result(pages_without_tables: Vec<u32>) -> TableCsvExportResult {
+        TableCsvExportResult {
+            output_path: "output.csv".into(),
+            page_count: 2 + pages_without_tables.len() as u32,
+            table_count: 2,
+            row_count: 4,
+            best_effort: true,
+            heuristic: "Review the detected table rows.".into(),
+            pages_without_tables,
+        }
+    }
+
+    #[test]
+    fn reports_table_gaps_in_the_summary_and_preserves_existing_warnings() {
+        let complete = outcome_from_table_csv(csv_result(Vec::new()));
+        assert_eq!(
+            complete.message,
+            "Exported 4 best-effort table row(s) from 2 page(s)"
+        );
+        assert_eq!(complete.warnings, ["Review the detected table rows."]);
+
+        let single = outcome_from_table_csv(csv_result(vec![7]));
+        assert!(single.message.ends_with("No tables found on page 7."));
+        assert_eq!(
+            single.warnings,
+            [
+                "Review the detected table rows.",
+                "No tables found on page 7."
+            ]
+        );
+
+        let multiple = outcome_from_table_csv(csv_result(vec![2, 8, 19]));
+        assert!(multiple
+            .message
+            .ends_with("No tables found on pages 2, 8, 19."));
+        assert_eq!(multiple.warnings[1], "No tables found on pages 2, 8, 19.");
+    }
+
+    #[test]
+    fn bounds_long_table_gap_lists_and_reports_the_remaining_count() {
+        let result = outcome_from_table_csv(csv_result((101..=127).collect()));
+        let summary =
+            "No tables found on pages 101, 102, 103, 104, 105, 106, 107, 108 and 19 more.";
+        assert!(result.message.ends_with(summary));
+        assert_eq!(result.warnings[1], summary);
+        assert_eq!(result.output_paths, ["output.csv"]);
+    }
 
     #[test]
     fn validates_non_empty_plan() {

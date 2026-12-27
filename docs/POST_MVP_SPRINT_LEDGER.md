@@ -1155,6 +1155,11 @@ test command with `TMPDIR="$PWD/.tmp"`.
 
 ### Text and table exports
 
+- Compare aligned invoice rows with the Word export at each quarter turn
+  on cropped pages. Check leading zeros, quoted decimal commas and totals.
+  Include a separate delimited table and check that each row appears once.
+  Verify the reported page numbers for ordinary prose and selected pages.
+
 - Use visible, invisible and out-of-crop markers in TXT, RTF, HTML, XML
   and table CSV. Check both choices and confirm search still finds the
   OCR layer when the export excludes it.
