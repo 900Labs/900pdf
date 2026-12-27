@@ -281,6 +281,10 @@
       "docxMissingText": "Kurasa zisizo na maandishi yaliyosafirishwa: {count}. Kwa safu za OCR zilizopo, wezesha maandishi yasiyoonekana unaposafirisha tena. Vinginevyo tumia OCR kwanza kisha uwashe chaguo.",
       "docxNoText": "Hakuna maandishi ya kusafirisha yaliyopatikana hata kwa safu zisizoonekana. Tumia OCR, kisha chagua chaguo na ujaribu tena.",
       "docxIncludeHidden": "Jumuisha safu zilizopo za maandishi yasiyoonekana (kama OCR)",
+      "invisibleTextWarning": "Safu za maandishi yasiyoonekana hurukwa kwa chaguo-msingi. Kuchuja si kuficha taarifa kwa usalama. Maudhui mengine yaliyofichwa bado yanaweza kusafirishwa.",
+      "invisibleTextHelp": "Maandishi yasiyoonekana yanaweza kufichua maudhui ya faragha yasiyoonekana kwenye ukurasa. Kagua faili kabla ya kushiriki.",
+      "textSourceChanged": "Hati imebadilika. Fungua usafirishaji tena.",
+      "textExportFailed": "Imeshindwa kusafirisha. Kagua chanzo na lengwa kisha ujaribu tena.",
       "docxIncludeHiddenHelp": "Safu za maandishi yasiyoonekana zinaweza kufichua maudhui ya faragha yasiyoonekana kwenye ukurasa. Kagua nakala ya Word kabla ya kushiriki. Maudhui mengine yaliyofichwa bado yanaweza kusafirishwa.",
       "docxNoTextExcluded": "Hakuna maandishi ya kusafirisha yaliyopatikana bila safu zisizoonekana. Kujumuisha safu ya OCR iliyopo, chagua chaguo hapo juu na ujaribu tena. Au tumia OCR kwanza kisha uchague chaguo.",
       "docxFailed": "Imeshindwa kuhifadhi nakala ya Word.",
@@ -782,6 +786,7 @@
     }
   },
   "batch": {
+    "invisiblePresetReset": "Mipangilio iliyopakiwa huanza bila maandishi yasiyoonekana. Kagua kila kazi.",
     "title": "Foleni ya kundi",
     "ariaLabel": "Foleni ya kundi",
     "summary": "{succeeded} zimekamilika · {failed} zimeshindwa · {pending} zinasubiri",

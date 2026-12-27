@@ -962,19 +962,28 @@ function isPdfBatchOperation(value: unknown): value is PdfBatchOperation {
         filePrefix: isNullableString,
       })
     case 'exportText':
-      return hasShape(value, {
-        kind: isOneOf('exportText'),
-        inputPath: isString,
-        format: candidate => candidate === null || isOneOf('txt', 'rtf', 'html', 'xml')(candidate),
-        outputPath: isString,
-      })
+      return hasShape(
+        value,
+        {
+          kind: isOneOf('exportText'),
+          inputPath: isString,
+          format: candidate =>
+            candidate === null || isOneOf('txt', 'rtf', 'html', 'xml')(candidate),
+          outputPath: isString,
+        },
+        { includeHiddenText: isBoolean }
+      )
     case 'exportTables':
-      return hasShape(value, {
-        kind: isOneOf('exportTables'),
-        inputPath: isString,
-        pageIndices: isNullableArrayOfNumbers,
-        outputPath: isString,
-      })
+      return hasShape(
+        value,
+        {
+          kind: isOneOf('exportTables'),
+          inputPath: isString,
+          pageIndices: isNullableArrayOfNumbers,
+          outputPath: isString,
+        },
+        { includeHiddenText: isBoolean }
+      )
     case 'ocrText':
       return hasShape(value, {
         kind: isOneOf('ocrText'),

@@ -68,6 +68,19 @@
 
   onMount(() => {
     presets = readPresets()
+    const preventCloseWhileRunning = (event: KeyboardEvent) => {
+      if (isRunning && event.key === 'Escape') {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+      }
+    }
+    document.addEventListener('keydown', preventCloseWhileRunning, { capture: true })
+    return () => {
+      // A host-level modal replacement cannot cancel the current IPC, but it
+      // must not allow the remaining queue to start without a visible UI.
+      cancelRequested = true
+      document.removeEventListener('keydown', preventCloseWhileRunning, { capture: true })
+    }
   })
 
   function nextJobId(): string {
@@ -76,6 +89,31 @@
 
   function cloneJob(job: PdfBatchJob): PdfBatchJob {
     return JSON.parse(JSON.stringify(job)) as PdfBatchJob
+  }
+
+  function clearInvisibleTextPermission(operation: PdfBatchOperation): PdfBatchOperation {
+    if (operation.kind !== 'exportText' && operation.kind !== 'exportTables') return operation
+    const copy = { ...operation }
+    delete copy.includeHiddenText
+    return copy
+  }
+
+  // Presets create new jobs, so each loaded job needs fresh permission.
+  function withoutInvisibleTextPermission(job: PdfBatchJob): PdfBatchJob {
+    const copy = cloneJob(job)
+    return { ...copy, operation: clearInvisibleTextPermission(copy.operation) }
+  }
+
+  function setInvisibleTextPermission(id: string, allowed: boolean): void {
+    if (isRunning) return
+    jobs = jobs.map(job => {
+      if (job.id !== id || job.status === 'running' || job.status === 'succeeded') return job
+      if (job.operation.kind !== 'exportText' && job.operation.kind !== 'exportTables') return job
+      const operation = { ...job.operation }
+      if (allowed) operation.includeHiddenText = true
+      else delete operation.includeHiddenText
+      return { ...job, operation }
+    })
   }
 
   function queueJob(label: string, operation: PdfBatchOperation): void {
@@ -311,7 +349,13 @@
       for (const job of jobs) {
         if (cancelRequested) {
           jobs = jobs.map(item =>
-            item.status === 'pending' ? { ...item, status: 'cancelled' as const } : item
+            item.status === 'pending'
+              ? {
+                  ...item,
+                  operation: clearInvisibleTextPermission(item.operation),
+                  status: 'cancelled' as const,
+                }
+              : item
           )
           break
         }
@@ -331,10 +375,25 @@
           for (const path of result.outputPaths) protectedPaths.add(path)
         }
         jobs = jobs.map(item =>
-          item.id === job.id ? { ...item, status: result.status, result } : item
+          item.id === job.id
+            ? {
+                ...item,
+                operation:
+                  result.status === 'succeeded'
+                    ? item.operation
+                    : clearInvisibleTextPermission(item.operation),
+                status: result.status,
+                result,
+              }
+            : item
         )
       }
     } finally {
+      jobs = jobs.map(item =>
+        item.status === 'succeeded'
+          ? item
+          : { ...item, operation: clearInvisibleTextPermission(item.operation) }
+      )
       isRunning = false
     }
 
@@ -397,7 +456,9 @@
       id: nextJobId(),
       name,
       createdAt: new Date().toISOString(),
-      jobs: jobs.map(job => ({ id: job.id, label: job.label, operation: job.operation })),
+      jobs: jobs.map(job =>
+        withoutInvisibleTextPermission({ id: job.id, label: job.label, operation: job.operation })
+      ),
     }
     writePresets([nextPreset, ...presets.filter(preset => preset.name !== name)].slice(0, 20))
     selectedPresetId = nextPreset.id
@@ -408,7 +469,7 @@
     const preset = presets.find(item => item.id === selectedPresetId)
     if (!preset || isRunning) return
     jobs = preset.jobs.map(job => ({
-      ...cloneJob(job),
+      ...withoutInvisibleTextPermission(job),
       id: nextJobId(),
       status: 'pending' as const,
       result: null,
@@ -482,8 +543,12 @@
           })}
         </p>
       </div>
-      <button class="icon-close" type="button" onclick={onClose} aria-label={t('actions.close')}
-        >×</button
+      <button
+        class="icon-close"
+        type="button"
+        onclick={onClose}
+        disabled={isRunning}
+        aria-label={t('actions.close')}>×</button
       >
     </header>
 
@@ -599,8 +664,13 @@
             >{t('batch.save')}</button
           >
         </div>
+        <p class="preset-warning">{t('batch.invisiblePresetReset')}</p>
         <div class="preset-row">
-          <select bind:value={selectedPresetId} disabled={isRunning || presets.length === 0}>
+          <select
+            value={selectedPresetId}
+            onchange={event => (selectedPresetId = event.currentTarget.value)}
+            disabled={isRunning || presets.length === 0}
+          >
             <option value="">{t('batch.savedPresets')}</option>
             {#each presets as preset (preset.id)}
               <option value={preset.id}>{preset.name}</option>
@@ -630,6 +700,26 @@
                 <div>
                   <strong>{job.label}</strong>
                   <span>{operationSummary(job.operation)}</span>
+                  {#if job.operation.kind === 'exportText' || job.operation.kind === 'exportTables'}
+                    <label class="hidden-choice">
+                      <input
+                        type="checkbox"
+                        checked={job.operation.includeHiddenText === true}
+                        disabled={isRunning ||
+                          job.status === 'running' ||
+                          job.status === 'succeeded'}
+                        aria-label={`${t('toolbar.export.docxIncludeHidden')}: ${job.label} · ${basename(job.operation.outputPath)}`}
+                        aria-describedby={`batch-hidden-help-${job.id}`}
+                        onchange={event =>
+                          setInvisibleTextPermission(job.id, event.currentTarget.checked)}
+                      />
+                      {t('toolbar.export.docxIncludeHidden')}
+                    </label>
+                    <p class="hidden-help" id={`batch-hidden-help-${job.id}`}>
+                      {t('toolbar.export.invisibleTextHelp')}
+                      {t('toolbar.export.invisibleTextWarning')}
+                    </p>
+                  {/if}
                   {#if job.result}
                     <small>{job.result.message}</small>
                   {/if}
@@ -795,6 +885,32 @@
     color: var(--text-primary);
     padding: 0 10px;
     font: inherit;
+  }
+
+  .preset-warning {
+    margin-top: 12px;
+  }
+
+  .hidden-choice {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: 8px;
+    color: var(--text-primary);
+    cursor: pointer;
+  }
+
+  .hidden-choice input {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    padding: 0;
+  }
+
+  .hidden-help {
+    margin-top: 4px;
+    white-space: normal;
   }
 
   .job-buttons {

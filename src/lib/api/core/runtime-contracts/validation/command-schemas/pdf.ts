@@ -643,25 +643,29 @@ export const PDF_COMMAND_SCHEMAS = {
   ),
   export_text: schemaFor<'export_text'>(
     (value): value is ApiCommandArgs<'export_text'> =>
-      hasStrictShape(value, { docId: isString, outputPath: isString }),
+      hasStrictShape(
+        value,
+        { docId: isString, outputPath: isString },
+        { includeHiddenText: isBoolean }
+      ),
     isString
   ),
   export_text_as_format: schemaFor<'export_text_as_format'>(
     (value): value is ApiCommandArgs<'export_text_as_format'> =>
-      hasStrictShape(value, {
-        docId: isString,
-        format: isPdfTextExportFormat,
-        outputPath: isString,
-      }),
+      hasStrictShape(
+        value,
+        { docId: isString, format: isPdfTextExportFormat, outputPath: isString },
+        { includeHiddenText: isBoolean }
+      ),
     isString
   ),
   export_tables_to_csv: schemaFor<'export_tables_to_csv'>(
     (value): value is ApiCommandArgs<'export_tables_to_csv'> =>
-      hasStrictShape(value, {
-        docId: isString,
-        pageIndices: isNullableArrayOfNumbers,
-        outputPath: isString,
-      }),
+      hasStrictShape(
+        value,
+        { docId: isString, pageIndices: isNullableArrayOfNumbers, outputPath: isString },
+        { includeHiddenText: isBoolean }
+      ),
     isPdfTableCsvExportResult
   ),
   convert_images_to_pdf: schemaFor<'convert_images_to_pdf'>(

@@ -662,12 +662,14 @@ export type PdfBatchOperation =
       inputPath: string
       format: 'txt' | 'rtf' | 'html' | 'xml' | null
       outputPath: string
+      includeHiddenText?: boolean
     }
   | {
       kind: 'exportTables'
       inputPath: string
       pageIndices: number[] | null
       outputPath: string
+      includeHiddenText?: boolean
     }
   | {
       kind: 'ocrText'

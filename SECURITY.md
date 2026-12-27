@@ -55,6 +55,8 @@ Annotations, bookmarks, settings and recent-file records use SQLite. The default
 
 SQLite can create journal files alongside the database. Saves and exports can create temporary files beside the chosen output. Optional local OCR stores page images and recognized text in a temporary folder under `ocr` in the application data directory. It uses the bundled or locally installed Tesseract executable. Interrupted operations can leave temporary files on disk. Treat those files, backups, logs and the original PDF as potentially sensitive.
 
+Text, table CSV and Word exports omit invisible layers by default. Choosing to include an existing OCR layer can also include other invisible text. Text covered by artwork or hidden by a clipping path may be extracted either way. Apply redactions before exporting and inspect the result. Review saved command-line plans for explicit `includeHiddenText` choices before reuse.
+
 ### Password-protected PDFs
 
 The password dialogs pass entered text through the WebView and Tauri IPC to native code for opening or saving the PDF. 900PDF does not intentionally write these passwords to SQLite or diagnostic logs. The frontend and native libraries can hold transient copies in process memory, and erasure of those copies is not guaranteed.

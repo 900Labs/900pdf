@@ -382,15 +382,25 @@ export interface PdfApiCommandMap {
     result: PdfImageBatchExportResult
   }
   export_text: {
-    args: { docId: string; outputPath: string }
+    args: { docId: string; outputPath: string; includeHiddenText?: boolean }
     result: string
   }
   export_text_as_format: {
-    args: { docId: string; format: PdfTextExportFormat; outputPath: string }
+    args: {
+      docId: string
+      format: PdfTextExportFormat
+      outputPath: string
+      includeHiddenText?: boolean
+    }
     result: string
   }
   export_tables_to_csv: {
-    args: { docId: string; pageIndices: number[] | null; outputPath: string }
+    args: {
+      docId: string
+      pageIndices: number[] | null
+      outputPath: string
+      includeHiddenText?: boolean
+    }
     result: PdfTableCsvExportResult
   }
   convert_images_to_pdf: {

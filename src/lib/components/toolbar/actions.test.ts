@@ -6,8 +6,6 @@ import {
   convertTextLikeFileToPdf,
   exportCurrentPageAsImage,
   exportDocumentImageBatch,
-  exportDocumentTablesCsv,
-  exportDocumentText,
   inferImageExportFormat,
   optimizeCurrentPdfLossless,
   parsePrintPageRanges,
@@ -26,8 +24,6 @@ const {
   convertTextFileToPdf,
   exportPageAsImage,
   exportPagesAsImageBatch,
-  exportTablesToCsv,
-  exportText,
   optimizePdfLossless,
   rotatePages,
   openDialog,
@@ -37,8 +33,6 @@ const {
   convertTextFileToPdf: vi.fn(),
   exportPageAsImage: vi.fn(),
   exportPagesAsImageBatch: vi.fn(),
-  exportTablesToCsv: vi.fn(),
-  exportText: vi.fn(),
   optimizePdfLossless: vi.fn(),
   rotatePages: vi.fn(),
   openDialog: vi.fn(),
@@ -55,8 +49,6 @@ vi.mock('$lib/api/pdf/index.js', () => ({
   convertTextFileToPdf,
   exportPageAsImage,
   exportPagesAsImageBatch,
-  exportTablesToCsv,
-  exportText,
   optimizePdfLossless,
   rotatePages,
 }))
@@ -146,15 +138,6 @@ beforeEach(() => {
     format: 'png',
     dpi: 144,
   })
-  exportTablesToCsv.mockResolvedValue({
-    outputPath: '/tmp/tables.csv',
-    pageCount: 3,
-    tableCount: 1,
-    rowCount: 2,
-    bestEffort: true,
-    heuristic: 'delimiter rows',
-  })
-  exportText.mockResolvedValue(undefined)
   optimizePdfLossless.mockResolvedValue({
     outputPath: '/tmp/optimized.pdf',
     quality: 'lossless',
@@ -222,20 +205,6 @@ describe('toolbar actions', () => {
     })
   })
 
-  it('exports document text to the selected path', async () => {
-    const { context } = createExportActionContext()
-    saveDialog.mockResolvedValueOnce('/tmp/document.txt')
-
-    await exportDocumentText(context)
-
-    expect(saveDialog).toHaveBeenCalledWith({
-      filters: [{ name: 'Text File', extensions: ['txt'] }],
-      defaultPath: 'Quarterly.txt',
-    })
-    expect(exportText).toHaveBeenCalledWith('doc-1', '/tmp/document.txt')
-    expect(context.toastStore.toastSuccess).toHaveBeenCalledWith('export.exportSuccess')
-  })
-
   it('exports all pages as a deterministic PNG batch into a selected directory', async () => {
     const { context, exportingTransitions } = createExportActionContext()
     openDialog.mockResolvedValueOnce('/tmp/pages')
@@ -259,20 +228,6 @@ describe('toolbar actions', () => {
     expect(context.shellStore.clearLoading).toHaveBeenCalledWith('export-image-batch')
     expect(context.toastStore.toastSuccess).toHaveBeenCalledWith('Exported 1 page image.')
     expect(exportingTransitions).toEqual([true, false])
-  })
-
-  it('exports best-effort table candidates to CSV', async () => {
-    const { context } = createExportActionContext()
-    saveDialog.mockResolvedValueOnce('/tmp/tables.csv')
-
-    await exportDocumentTablesCsv(context)
-
-    expect(exportTablesToCsv).toHaveBeenCalledWith({
-      docId: 'doc-1',
-      pageIndices: null,
-      outputPath: '/tmp/tables.csv',
-    })
-    expect(context.toastStore.toastSuccess).toHaveBeenCalledWith('export.exportSuccess')
   })
 
   it('converts selected images to a PDF copy', async () => {
@@ -361,7 +316,7 @@ describe('toolbar actions', () => {
     const { context, exportingTransitions } = createExportActionContext()
     saveDialog.mockRejectedValueOnce(new Error('dialog unavailable'))
 
-    await exportDocumentText(context)
+    await exportCurrentPageAsImage(context)
 
     expect(context.toastStore.toastError).toHaveBeenCalledWith('errors.saveDialogFailed')
     expect(context.shellStore.setLoading).not.toHaveBeenCalled()

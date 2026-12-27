@@ -180,11 +180,12 @@ export interface PdfApiClient {
   exportPagesAsImageBatch(
     request: ExportPagesAsImageBatchRequest
   ): Promise<PdfImageBatchExportResult>
-  exportText(docId: string, outputPath: string): Promise<string>
+  exportText(docId: string, outputPath: string, includeHiddenText?: boolean): Promise<string>
   exportTextAsFormat(
     docId: string,
     format: PdfTextExportFormat,
-    outputPath: string
+    outputPath: string,
+    includeHiddenText?: boolean
   ): Promise<string>
   exportTablesToCsv(request: ExportTablesToCsvRequest): Promise<PdfTableCsvExportResult>
   convertImagesToPdf(request: ConvertImagesToPdfRequest): Promise<PdfFileConversionResult>
@@ -477,21 +478,34 @@ export function createPdfApiClient(runner?: ApiCommandRunner): PdfApiClient {
     ),
     exportText: createCommandHandler(
       'export_text',
-      (docId: string, outputPath: string) => ({ docId, outputPath }),
+      (docId: string, outputPath: string, includeHiddenText?: boolean) => ({
+        docId,
+        outputPath,
+        ...(includeHiddenText === undefined ? {} : { includeHiddenText }),
+      }),
       runner
     ),
     exportTextAsFormat: createCommandHandler(
       'export_text_as_format',
-      (docId: string, format: PdfTextExportFormat, outputPath: string) => ({
+      (
+        docId: string,
+        format: PdfTextExportFormat,
+        outputPath: string,
+        includeHiddenText?: boolean
+      ) => ({
         docId,
         format,
         outputPath,
+        ...(includeHiddenText === undefined ? {} : { includeHiddenText }),
       }),
       runner
     ),
     exportTablesToCsv: createCommandHandler(
       'export_tables_to_csv',
-      (request: ExportTablesToCsvRequest) => request,
+      ({ includeHiddenText, ...request }: ExportTablesToCsvRequest) => ({
+        ...request,
+        ...(includeHiddenText === undefined ? {} : { includeHiddenText }),
+      }),
       runner
     ),
     convertImagesToPdf: createCommandHandler(

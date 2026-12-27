@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use chrono::Utc;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::commands::edit::{self, PageRange};
 use crate::commands::export::{
@@ -77,12 +77,24 @@ pub enum BatchOperation {
         input_path: String,
         format: Option<String>,
         output_path: String,
+        #[serde(
+            default,
+            deserialize_with = "deserialize_hidden_text_flag",
+            skip_serializing_if = "Option::is_none"
+        )]
+        include_hidden_text: Option<bool>,
     },
     #[serde(rename_all = "camelCase")]
     ExportTables {
         input_path: String,
         page_indices: Option<Vec<u32>>,
         output_path: String,
+        #[serde(
+            default,
+            deserialize_with = "deserialize_hidden_text_flag",
+            skip_serializing_if = "Option::is_none"
+        )]
+        include_hidden_text: Option<bool>,
     },
     #[serde(rename_all = "camelCase")]
     OcrText {
@@ -99,6 +111,13 @@ pub enum BatchOperation {
         marks: Vec<RedactionMark>,
         output_path: String,
     },
+}
+
+fn deserialize_hidden_text_flag<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    // The field's default handles omission. A supplied value must be a boolean.
+    bool::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -271,7 +290,7 @@ pub fn run_batch_job(
 pub mod ipc {
     use super::*;
 
-    #[tauri::command]
+    #[tauri::command(async)]
     pub fn run_batch_job(
         state: tauri::State<'_, AppState>,
         job: BatchJob,
@@ -561,21 +580,25 @@ fn execute_batch_operation(
             input_path,
             format,
             output_path,
+            include_hidden_text,
         } => {
             let handle = open_batch_document(engine, input_path)?;
             let pinned = outputs[0].to_str().ok_or_else(|| {
                 AppError::InvalidInput("Resolved output path is not representable as text".into())
             })?;
-            match format.as_deref().unwrap_or("txt") {
-                "txt" => export::export_text_for_handle(&handle, pinned)?,
-                other => export::export_text_as_format_for_handle(&handle, other, pinned)?,
-            };
+            export::export_text_as_format_for_handle(
+                &handle,
+                format.as_deref().unwrap_or("txt"),
+                pinned,
+                include_hidden_text.unwrap_or_default(),
+            )?;
             single_output(output_path.clone(), "Exported selectable text")
         }
         BatchOperation::ExportTables {
             input_path,
             page_indices,
             output_path,
+            include_hidden_text,
         } => {
             let handle = open_batch_document(engine, input_path)?;
             let mut result = export::export_tables_to_csv_for_handle(
@@ -586,6 +609,7 @@ fn execute_batch_operation(
                         "Resolved output path is not representable as text".into(),
                     )
                 })?,
+                include_hidden_text.unwrap_or_default(),
             )?;
             result.output_path = output_path.clone();
             outcome_from_table_csv(result)
@@ -908,6 +932,88 @@ mod tests {
         };
 
         assert!(validate_batch_plan(&plan).is_err());
+    }
+
+    #[test]
+    fn legacy_exports_keep_hidden_text_excluded_when_the_option_is_absent() {
+        for (kind, output_path) in [("exportText", "output.txt"), ("exportTables", "output.csv")] {
+            let plan: BatchPlan = serde_json::from_value(serde_json::json!({
+                "jobs": [{ "id": "legacy", "operation": {
+                    "kind": kind, "inputPath": "input.pdf", "outputPath": output_path
+                }}]
+            }))
+            .unwrap();
+            let job = &plan.jobs[0];
+            match &job.operation {
+                BatchOperation::ExportText {
+                    include_hidden_text,
+                    ..
+                }
+                | BatchOperation::ExportTables {
+                    include_hidden_text,
+                    ..
+                } => {
+                    assert_eq!(*include_hidden_text, None);
+                    assert!(!include_hidden_text.unwrap_or_default());
+                }
+                _ => panic!("expected a selectable-text export operation"),
+            }
+            let serialized = serde_json::to_value(job).unwrap();
+            assert!(serialized["operation"].get("includeHiddenText").is_none());
+        }
+    }
+
+    #[test]
+    fn each_batch_export_requires_its_own_boolean_opt_in() {
+        let plan: BatchPlan = serde_json::from_value(serde_json::json!({
+            "jobs": [
+                { "id": "formatted", "operation": {
+                    "kind": "exportText", "inputPath": "input.pdf", "format": "xml",
+                    "outputPath": "output.xml", "includeHiddenText": true
+                }},
+                { "id": "table", "operation": {
+                    "kind": "exportTables", "inputPath": "input.pdf", "pageIndices": [0],
+                    "outputPath": "output.csv", "includeHiddenText": false
+                }}
+            ]
+        }))
+        .unwrap();
+        assert!(matches!(
+            plan.jobs[0].operation,
+            BatchOperation::ExportText {
+                include_hidden_text: Some(true),
+                ..
+            }
+        ));
+        assert!(matches!(
+            plan.jobs[1].operation,
+            BatchOperation::ExportTables {
+                include_hidden_text: Some(false),
+                ..
+            }
+        ));
+        let serialized = serde_json::to_value(&plan).unwrap();
+        assert_eq!(
+            serialized["jobs"][0]["operation"]["includeHiddenText"],
+            true
+        );
+        assert_eq!(
+            serialized["jobs"][1]["operation"]["includeHiddenText"],
+            false
+        );
+    }
+
+    #[test]
+    fn rejects_explicit_null_and_other_non_boolean_hidden_text_flags() {
+        for kind in ["exportText", "exportTables"] {
+            for flag in [serde_json::Value::Null, serde_json::json!("true")] {
+                let operation = serde_json::json!({
+                    "kind": kind, "inputPath": "input.pdf", "outputPath": "output",
+                    "includeHiddenText": flag
+                });
+                assert!(serde_json::from_value::<BatchOperation>(operation).is_err());
+            }
+        }
     }
 
     #[test]

@@ -4,13 +4,9 @@ import {
   convertTextFileToPdf,
   exportPagesAsImageBatch,
   exportPageAsImage,
-  exportTablesToCsv,
-  exportText,
-  exportTextAsFormat,
   optimizePdfLossless,
   rotatePages,
   type PdfImageExportFormat,
-  type PdfTextExportFormat,
   type PdfTextPdfInputFormat,
 } from '$lib/api/pdf/index.js'
 import { getErrorTranslationKey } from '$lib/api/error-i18n.js'
@@ -227,43 +223,6 @@ export async function exportCurrentPageAsImage(
   })
 }
 
-export async function exportDocumentText(context: ToolbarExportActionContext): Promise<void> {
-  await exportDocumentTextFormat(context, 'txt')
-}
-
-export async function exportDocumentTextFormat(
-  context: ToolbarExportActionContext,
-  format: PdfTextExportFormat
-): Promise<void> {
-  const activeDoc = context.documentStore.activeDocument
-  if (!activeDoc) return
-
-  const baseName = getExportBaseName(activeDoc.fileName)
-  const extension = format === 'txt' ? 'txt' : format
-  const filterName =
-    format === 'rtf'
-      ? 'Rich Text File'
-      : format === 'html'
-        ? 'HTML File'
-        : format === 'xml'
-          ? 'XML File'
-          : 'Text File'
-
-  await runToolbarExportWorkflow(context, {
-    loadingKey: 'export-document-text',
-    dialogLogLabel: `${format} export`,
-    failureLogLabel: `export document ${format}`,
-    dialogOptions: {
-      filters: [{ name: filterName, extensions: [extension] }],
-      defaultPath: `${baseName}.${extension}`,
-    },
-    run: outputPath =>
-      format === 'txt'
-        ? exportText(activeDoc.docId, outputPath)
-        : exportTextAsFormat(activeDoc.docId, format, outputPath),
-  })
-}
-
 export async function exportDocumentImageBatch(
   context: ToolbarExportActionContext,
   format: ImageOutputFormat = 'png'
@@ -303,28 +262,6 @@ export async function exportDocumentImageBatch(
     context.setExporting(false)
     context.shellStore.clearLoading('export-image-batch')
   }
-}
-
-export async function exportDocumentTablesCsv(context: ToolbarExportActionContext): Promise<void> {
-  const activeDoc = context.documentStore.activeDocument
-  if (!activeDoc) return
-
-  const baseName = getExportBaseName(activeDoc.fileName)
-  await runToolbarExportWorkflow(context, {
-    loadingKey: 'export-tables-csv',
-    dialogLogLabel: 'table CSV export',
-    failureLogLabel: 'export tables as CSV',
-    dialogOptions: {
-      filters: [{ name: 'CSV File', extensions: ['csv'] }],
-      defaultPath: `${baseName}_tables.csv`,
-    },
-    run: outputPath =>
-      exportTablesToCsv({
-        docId: activeDoc.docId,
-        pageIndices: null,
-        outputPath,
-      }),
-  })
 }
 
 export async function optimizeCurrentPdfLossless(

@@ -281,6 +281,10 @@
       "docxMissingText": "Pages sans texte exporté : {count}. Pour les couches OCR existantes, activez le texte invisible lors d’un nouvel export. Sinon, lancez d’abord l’OCR puis activez-le.",
       "docxNoText": "Aucun texte exportable trouvé même avec les couches invisibles. Lancez l’OCR, sélectionnez l’option et réessayez.",
       "docxIncludeHidden": "Inclure les couches de texte invisible existantes (comme l’OCR)",
+      "invisibleTextWarning": "Les couches de texte invisible sont ignorées par défaut. Le filtrage ne constitue pas un caviardage sûr. D’autres contenus masqués peuvent être exportés.",
+      "invisibleTextHelp": "Le texte invisible peut révéler du contenu privé invisible sur la page. Vérifiez l’export avant de le partager.",
+      "textSourceChanged": "Le document a changé. Rouvrez l’export.",
+      "textExportFailed": "Impossible d’exporter. Vérifiez la source et la destination, puis réessayez.",
       "docxIncludeHiddenHelp": "Les couches de texte invisible peuvent révéler du contenu privé invisible sur la page. Vérifiez la copie Word avant de la partager. D’autres contenus masqués peuvent aussi être exportés.",
       "docxNoTextExcluded": "Aucun texte exportable trouvé sans les couches invisibles. Pour inclure une couche OCR invisible existante, sélectionnez l’option ci-dessus et réessayez. Sinon, lancez d’abord l’OCR puis sélectionnez l’option.",
       "docxFailed": "Impossible d’enregistrer la copie Word.",
@@ -782,6 +786,7 @@
     }
   },
   "batch": {
+    "invisiblePresetReset": "Les préréglages chargés désactivent le texte invisible. Vérifiez chaque tâche.",
     "title": "File de traitement par lot",
     "ariaLabel": "File de traitement par lot",
     "summary": "{succeeded} terminées · {failed} échouées · {pending} en attente",

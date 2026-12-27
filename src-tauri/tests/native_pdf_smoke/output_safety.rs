@@ -38,6 +38,7 @@ pub(super) fn run(state: tauri::State<'_, AppState>, temp_dir: &Path) {
                 input_path: path_string(&source),
                 format: None,
                 output_path: path_string(&alias),
+                include_hidden_text: None,
             },
         },
     )
@@ -98,6 +99,7 @@ pub(super) fn run(state: tauri::State<'_, AppState>, temp_dir: &Path) {
                     input_path: path_string(&source),
                     format: None,
                     output_path: path_string(&other),
+                    include_hidden_text: None,
                 },
             },
             batch::BatchJob {
@@ -107,6 +109,7 @@ pub(super) fn run(state: tauri::State<'_, AppState>, temp_dir: &Path) {
                     input_path: path_string(&other),
                     format: None,
                     output_path: path_string(&protected_output),
+                    include_hidden_text: None,
                 },
             },
         ],
@@ -135,6 +138,7 @@ pub(super) fn run(state: tauri::State<'_, AppState>, temp_dir: &Path) {
                     input_path: path_string(&generated),
                     format: None,
                     output_path: path_string(&text),
+                    include_hidden_text: None,
                 },
             },
         ],
@@ -276,6 +280,7 @@ fn export_text_job(id: &str, input: &Path, output: &Path) -> batch::BatchJob {
             input_path: path_string(input),
             format: None,
             output_path: path_string(output),
+            include_hidden_text: None,
         },
     }
 }

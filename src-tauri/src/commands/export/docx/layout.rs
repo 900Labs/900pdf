@@ -1,4 +1,5 @@
 //! Visible text extraction with conservative column and table recognition.
+#[cfg(test)]
 use pdfium_render::prelude::{PdfPageTextRenderMode, PdfRect};
 
 mod columns;
@@ -9,11 +10,15 @@ use std::ops::Range;
 
 use positioned::{Glyph, PositionedPage};
 
-use super::{display::DisplayedPage, invalid_geometry, pictures::Picture};
+use super::{display::DisplayedPage, pictures::Picture};
+use crate::commands::export::text_layer::{
+    bounds_as_edges, filter_glyph, LayerGlyph, MAX_PAGE_CHARACTERS,
+};
+#[cfg(test)]
+use crate::commands::export::text_layer::{eligible_mode, inside_crop, origin_in_crop};
 use crate::pdf_engine::{geometry::PageGeometry, DocumentHandle};
 use crate::utils::error::{AppError, AppResult};
 
-const MAX_PAGE_CHARACTERS: i32 = 200_000;
 pub(super) const MAX_TABLE_ROWS: usize = 128;
 pub(super) const MAX_TABLE_COLUMNS: usize = 12;
 
@@ -188,60 +193,25 @@ pub(super) fn extract(
         let chars = text.chars();
         for index in 0..chars.len() {
             let item = chars.get(index)?;
-            let Some(ch) = item.unicode_char() else {
-                lines.skip_glyph();
-                if let Some(positioned) = &mut positioned {
-                    positioned.skip_glyph();
-                }
-                continue;
-            };
-            let generated = item.is_generated()?;
-            let eligible = |mode| {
-                eligible_mode(
-                    mode,
-                    include_hidden_text,
-                    || Ok(item.fill_color()?.alpha()),
-                    || Ok(item.stroke_color()?.alpha()),
-                )
-            };
-            if ch.is_whitespace() {
-                // Literal spaces may have no ink box. Their origin must be
-                // inside the crop, while generated separators have no origin.
-                if generated
-                    || (item
-                        .origin()
-                        .ok()
-                        .is_some_and(|(x, y)| origin_in_crop([x.value, y.value], visible))
-                        && eligible(item.render_mode()?)?)
-                {
+            let (ch, bounds, hidden) = match filter_glyph(&item, visible, include_hidden_text)? {
+                LayerGlyph::Text { ch, bounds, hidden } => (ch, bounds, hidden),
+                LayerGlyph::Separator(ch) => {
                     lines.whitespace(ch);
                     if let Some(positioned) = &mut positioned {
                         positioned.whitespace(ch);
                     }
+                    continue;
                 }
-                continue;
-            }
-            if ch.is_control() || matches!(ch, '\u{fffe}' | '\u{ffff}') || generated {
-                lines.skip_glyph();
-                if let Some(positioned) = &mut positioned {
-                    positioned.skip_glyph();
+                LayerGlyph::Omitted { hidden } => {
+                    excluded_hidden_text |= hidden;
+                    lines.skip_glyph();
+                    if let Some(positioned) = &mut positioned {
+                        positioned.skip_glyph();
+                    }
+                    continue;
                 }
-                continue;
-            }
-            let bounds = item.tight_bounds().map_err(|_| invalid_geometry())?;
-            let mode = if inside_crop(bounds, visible)? {
-                item.render_mode()?
-            } else {
-                PdfPageTextRenderMode::Unknown
+                LayerGlyph::IgnoredSpace => continue,
             };
-            if !eligible(mode)? {
-                excluded_hidden_text |= mode == PdfPageTextRenderMode::Invisible;
-                lines.skip_glyph();
-                if let Some(positioned) = &mut positioned {
-                    positioned.skip_glyph();
-                }
-                continue;
-            }
             if positioned.is_some() && positioned::bidi_control(ch) {
                 positioned = None;
             }
@@ -267,7 +237,7 @@ pub(super) fn extract(
             lines.glyph(ch, font_size, baseline, Some(position));
             if let Some(candidate) = &mut positioned {
                 let glyph = baseline
-                    .filter(|_| mode != PdfPageTextRenderMode::Invisible)
+                    .filter(|_| !hidden)
                     .filter(|_| axes.is_some_and(upright_text_axes))
                     .and_then(|baseline| Glyph::new(ch, bounds, font_size, baseline, size[1]));
                 if !glyph.is_some_and(|glyph| candidate.glyph(glyph)) {
@@ -453,19 +423,6 @@ fn run_line(row: &Row, run: &Run) -> Line {
     }
 }
 
-fn inside_crop(bounds: PdfRect, visible: [f32; 4]) -> AppResult<bool> {
-    let [left, bottom, right, top] = bounds_as_edges(bounds);
-    if ![left, bottom, right, top].into_iter().all(f32::is_finite) || left > right || bottom > top {
-        return Err(invalid_geometry());
-    }
-    Ok(left < right
-        && bottom < top
-        && left >= visible[0]
-        && bottom >= visible[1]
-        && right <= visible[2]
-        && top <= visible[3])
-}
-
 fn displayed_font_size(size: f32, [x, y]: [f32; 2]) -> Option<f32> {
     // PDFium's scaled font helper uses the raw matrix's d component. A
     // quarter-turn moves the vertical scale onto the other raw axis.
@@ -480,36 +437,6 @@ fn upright_text_axes([right, up]: [[f32; 2]; 2]) -> bool {
     // A horizontal baseline can still have letters mirrored vertically or
     // skewed away from the displayed vertical axis.
     a / width >= 0.999 && d / height >= 0.999 && (a * d - b * c) / (width * height) >= 0.999
-}
-
-fn origin_in_crop([x, y]: [f32; 2], [left, bottom, right, top]: [f32; 4]) -> bool {
-    x.is_finite() && y.is_finite() && (left..=right).contains(&x) && (bottom..=top).contains(&y)
-}
-
-fn bounds_as_edges(bounds: PdfRect) -> [f32; 4] {
-    [
-        bounds.left().value,
-        bounds.bottom().value,
-        bounds.right().value,
-        bounds.top().value,
-    ]
-}
-
-fn eligible_mode(
-    mode: PdfPageTextRenderMode,
-    include_hidden_text: bool,
-    fill_alpha: impl FnOnce() -> AppResult<u8>,
-    stroke_alpha: impl FnOnce() -> AppResult<u8>,
-) -> AppResult<bool> {
-    use PdfPageTextRenderMode::*;
-
-    Ok(match mode {
-        Invisible => include_hidden_text,
-        Unknown | InvisibleClipping => false,
-        FilledUnstroked | FilledUnstrokedClipping => fill_alpha()? > 0,
-        StrokedUnfilled | StrokedUnfilledClipping => stroke_alpha()? > 0,
-        FilledThenStroked | FilledThenStrokedClipping => fill_alpha()? > 0 || stroke_alpha()? > 0,
-    })
 }
 
 #[derive(Clone, Copy)]

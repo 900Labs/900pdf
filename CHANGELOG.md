@@ -10,6 +10,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Choose whether to include invisible text layers in TXT, RTF, HTML,
+  XML and table CSV exports. The default excludes them, including in
+  existing batch plans that omit the new option. With no eligible text,
+  these exports now stop and preserve the destination.
+
 - Choose one or more installed OCR languages for a searchable PDF/A-2b
   copy. Recognition runs offline. Changing languages clears the previous
   acknowledgement.

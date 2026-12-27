@@ -59,12 +59,13 @@ use crate::commands::path_validation::{
 use crate::commands::pdf_write::{
     load_open_unencrypted_pdf_with_size, load_unencrypted_pdf_for_write,
 };
-use crate::pdf_engine::{text, DocumentHandle, PdfEngine};
+use crate::pdf_engine::{DocumentHandle, PdfEngine};
 use crate::utils::base64::decode_standard;
 use crate::utils::error::{AppError, AppResult};
 use crate::AppState;
 
 mod docx;
+mod text_layer;
 
 const DEFAULT_IMAGE_BATCH_PREFIX: &str = "page";
 const MAX_BATCH_EXPORT_PAGES: usize = 1_000;
@@ -413,59 +414,49 @@ impl Drop for ExportStaging {
 /// - [`AppError::NotFound`]   — `doc_id` is not currently open.
 /// - [`AppError::FileSystem`] — Output directory does not exist or is not writable.
 /// - [`AppError::PdfEngine`]  — Text extraction failed.
-#[tauri::command]
 pub fn export_text(
     state: tauri::State<'_, AppState>,
     doc_id: String,
     output_path: String,
 ) -> AppResult<String> {
-    let guard = guard_outputs(Some(&state), &[PathBuf::from(&output_path)], &[])?;
-    let handle = get_open_document(&state, &doc_id)?;
-    export_text_for_handle(&handle, guard.output_str(0)?)?;
-    Ok(output_path)
+    export_text_with_options(state, doc_id, output_path, false)
 }
 
-pub(crate) fn export_text_for_handle(
-    handle: &DocumentHandle,
-    output_path: &str,
+pub fn export_text_with_options(
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    output_path: String,
+    include_hidden_text: bool,
 ) -> AppResult<String> {
-    validate_output_parent(output_path)?;
-    let pending = PendingOutput::capture(Path::new(output_path))?;
-
-    // Extract the full text from the document.
-    let full_text = text::extract_all_text(handle)?;
-
-    // Write to the output file.
-    check_outputs(
-        &[PathBuf::from(output_path)],
-        &[PathBuf::from(&handle.path)],
-    )?;
-    pending.write(|path| {
-        fs::write(path, full_text.as_bytes())?;
-        Ok(())
-    })?;
-
-    log::info!(
-        "export_text: doc={} → '{}' ({} chars)",
-        handle.id,
+    export_text_as_format_with_options(
+        state,
+        doc_id,
+        "txt".into(),
         output_path,
-        full_text.len()
-    );
-
-    Ok(output_path.to_string())
+        include_hidden_text,
+    )
 }
 
-/// Extracts all selectable text and writes it in a lightweight document format.
-#[tauri::command]
+/// Write eligible selectable text in a lightweight document format.
 pub fn export_text_as_format(
     state: tauri::State<'_, AppState>,
     doc_id: String,
     format: String,
     output_path: String,
 ) -> AppResult<String> {
+    export_text_as_format_with_options(state, doc_id, format, output_path, false)
+}
+
+pub fn export_text_as_format_with_options(
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    format: String,
+    output_path: String,
+    include_hidden_text: bool,
+) -> AppResult<String> {
     let guard = guard_outputs(Some(&state), &[PathBuf::from(&output_path)], &[])?;
     let handle = get_open_document(&state, &doc_id)?;
-    export_text_as_format_for_handle(&handle, &format, guard.output_str(0)?)?;
+    export_text_as_format_for_handle(&handle, &format, guard.output_str(0)?, include_hidden_text)?;
     Ok(output_path)
 }
 
@@ -473,11 +464,12 @@ pub(crate) fn export_text_as_format_for_handle(
     handle: &DocumentHandle,
     format: &str,
     output_path: &str,
+    include_hidden_text: bool,
 ) -> AppResult<String> {
     validate_output_parent(output_path)?;
     let pending = PendingOutput::capture(Path::new(output_path))?;
 
-    let full_text = text::extract_all_text(handle)?;
+    let full_text = text_layer::extract_all(handle, include_hidden_text)?;
     let normalized_format = format.to_lowercase();
     let output = match normalized_format.as_str() {
         "txt" => full_text,
@@ -513,17 +505,30 @@ pub(crate) fn export_text_as_format_for_handle(
 }
 
 /// Writes conservative delimiter-based table candidates from selectable text to CSV.
-#[tauri::command]
 pub fn export_tables_to_csv(
     state: tauri::State<'_, AppState>,
     doc_id: String,
     page_indices: Option<Vec<u32>>,
     output_path: String,
 ) -> AppResult<TableCsvExportResult> {
+    export_tables_to_csv_with_options(state, doc_id, page_indices, output_path, false)
+}
+
+pub fn export_tables_to_csv_with_options(
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    page_indices: Option<Vec<u32>>,
+    output_path: String,
+    include_hidden_text: bool,
+) -> AppResult<TableCsvExportResult> {
     let guard = guard_outputs(Some(&state), &[PathBuf::from(&output_path)], &[])?;
     let handle = get_open_document(&state, &doc_id)?;
-    let mut result =
-        export_tables_to_csv_for_handle(&handle, page_indices.as_deref(), guard.output_str(0)?)?;
+    let mut result = export_tables_to_csv_for_handle(
+        &handle,
+        page_indices.as_deref(),
+        guard.output_str(0)?,
+        include_hidden_text,
+    )?;
     result.output_path = output_path;
     Ok(result)
 }
@@ -532,13 +537,14 @@ pub(crate) fn export_tables_to_csv_for_handle(
     handle: &DocumentHandle,
     page_indices: Option<&[u32]>,
     output_path: &str,
+    include_hidden_text: bool,
 ) -> AppResult<TableCsvExportResult> {
     validate_output_parent(output_path)?;
     let pending = PendingOutput::capture(Path::new(output_path))?;
 
     let page_count = document_page_count(handle)?;
     let selected_pages = resolve_page_indices(page_count, page_indices)?;
-    let tables = extract_table_candidates(handle, &selected_pages)?;
+    let tables = extract_table_candidates(handle, &selected_pages, include_hidden_text)?;
     let csv = table_candidates_to_csv(&tables);
     check_outputs(
         &[PathBuf::from(output_path)],
@@ -763,7 +769,56 @@ pub fn export_pdf_to_docx_with_options(
 pub(crate) mod ipc {
     use tauri::State;
 
-    use super::{AppResult, AppState, DocxExportResult};
+    use super::{AppResult, AppState, DocxExportResult, TableCsvExportResult};
+
+    #[tauri::command(async)]
+    pub(crate) fn export_text(
+        state: State<'_, AppState>,
+        doc_id: String,
+        output_path: String,
+        include_hidden_text: Option<bool>,
+    ) -> AppResult<String> {
+        super::export_text_with_options(
+            state,
+            doc_id,
+            output_path,
+            include_hidden_text.unwrap_or_default(),
+        )
+    }
+
+    #[tauri::command(async)]
+    pub(crate) fn export_text_as_format(
+        state: State<'_, AppState>,
+        doc_id: String,
+        format: String,
+        output_path: String,
+        include_hidden_text: Option<bool>,
+    ) -> AppResult<String> {
+        super::export_text_as_format_with_options(
+            state,
+            doc_id,
+            format,
+            output_path,
+            include_hidden_text.unwrap_or_default(),
+        )
+    }
+
+    #[tauri::command(async)]
+    pub(crate) fn export_tables_to_csv(
+        state: State<'_, AppState>,
+        doc_id: String,
+        page_indices: Option<Vec<u32>>,
+        output_path: String,
+        include_hidden_text: Option<bool>,
+    ) -> AppResult<TableCsvExportResult> {
+        super::export_tables_to_csv_with_options(
+            state,
+            doc_id,
+            page_indices,
+            output_path,
+            include_hidden_text.unwrap_or_default(),
+        )
+    }
 
     #[tauri::command(async)]
     pub(crate) fn export_pdf_to_docx(
@@ -929,29 +984,26 @@ fn path_to_string(path: &Path) -> String {
 fn extract_table_candidates(
     handle: &DocumentHandle,
     selected_pages: &[u32],
+    include_hidden_text: bool,
 ) -> AppResult<Vec<TableCandidate>> {
     let mut tables = Vec::new();
+    let mut has_text = false;
+    let mut excluded_hidden_text = false;
 
     for &page_index in selected_pages {
-        let page_text = text::extract_text(handle, page_index)?;
-        let mut current_rows = Vec::<Vec<String>>::new();
-        let mut table_index = 0_u32;
-
-        for line in page_text.lines() {
-            if let Some(columns) = parse_table_row(line) {
-                current_rows.push(columns);
-            } else {
-                flush_table_candidates(
-                    &mut tables,
-                    page_index,
-                    &mut table_index,
-                    &mut current_rows,
-                );
-            }
-        }
-        flush_table_candidates(&mut tables, page_index, &mut table_index, &mut current_rows);
+        let page = text_layer::extract_page(handle, page_index, include_hidden_text)?;
+        has_text |= page.has_text();
+        excluded_hidden_text |= page.excluded_hidden_text;
+        tables.extend(extract_table_candidates_from_page_text(
+            page_index, &page.text,
+        ));
     }
 
+    if !has_text {
+        return Err(AppError::InvalidInput(
+            text_layer::no_text_reason(excluded_hidden_text).into(),
+        ));
+    }
     Ok(tables)
 }
 
@@ -975,7 +1027,6 @@ fn flush_table_candidates(
     }
 }
 
-#[cfg(test)]
 fn extract_table_candidates_from_page_text(
     page_index: u32,
     page_text: &str,

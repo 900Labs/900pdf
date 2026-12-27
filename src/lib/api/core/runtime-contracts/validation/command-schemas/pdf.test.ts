@@ -887,18 +887,50 @@ it('accepts only explicit boolean signature-invalidation acknowledgement', () =>
   }
 })
 
-it('accepts only a boolean optional hidden-text Word export flag', () => {
-  const request = { docId: 'document', outputPath: 'copy.docx' }
-  expect(PDF_COMMAND_SCHEMAS.export_pdf_to_docx.args(request)).toBe(true)
-  for (const includeHiddenText of [true, false])
-    expect(PDF_COMMAND_SCHEMAS.export_pdf_to_docx.args({ ...request, includeHiddenText })).toBe(
-      true
-    )
-  for (const includeHiddenText of [null, 'true', 1, [], {}])
-    expect(PDF_COMMAND_SCHEMAS.export_pdf_to_docx.args({ ...request, includeHiddenText })).toBe(
-      false
-    )
-  expect(PDF_COMMAND_SCHEMAS.export_pdf_to_docx.args({ ...request, extra: true })).toBe(false)
+it('accepts only a boolean optional hidden-text flag in direct text and table exports', () => {
+  const request = { docId: 'document', outputPath: 'copy.txt' }
+  for (const [schema, args] of [
+    [PDF_COMMAND_SCHEMAS.export_text, request],
+    [
+      PDF_COMMAND_SCHEMAS.export_text_as_format,
+      { ...request, format: 'rtf', outputPath: 'copy.rtf' },
+    ],
+    [
+      PDF_COMMAND_SCHEMAS.export_tables_to_csv,
+      { ...request, pageIndices: [0, 2], outputPath: 'copy.csv' },
+    ],
+    [PDF_COMMAND_SCHEMAS.export_pdf_to_docx, { ...request, outputPath: 'copy.docx' }],
+  ] as const) {
+    expect(schema.args(args)).toBe(true)
+    for (const includeHiddenText of [true, false])
+      expect(schema.args({ ...args, includeHiddenText })).toBe(true)
+    for (const includeHiddenText of [undefined, null, 'true', 1, [], {}])
+      expect(schema.args({ ...args, includeHiddenText })).toBe(false)
+    expect(schema.args({ ...args, extra: true })).toBe(false)
+  }
+})
+
+it('validates hidden text per job in a batch request or plan', () => {
+  const paths = { inputPath: 'input.pdf', outputPath: 'output.txt' }
+  for (const operation of [
+    { ...paths, kind: 'exportText', format: null },
+    { ...paths, kind: 'exportTables', pageIndices: null },
+  ]) {
+    const check = (operation: object, accepted: boolean) => {
+      const job = { id: 'hidden-text', label: null, operation }
+      expect(PDF_COMMAND_SCHEMAS.run_batch_job.args({ job })).toBe(accepted)
+      expect(
+        PDF_COMMAND_SCHEMAS.run_batch_plan.args({
+          plan: { name: null, jobs: [job] },
+          options: { stopOnError: true },
+        })
+      ).toBe(accepted)
+    }
+    check(operation, true)
+    for (const includeHiddenText of [true, false]) check({ ...operation, includeHiddenText }, true)
+    for (const includeHiddenText of [undefined, null, 'true', 1, [], {}])
+      check({ ...operation, includeHiddenText }, false)
+  }
 })
 
 it('validates bounded signature inspection results without private metadata', () => {
