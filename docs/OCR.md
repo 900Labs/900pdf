@@ -12,10 +12,18 @@ pages without a text layer. Select the main language first, for example
 `swe` followed by `eng`. To put a language last, clear it and select it
 again. Apply pending redactions and reopen the resulting PDF first.
 
-The app writes editable paragraphs directly to a new Word file. It
+The app writes editable paragraphs and simple tables to a new Word file. It
 creates no intermediate searchable PDF. The progress counter includes
 pages that already have text. The completion report counts pages where
 OCR added text. Review spelling, accents and numbers before sharing.
+
+A scan of a simple invoice can produce editable cells when the columns
+line up with clear gaps and a consistent column of numbers. Detection
+looks for 3 to 128 rows and 2 to 12 columns. Check each amount and
+identifier against the scan. A misread digit can still look plausible.
+Uneven rows and ambiguous columns can appear as paragraphs. Pay close
+attention to narrow columns of single digits. OCR can mistake a vertical
+stack of quantities for one word.
 
 By default, a page with any text is skipped during recognition. For a
 scan with a selectable heading or page number, also choose **Recognize

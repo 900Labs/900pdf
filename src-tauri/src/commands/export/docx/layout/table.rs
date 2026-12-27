@@ -11,6 +11,26 @@ const RIGHT: u8 = 2;
 const CENTER: u8 = 4;
 
 pub(super) fn detect(rows: &[Row], page_width: f32) -> Vec<TableMatch> {
+    detect_aligned(rows, page_width, |_| true, has_table_content, false)
+}
+
+pub(super) fn detect_scan(rows: &[Row], page_width: f32, reliable: &[bool]) -> Vec<TableMatch> {
+    detect_aligned(
+        rows,
+        page_width,
+        |index| reliable[index],
+        has_scanned_values,
+        true,
+    )
+}
+
+fn detect_aligned(
+    rows: &[Row],
+    page_width: f32,
+    reliable: impl Fn(usize) -> bool,
+    has_content: fn(&[Row]) -> bool,
+    require_disjoint_rows: bool,
+) -> Vec<TableMatch> {
     let mut matched = Vec::new();
     if !page_width.is_finite() || page_width <= 0. {
         return matched;
@@ -19,7 +39,10 @@ pub(super) fn detect(rows: &[Row], page_width: f32) -> Vec<TableMatch> {
     let mut start = 0;
     while start < rows.len() {
         let first = &rows[start];
-        let Some(font) = row_font(first, page_width) else {
+        let Some(font) = reliable(start)
+            .then(|| row_font(first, page_width))
+            .flatten()
+        else {
             start += 1;
             continue;
         };
@@ -29,7 +52,9 @@ pub(super) fn detect(rows: &[Row], page_width: f32) -> Vec<TableMatch> {
         while let Some(next) = rows.get(end) {
             let previous = &rows[end - 1];
             let step = midpoint(next) - midpoint(previous);
-            if next.runs.len() != first.runs.len()
+            if !reliable(end)
+                || (require_disjoint_rows && next.top < previous.bottom)
+                || next.runs.len() != first.runs.len()
                 || !row_font(next, page_width)
                     .is_some_and(|size| (font * 0.65..=font * 1.6).contains(&size))
                 || !valid_step(step, font)
@@ -44,7 +69,7 @@ pub(super) fn detect(rows: &[Row], page_width: f32) -> Vec<TableMatch> {
 
         let group = &rows[start..end];
         if (MIN_ROWS..=MAX_TABLE_ROWS).contains(&group.len())
-            && has_table_content(group)
+            && has_content(group)
             && pitch.is_some_and(|pitch| !ambiguous_boundary(rows, start, end, pitch))
         {
             // Every input run in this range is copied exactly once. Other rows
@@ -156,6 +181,19 @@ fn has_table_content(rows: &[Row]) -> bool {
                 .runs
                 .iter()
                 .all(|run| run.text.split_whitespace().count() <= 3)
+    })
+}
+
+fn has_scanned_values(rows: &[Row]) -> bool {
+    // Word positions alone cannot distinguish several short columns of prose
+    // from a table. Require at least one recurring value lane below a possible
+    // header. Keep the original value string, including punctuation and zeros.
+    let columns = rows[0].runs.len();
+    let first_value_column = usize::from(columns == 2);
+    (first_value_column..columns).any(|column| {
+        rows[1..]
+            .iter()
+            .all(|row| numeric_cell(&row.runs[column].text))
     })
 }
 

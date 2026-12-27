@@ -9,11 +9,13 @@ mod columns;
 mod csv;
 pub(in crate::commands::export) use csv::extract_csv_tables;
 mod positioned;
+mod scan;
 mod table;
 
 use std::ops::Range;
 
 use positioned::{Glyph, PositionedPage};
+use scan::ScanItem;
 
 use super::{display::DisplayedPage, pictures::Picture};
 use crate::commands::export::text_layer::{
@@ -21,7 +23,7 @@ use crate::commands::export::text_layer::{
 };
 #[cfg(test)]
 use crate::commands::export::text_layer::{eligible_mode, inside_crop, origin_in_crop};
-use crate::commands::ocr::DocxOcrLine;
+use crate::commands::ocr::DocxOcrPage;
 use crate::pdf_engine::{geometry::PageGeometry, DocumentHandle};
 use crate::utils::error::{AppError, AppResult};
 
@@ -104,10 +106,52 @@ impl Layout {
         self.excluded_hidden_text
     }
 
-    /// Place OCR paragraphs between native blocks without breaking a native table
+    pub(super) fn merge_ocr_page(&mut self, page: DocxOcrPage, mixed: bool) -> bool {
+        let DocxOcrPage {
+            lines,
+            paragraphs,
+            width,
+        } = page;
+        let mut tables = scan::detect(&lines, width);
+        if mixed {
+            // A word table cannot safely be inserted through existing text.
+            tables.retain(|table| {
+                self.blocks.iter().all(|block| {
+                    block.position.is_some_and(|span| {
+                        span.bottom <= table.position.top || span.top >= table.position.bottom
+                    })
+                })
+            });
+        } else if tables.is_empty()
+            || !paragraphs
+                .iter()
+                .flat_map(|text| text.split_whitespace())
+                .eq(lines.iter().flat_map(|line| line.text.split_whitespace()))
+        {
+            // Preserve the plain-text renderer's output for uncertain pages,
+            // including differences in line breaks or spacing.
+            let recognized = !paragraphs.is_empty();
+            self.blocks
+                .extend(paragraphs.into_iter().map(|text| LocatedBlock {
+                    block: Block::Paragraph(Paragraph {
+                        text,
+                        heading: false,
+                        position: None,
+                    }),
+                    position: None,
+                }));
+            return recognized;
+        }
+
+        let recognized = !lines.is_empty();
+        self.merge_ocr(scan::items(lines, tables));
+        recognized
+    }
+
+    /// Place OCR blocks between native blocks without breaking a native table
     /// or changing the reading order of overlapping columns.
-    pub(super) fn merge_ocr(&mut self, lines: Vec<DocxOcrLine>) {
-        if lines.is_empty() {
+    fn merge_ocr(&mut self, items: Vec<ScanItem>) {
+        if items.is_empty() {
             return;
         }
 
@@ -140,43 +184,56 @@ impl Layout {
         let mut slots = (0..=self.blocks.len())
             .map(|_| Vec::new())
             .collect::<Vec<_>>();
-        let mut last = None;
-        for line in lines {
-            let span = VerticalSpan {
-                top: line.top,
-                bottom: line.bottom,
-            };
+        let mut previous_slot = 0;
+        let mut previous_paragraph = None;
+        for item in items {
+            let span = item.position();
             let center = (span.top + span.bottom) * 0.5;
             // A later OCR column can start higher on the page. Once a line
             // passes a native block, retain the engine's remaining order.
-            let previous_slot = last.map_or(0, |(index, _)| index);
             let index = anchors
                 .partition_point(|anchor| *anchor <= center)
                 .max(previous_slot);
-            let slot: &mut Vec<Paragraph> = &mut slots[index];
-            if let Some(previous) = slot
-                .last_mut()
-                .filter(|_| last == Some((index, line.paragraph)))
-            {
-                previous.text.push('\n');
-                previous.text.push_str(&line.text);
-                previous.position = previous.position.map(|position| position.union(span));
-            } else {
-                slot.push(Paragraph {
-                    text: line.text,
-                    heading: false,
-                    position: Some(span),
-                });
+            let slot: &mut Vec<LocatedBlock> = &mut slots[index];
+            match item {
+                ScanItem::Line(line) => {
+                    let previous = slot
+                        .last_mut()
+                        .filter(|_| previous_paragraph == Some((index, line.paragraph)));
+                    if let Some(LocatedBlock {
+                        block: Block::Paragraph(paragraph),
+                        position,
+                    }) = previous
+                    {
+                        paragraph.text.push('\n');
+                        paragraph.text.push_str(&line.text);
+                        *position = position.map(|previous| previous.union(span));
+                        paragraph.position = *position;
+                    } else {
+                        slot.push(LocatedBlock {
+                            block: Block::Paragraph(Paragraph {
+                                text: line.text,
+                                heading: false,
+                                position: Some(span),
+                            }),
+                            position: Some(span),
+                        });
+                    }
+                    previous_paragraph = Some((index, line.paragraph));
+                }
+                ScanItem::Table(table) => {
+                    slot.push(LocatedBlock {
+                        block: Block::Table(table.cells),
+                        position: Some(span),
+                    });
+                    previous_paragraph = None;
+                }
             }
-            last = Some((index, line.paragraph));
+            previous_slot = index;
         }
         let mut native = std::mem::take(&mut self.blocks).into_iter();
-        for paragraphs in slots {
-            self.blocks
-                .extend(paragraphs.into_iter().map(|paragraph| LocatedBlock {
-                    position: paragraph.position,
-                    block: Block::Paragraph(paragraph),
-                }));
+        for blocks in slots {
+            self.blocks.extend(blocks);
             self.blocks.extend(native.next());
         }
         if self.picture_flow {
@@ -821,6 +878,7 @@ fn paragraphs(lines: Vec<Line>) -> Vec<Paragraph> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::ocr::DocxOcrLine;
 
     #[test]
     fn crop_includes_only_ink_wholly_inside_the_intersection() {
@@ -972,6 +1030,37 @@ mod tests {
         assert_eq!(paragraphs[2].text, "New paragraph");
     }
     #[test]
+    fn image_only_ocr_preserves_original_paragraph_spacing_without_a_table() {
+        let mut layout = Layout {
+            blocks: Vec::new(),
+            ocr_input: OcrInput::Scan,
+            picture_slots: Vec::new(),
+            picture_flow: false,
+            height: 200.,
+            excluded_hidden_text: false,
+        };
+        let prose = "First  scanned line\nSecond scanned line";
+        let page = DocxOcrPage {
+            paragraphs: vec![prose.into(), "After a break".into()],
+            lines: vec![DocxOcrLine {
+                text: "First scanned line".into(),
+                top: 10.,
+                bottom: 20.,
+                paragraph: [1, 1],
+                words: Vec::new(),
+            }],
+            width: 300.,
+        };
+        assert!(layout.merge_ocr_page(page, false));
+        let blocks = layout.with_pictures(Vec::new());
+        assert!(matches!(
+            blocks.as_slice(),
+            [Block::Paragraph(first), Block::Paragraph(second)]
+                if first.text == prose && second.text == "After a break"
+        ));
+    }
+
+    #[test]
     fn inserts_recognized_lines_around_native_blocks_and_updates_picture_gaps() {
         let native = |text: &str, top, heading| {
             let position = Some(VerticalSpan {
@@ -1000,12 +1089,18 @@ mod tests {
             top,
             bottom: (top + 9.).min(199.),
             paragraph: [1, 1],
+            words: Vec::new(),
         };
-        layout.merge_ocr(vec![
-            line("First scanned line", 65.),
-            line("Second scanned line", 85.),
-            line("After the footer", 193.),
-        ]);
+        layout.merge_ocr(
+            [
+                line("First scanned line", 65.),
+                line("Second scanned line", 85.),
+                line("After the footer", 193.),
+            ]
+            .into_iter()
+            .map(ScanItem::Line)
+            .collect(),
+        );
         assert_eq!(
             layout.picture_gaps(),
             [[192., 200.], [137., 176.], [22., 104.]]
@@ -1052,13 +1147,19 @@ mod tests {
             top,
             bottom: top + 8.,
             paragraph: [block, 1],
+            words: Vec::new(),
         };
-        layout.merge_ocr(vec![
-            line("First column start", 30., 1),
-            line("First column end", 90., 1),
-            line("Second column start", 25., 2),
-            line("Second column end", 95., 2),
-        ]);
+        layout.merge_ocr(
+            [
+                line("First column start", 30., 1),
+                line("First column end", 90., 1),
+                line("Second column start", 25., 2),
+                line("Second column end", 95., 2),
+            ]
+            .into_iter()
+            .map(ScanItem::Line)
+            .collect(),
+        );
         let blocks = layout.with_pictures(Vec::new());
         let [Block::Paragraph(first), Block::Table(rows), Block::Paragraph(second), Block::Paragraph(third)] =
             blocks.as_slice()

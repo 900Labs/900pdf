@@ -10,6 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Edit simple scanned invoice tables as Word cells. Uncertain layouts
+  still export as paragraphs.
+
 - Recognize a scanned body below a selectable heading directly in Word
   export. Including an existing invisible text layer remains optional.
 

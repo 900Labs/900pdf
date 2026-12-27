@@ -13,6 +13,14 @@ pub(super) fn bidi_control(ch: char) -> bool {
     )
 }
 
+pub(super) fn horizontal_script(ch: char) -> bool {
+    !bidi_control(ch)
+        && matches!(
+            ch.script(),
+            Script::Latin | Script::Greek | Script::Cyrillic | Script::Common | Script::Inherited
+        )
+}
+
 pub(super) struct PositionedRows {
     pub(super) rows: Vec<Row>,
     // A row has an ordinal only if it represents a single source fragment.
@@ -39,18 +47,7 @@ impl Glyph {
         baseline: Baseline,
         display_height: f32,
     ) -> Option<Self> {
-        if bidi_control(ch)
-            || !matches!(
-                ch.script(),
-                Script::Latin
-                    | Script::Greek
-                    | Script::Cyrillic
-                    | Script::Common
-                    | Script::Inherited
-            )
-            || !size.is_finite()
-            || size <= 0.
-            || baseline.angle.cos() < 0.999
+        if !horizontal_script(ch) || !size.is_finite() || size <= 0. || baseline.angle.cos() < 0.999
         {
             return None;
         }
