@@ -1,5 +1,6 @@
 //! Offline OCR backed by packaged Tesseract or a source build's system engine.
 
+mod docx;
 mod engine;
 mod layer;
 pub(crate) mod pdfa;
@@ -7,6 +8,7 @@ mod raster;
 mod searchable;
 mod searchable_job;
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -26,6 +28,7 @@ use crate::utils::base64::decode_standard;
 use crate::utils::error::{AppError, AppResult};
 use crate::AppState;
 
+pub(crate) use docx::{prepare_docx_ocr, validate_docx_ocr_language};
 use engine::{subprocess_path, RecognitionEngine, TesseractEngine};
 pub use searchable_job::SearchablePdfJob;
 
@@ -428,10 +431,11 @@ pub fn cancel_ocr_searchable_pdf(job_id: String) -> bool {
     searchable_job::cancel(&job_id)
 }
 
-pub(crate) mod ipc {
-    use tauri::{Emitter, Manager};
-
-    use super::*;
+pub(crate) fn new_searchable_pdf_event_job<'a>(
+    app: &'a tauri::AppHandle,
+    job_id: &'a str,
+) -> AppResult<SearchablePdfJob<'a>> {
+    use tauri::Emitter;
 
     #[derive(Serialize, Clone)]
     #[serde(rename_all = "camelCase")]
@@ -440,6 +444,23 @@ pub(crate) mod ipc {
         completed_pages: u32,
         total_pages: u32,
     }
+
+    SearchablePdfJob::new(job_id, move |completed_pages, total_pages| {
+        let _ = app.emit(
+            "ocr-searchable-pdf-progress",
+            SearchablePdfProgress {
+                job_id,
+                completed_pages,
+                total_pages,
+            },
+        );
+    })
+}
+
+pub(crate) mod ipc {
+    use tauri::Manager;
+
+    use super::*;
 
     #[tauri::command]
     #[allow(clippy::too_many_arguments)]
@@ -456,19 +477,7 @@ pub(crate) mod ipc {
         tauri::async_runtime::spawn_blocking(move || {
             let job = job_id
                 .as_deref()
-                .map(|job_id| {
-                    let app = &app;
-                    SearchablePdfJob::new(job_id, move |completed_pages, total_pages| {
-                        let _ = app.emit(
-                            "ocr-searchable-pdf-progress",
-                            SearchablePdfProgress {
-                                job_id,
-                                completed_pages,
-                                total_pages,
-                            },
-                        );
-                    })
-                })
+                .map(|job_id| new_searchable_pdf_event_job(&app, job_id))
                 .transpose()?;
             export_ocr_searchable_pdf_with_options(
                 app.state(),
@@ -517,6 +526,53 @@ fn inspect_tesseract(
         },
         engine: Some(engine),
     }
+}
+
+fn prepare_selected_recognition(
+    app_data_dir: &Path,
+    language: &str,
+    inspection: TesseractInspection,
+    job: Option<&SearchablePdfJob<'_>>,
+) -> AppResult<Option<RecognitionEngine>> {
+    job.map_or(Ok(()), SearchablePdfJob::check)?;
+    let availability = inspection.availability;
+    let Some(engine) = inspection.engine.filter(|_| availability.supported) else {
+        return Ok(None);
+    };
+    if !language
+        .split('+')
+        .all(|selected| availability.languages.iter().any(|model| model == selected))
+    {
+        return Ok(None);
+    }
+    let prepared = engine.prepare(app_data_dir, language, None, job);
+    job.map_or(Ok(()), SearchablePdfJob::check)?;
+    let Ok(recognition) = prepared else {
+        return Ok(None);
+    };
+    let mut command = recognition.command();
+    command
+        .env("OMP_THREAD_LIMIT", "1")
+        .arg("-l")
+        .arg(language)
+        .arg("--print-parameters");
+    // Listing checks presence only. Initialize the exact selected models without
+    // a page and refuse partial model loading, which can exit successfully.
+    let probe = run_command_with_timeout(command, ocr_timeout(), job);
+    job.map_or(Ok(()), SearchablePdfJob::check)?;
+    Ok(probe
+        .ok()
+        .filter(|probe| {
+            model_probe_initialized(probe.status.success(), &probe.stdout, &probe.stderr)
+        })
+        .map(|_| recognition))
+}
+
+fn model_probe_initialized(success: bool, stdout: &[u8], stderr: &[u8]) -> bool {
+    check_recognition(success, stderr).is_ok()
+        && stdout
+            .split(|&byte| byte == b'\n')
+            .any(|line| line.trim_ascii_end() == b"Tesseract parameters:")
 }
 
 fn unavailable_tesseract(reason: String) -> TesseractInspection {
@@ -830,13 +886,25 @@ fn read_tesseract_text_layer(path: &Path) -> AppResult<lopdf::Document> {
 }
 
 fn run_tesseract(
-    mut command: Command,
+    command: Command,
     image_path: &Path,
     output_base: &Path,
     options: &OcrOptions,
     config: &[&str],
     job: Option<&SearchablePdfJob<'_>>,
 ) -> AppResult<()> {
+    let output = run_tesseract_output(command, image_path, output_base, options, config, job)?;
+    check_recognition(output.status.success(), &output.stderr)
+}
+
+fn run_tesseract_output(
+    mut command: Command,
+    image_path: &Path,
+    output_base: &Path,
+    options: &OcrOptions,
+    config: &[&str],
+    job: Option<&SearchablePdfJob<'_>>,
+) -> AppResult<Output> {
     command
         .arg(subprocess_path(image_path).as_ref())
         .arg(subprocess_path(output_base).as_ref());
@@ -846,16 +914,20 @@ fn run_tesseract(
     }
     command.args(config);
 
-    let output = run_command_with_timeout(command, ocr_timeout(), job)
-        .map_err(|error| AppError::PdfEngine(format!("Failed to run Tesseract OCR: {}", error)))?;
-    check_recognition(output.status.success(), &output.stderr)
+    let output = run_command_with_timeout(command, ocr_timeout(), job);
+    job.map_or(Ok(()), SearchablePdfJob::check)?;
+    output.map_err(|error| AppError::PdfEngine(format!("Failed to run Tesseract OCR: {error}")))
+}
+
+fn recognition_language_failed(stderr: &[u8]) -> bool {
+    let detail = String::from_utf8_lossy(stderr);
+    detail.contains("Failed loading language") || detail.contains("Error opening data file")
 }
 
 // A multi-language invocation can exit successfully after silently falling
 // back to just one model. Never publish partial results or raw engine output.
 fn check_recognition(success: bool, stderr: &[u8]) -> AppResult<()> {
-    let detail = String::from_utf8_lossy(stderr);
-    if detail.contains("Failed loading language") || detail.contains("Error opening data file") {
+    if recognition_language_failed(stderr) {
         return Err(AppError::PdfEngine(
             "Tesseract could not load every selected language. Check the installed language files."
                 .into(),
@@ -1054,6 +1126,24 @@ fn validate_ocr_language(language: Option<&str>) -> AppResult<String> {
     }
 
     Ok(language.to_string())
+}
+
+fn validate_recognition_languages(language: Option<&str>, destination: &str) -> AppResult<String> {
+    let language = validate_ocr_language(language)?;
+    let mut codes = HashSet::new();
+    for code in language.split('+') {
+        if code.eq_ignore_ascii_case("osd") {
+            return Err(AppError::InvalidInput(format!(
+                "Choose recognition languages for {destination} OCR. The osd model only detects orientation and script."
+            )));
+        }
+        if !codes.insert(code.to_ascii_lowercase()) {
+            return Err(AppError::InvalidInput(format!(
+                "Choose each {destination} OCR language only once."
+            )));
+        }
+    }
+    Ok(language)
 }
 
 fn is_ocr_language_code(code: &str) -> bool {

@@ -9,6 +9,8 @@ mod invoice_csv;
 mod pictures;
 #[path = "docx/rotations.rs"]
 mod rotations;
+#[path = "docx/scan_ocr.rs"]
+mod scan_ocr;
 #[path = "docx/visibility.rs"]
 mod visibility;
 

@@ -84,14 +84,22 @@ import {
   isPdfSignatureInspectionResult,
 } from '../shared/domain-validators.js'
 
-function isPdfaOcrLanguage(value: unknown): value is string {
+function isOcrLanguage(value: unknown): value is string {
   if (!isString(value)) return false
   const trimmed = value.trim()
   if (!trimmed || trimmed.length > 96) return false
   const codes = trimmed.split('+')
-  if (codes.some(code => !/^[A-Za-z0-9_-]+$/.test(code) || code.toLowerCase() === 'osd'))
+  if (codes.some(code => !code || /[^A-Za-z0-9_-]/.test(code) || code.toLowerCase() === 'osd'))
     return false
   return new Set(codes.map(code => code.toLowerCase())).size === codes.length
+}
+
+function isUuid(value: unknown): value is string {
+  return (
+    isString(value) &&
+    value.length === 36 &&
+    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)
+  )
 }
 
 function isPdfaResult(value: unknown): value is PdfaResult {
@@ -695,8 +703,8 @@ export const PDF_COMMAND_SCHEMAS = {
       hasStrictShape(
         value,
         { docId: isString, outputPath: isString },
-        { includeHiddenText: isBoolean }
-      ),
+        { includeHiddenText: isBoolean, ocrLanguage: isOcrLanguage, jobId: isUuid }
+      ) && (value.ocrLanguage === undefined) === (value.jobId === undefined),
     isPdfDocxExportResult
   ),
   inspect_pdf_signatures: schemaFor<'inspect_pdf_signatures'>(
@@ -713,7 +721,7 @@ export const PDF_COMMAND_SCHEMAS = {
       hasStrictShape(
         value,
         { docId: isString, outputPath: isString },
-        { searchable: isBoolean, preserveText: isBoolean, language: isPdfaOcrLanguage }
+        { searchable: isBoolean, preserveText: isBoolean, language: isOcrLanguage }
       ) &&
       !(value.searchable === true && value.preserveText === true) &&
       (value.language === undefined || value.searchable === true),

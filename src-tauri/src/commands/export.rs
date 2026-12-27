@@ -49,6 +49,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::commands::file::{get_open_document, PendingOutput};
+use crate::commands::ocr::{validate_docx_ocr_language, SearchablePdfJob};
 use crate::commands::output_safety::{
     check_open_outputs, check_outputs, guard_outputs, publish_no_clobber,
 };
@@ -131,6 +132,7 @@ pub struct DocxExportResult {
     pub page_count: u32,
     pub pages_without_text: u32,
     pub picture_count: u32,
+    pub ocr_page_count: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -759,11 +761,61 @@ pub fn export_pdf_to_docx_with_options(
     output_path: String,
     include_hidden_text: bool,
 ) -> AppResult<DocxExportResult> {
-    docx::export(&state, &doc_id, output_path, include_hidden_text)
+    docx::export(&state, &doc_id, output_path, include_hidden_text, None)
+}
+
+/// Save an editable DOCX, using offline OCR only on pages without a text layer.
+pub fn export_pdf_to_docx_with_ocr(
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    output_path: String,
+    include_hidden_text: bool,
+    ocr_language: String,
+    job: &SearchablePdfJob<'_>,
+) -> AppResult<DocxExportResult> {
+    let result = (|| {
+        job.check()?;
+        validate_docx_ocr_language(&ocr_language)?;
+        docx::export(
+            &state,
+            &doc_id,
+            output_path,
+            include_hidden_text,
+            Some(docx::OcrRequest {
+                language: &ocr_language,
+                job,
+            }),
+        )
+    })();
+    if job.finish() {
+        return Err(AppError::InvalidInput("Word export canceled.".into()));
+    }
+    result
+}
+
+fn docx_ocr_options(
+    language: Option<String>,
+    job_id: Option<String>,
+) -> AppResult<Option<(String, String)>> {
+    match (language, job_id) {
+        (None, None) => Ok(None),
+        (Some(language), Some(job_id)) => {
+            validate_docx_ocr_language(&language)?;
+            if !uuid::Uuid::parse_str(&job_id)
+                .is_ok_and(|id| id.hyphenated().to_string().eq_ignore_ascii_case(&job_id))
+            {
+                return Err(AppError::InvalidInput("OCR job ID must be a UUID.".into()));
+            }
+            Ok(Some((language, job_id)))
+        }
+        _ => Err(AppError::InvalidInput(
+            "Word OCR requires an OCR language and a job ID.".into(),
+        )),
+    }
 }
 
 pub(crate) mod ipc {
-    use tauri::State;
+    use tauri::{Manager, State};
 
     use super::{AppResult, AppState, DocxExportResult, TableCsvExportResult};
 
@@ -816,19 +868,39 @@ pub(crate) mod ipc {
         )
     }
 
-    #[tauri::command(async)]
-    pub(crate) fn export_pdf_to_docx(
-        state: State<'_, AppState>,
+    #[tauri::command]
+    pub(crate) async fn export_pdf_to_docx(
+        app: tauri::AppHandle,
         doc_id: String,
         output_path: String,
         include_hidden_text: Option<bool>,
+        ocr_language: Option<String>,
+        job_id: Option<String>,
     ) -> AppResult<DocxExportResult> {
-        super::export_pdf_to_docx_with_options(
-            state,
-            doc_id,
-            output_path,
-            include_hidden_text.unwrap_or_default(),
-        )
+        let ocr = super::docx_ocr_options(ocr_language, job_id)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let include_hidden_text = include_hidden_text.unwrap_or_default();
+            if let Some((language, job_id)) = ocr {
+                let job = crate::commands::ocr::new_searchable_pdf_event_job(&app, &job_id)?;
+                super::export_pdf_to_docx_with_ocr(
+                    app.state(),
+                    doc_id,
+                    output_path,
+                    include_hidden_text,
+                    language,
+                    &job,
+                )
+            } else {
+                super::export_pdf_to_docx_with_options(
+                    app.state(),
+                    doc_id,
+                    output_path,
+                    include_hidden_text,
+                )
+            }
+        })
+        .await
+        .map_err(|_| super::AppError::PdfEngine("Word export worker stopped.".into()))?
     }
 }
 
@@ -1743,6 +1815,22 @@ mod tests {
         table_candidates_to_csv, wrap_text_lines, DEFAULT_IMAGE_BATCH_PREFIX, TEXT_WRAP_CHARS,
     };
     use std::path::Path;
+
+    #[test]
+    fn word_ocr_requires_an_explicit_language_and_uuid_pair() {
+        use super::docx_ocr_options;
+
+        const JOB: &str = "dbe29943-e83b-4183-be58-451b55c219fa";
+        assert!(docx_ocr_options(None, None).unwrap().is_none());
+        assert_eq!(
+            docx_ocr_options(Some("swe+eng".into()), Some(JOB.into())).unwrap(),
+            Some(("swe+eng".into(), JOB.into()))
+        );
+        assert!(docx_ocr_options(Some("eng".into()), None).is_err());
+        assert!(docx_ocr_options(None, Some(JOB.into())).is_err());
+        assert!(docx_ocr_options(Some("eng".into()), Some("invalid".into())).is_err());
+        assert!(docx_ocr_options(Some("eng++swe".into()), Some(JOB.into())).is_err());
+    }
 
     #[test]
     fn overlay_inputs_stay_png_and_jpeg_when_tiff_export_is_enabled() {

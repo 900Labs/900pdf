@@ -1,5 +1,4 @@
 //! Recognize text in the exact RGB pixels used by a PDF/A copy.
-use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -8,9 +7,9 @@ use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder};
 use lopdf::Document;
 
 use super::{
-    check_recognition, enforce_ocr_allowed, inspect_tesseract, ocr_timeout,
-    run_command_with_timeout, run_tesseract_text_layer, validate_ocr_language, AppError, AppResult,
-    OcrOptions, OcrScratch, RecognitionEngine, TesseractInspection,
+    enforce_ocr_allowed, inspect_tesseract, prepare_selected_recognition, run_tesseract_text_layer,
+    validate_recognition_languages, AppError, AppResult, OcrOptions, OcrScratch, RecognitionEngine,
+    TesseractInspection,
 };
 
 const DPI: u32 = 150;
@@ -40,30 +39,8 @@ impl PdfaOcr {
         language: String,
         inspection: TesseractInspection,
     ) -> Option<Self> {
-        let availability = inspection.availability;
-        let engine = inspection.engine.filter(|_| availability.supported)?;
-        if !language.split('+').all(|requested| {
-            availability
-                .languages
-                .iter()
-                .any(|model| model == requested)
-        }) {
-            return None;
-        }
-        let engine = engine.prepare(app_data_dir, &language, None, None).ok()?;
-        let mut command = engine.command();
-        command
-            .env("OMP_THREAD_LIMIT", "1")
-            .arg("-l")
-            .arg(&language)
-            .arg("--print-parameters");
-        // Listing models proves their presence, while this command initializes
-        // the exact selected set without opening a page. A partial set can exit
-        // zero, so check the same bounded diagnostics as real page recognition.
-        let probe = run_command_with_timeout(command, ocr_timeout(), None).ok()?;
-        if !model_probe_initialized(probe.status.success(), &probe.stdout, &probe.stderr) {
-            return None;
-        }
+        let engine =
+            prepare_selected_recognition(app_data_dir, &language, inspection, None).ok()??;
         Some(Self {
             engine,
             app_data_dir: app_data_dir.to_owned(),
@@ -106,28 +83,7 @@ pub(crate) fn validate_pdfa_language(language: Option<&str>) -> AppResult<()> {
 }
 
 fn validated_language(language: Option<&str>) -> AppResult<String> {
-    let language = validate_ocr_language(language)?;
-    let mut codes = HashSet::new();
-    for code in language.split('+') {
-        if code.eq_ignore_ascii_case("osd") {
-            return Err(AppError::InvalidInput(
-                "Choose recognition languages for PDF/A OCR. The osd model only detects orientation and script.".into(),
-            ));
-        }
-        if !codes.insert(code.to_ascii_lowercase()) {
-            return Err(AppError::InvalidInput(
-                "Choose each PDF/A OCR language only once.".into(),
-            ));
-        }
-    }
-    Ok(language)
-}
-
-fn model_probe_initialized(success: bool, stdout: &[u8], stderr: &[u8]) -> bool {
-    check_recognition(success, stderr).is_ok()
-        && stdout
-            .split(|&byte| byte == b'\n')
-            .any(|line| line.trim_ascii_end() == b"Tesseract parameters:")
+    validate_recognition_languages(language, "PDF/A")
 }
 
 fn validate_raster(bytes: usize, width: u32, height: u32, dpi: u32) -> AppResult<()> {
@@ -162,6 +118,7 @@ fn validate_layer(layer: &Document) -> AppResult<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::model_probe_initialized;
     use super::*;
     use lopdf::{dictionary, Object, Stream};
 

@@ -934,16 +934,18 @@ export function isPdfDocxExportResult(value: unknown): value is PdfDocxExportRes
       pageCount: isCount,
       pagesWithoutText: isCount,
       pictureCount: isCount,
+      ocrPageCount: isCount,
     })
   )
     return false
   const result = value as unknown as PdfDocxExportResult
-  if (result.pagesWithoutText > result.pageCount) return false
+  const pagesWithText = result.pageCount - result.pagesWithoutText
+  if (result.ocrPageCount > pagesWithText) return false
   return result.supported
     ? typeof result.outputPath === 'string' &&
         /\.docx$/i.test(result.outputPath) &&
-        result.pageCount > result.pagesWithoutText
-    : result.outputPath === null && result.pictureCount === 0
+        pagesWithText > 0
+    : result.outputPath === null && result.pictureCount === 0 && result.ocrPageCount === 0
 }
 
 function isNullableArrayOfNumbers(value: unknown): value is number[] | null {

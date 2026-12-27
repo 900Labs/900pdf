@@ -631,6 +631,7 @@ export interface PdfDocxExportResult {
   pageCount: number
   pagesWithoutText: number
   pictureCount: number
+  ocrPageCount: number
 }
 
 export type PdfBatchOperation =

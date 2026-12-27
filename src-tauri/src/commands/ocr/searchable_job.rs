@@ -89,11 +89,11 @@ impl<'a> SearchablePdfJob<'a> {
         })
     }
 
-    pub(super) fn canceled(&self) -> bool {
+    pub(crate) fn canceled(&self) -> bool {
         *lock(&self.phase) == Phase::Canceled
     }
 
-    pub(super) fn check(&self) -> AppResult<()> {
+    pub(crate) fn check(&self) -> AppResult<()> {
         match *lock(&self.phase) {
             Phase::Running => Ok(()),
             Phase::Canceled => Err(cancellation_error().into()),
@@ -103,13 +103,13 @@ impl<'a> SearchablePdfJob<'a> {
         }
     }
 
-    pub(super) fn progress(&self, completed: u32, total: u32) -> AppResult<()> {
+    pub(crate) fn progress(&self, completed: u32, total: u32) -> AppResult<()> {
         self.check()?;
         (self.progress)(completed, total);
         self.check()
     }
 
-    pub(super) fn begin_publication(&self) -> AppResult<()> {
+    pub(crate) fn begin_publication(&self) -> AppResult<()> {
         let mut phase = lock(&self.phase);
         if *phase == Phase::Canceled {
             return Err(cancellation_error().into());
@@ -118,7 +118,7 @@ impl<'a> SearchablePdfJob<'a> {
         Ok(())
     }
 
-    pub(super) fn finish(&self) -> bool {
+    pub(crate) fn finish(&self) -> bool {
         std::mem::replace(&mut *lock(&self.phase), Phase::Finished) == Phase::Canceled
     }
 }

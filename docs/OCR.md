@@ -5,6 +5,24 @@ font used for searchable PDF text. The application runs recognition locally.
 It never downloads language files. Development builds use an installed
 Tesseract and its own language data.
 
+## Editable Word copies
+
+In **Export → Word document (.docx)**, enable **Recognize scan pages with OCR** for scanned
+pages without a text layer. Select the main language first, for example
+`swe` followed by `eng`. To put a language last, clear it and select it
+again. Apply pending redactions and reopen the resulting PDF first.
+
+The app writes editable paragraphs directly to a new Word file. It
+creates no intermediate searchable PDF. The progress counter includes
+pages that already have text. The completion report counts pages where
+OCR added text. Review spelling, accents and numbers before sharing.
+
+Existing text stays on its own page. A selectable header or an invisible
+text layer makes the entire page ineligible for direct recognition.
+To use an existing OCR layer, enable the separate option for invisible
+text. For a scan under a selectable header, use
+[mixed-page recognition](#scans-with-existing-text) first.
+
 ## Searchable archival copies
 
 Choose **Export → Check PDF/A-2b**. Once validation finishes, choose

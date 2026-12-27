@@ -58,6 +58,18 @@ export default defineConfig({
   // Keep frontend output compatible with older runtime engines.
   build: {
     target: 'es2020',
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'document-exports',
+              test: /[/\\]toolbar[/\\](WordExport|SearchablePdf|TextExport|OcrLanguagePicker)\.svelte$/,
+            },
+          ],
+        },
+      },
+    },
   },
 
   // Env variables with the TAURI_ prefix can be accessed in frontend

@@ -87,6 +87,23 @@ impl DisplayedPage {
         self.positioned
     }
 
+    pub(super) fn allows_full_page_ocr(&self, source: [f32; 4], effective: [f32; 4]) -> bool {
+        // Device-to-page sampling inverts a float matrix and can drift even
+        // on integer crop edges. Check containment against PDFium's actual
+        // effective raw box. Tolerance applies only to the sampled transform.
+        self.positioned
+            && valid_rect(effective)
+            && effective[0] >= source[0]
+            && effective[1] >= source[1]
+            && effective[2] <= source[2]
+            && effective[3] <= source[3]
+            && self
+                .renderer_raw
+                .into_iter()
+                .zip(effective)
+                .all(|(sampled, exact)| (sampled - exact).abs() <= GEOMETRY_TOLERANCE)
+    }
+
     pub(super) fn displayed_size(&self) -> [f32; 2] {
         self.size
     }
@@ -237,12 +254,31 @@ mod tests {
             let displayed =
                 DisplayedPage::from_viewport(CROP, rotation, rotation, size, matrix).unwrap();
             assert!(displayed.allows_positioning());
+            assert!(displayed.allows_full_page_ocr(CROP, CROP));
             assert_eq!(displayed.raw_crop(), CROP);
             assert_eq!(displayed.displayed_size(), size);
             assert_eq!(displayed.bounds_from_raw([70., 80., 118., 110.]), bounds);
             assert!(displayed.angle_from_raw(angle).abs() < 0.00001);
             assert!((displayed.angle_from_raw(angle - FRAC_PI_2) - FRAC_PI_2).abs() < 0.00001);
         }
+    }
+
+    #[test]
+    fn full_page_ocr_uses_effective_crop_instead_of_sampled_rounding() {
+        let crop = [32., 28., 512., 278.];
+        let sampled = PdfMatrix::new(479.99997, 0., 0., 249.99998, 32., 27.999985);
+        let displayed = DisplayedPage::from_viewport(crop, 0, 0, [480., 250.], sampled).unwrap();
+        assert_ne!(displayed.renderer_raw, crop);
+        assert!(displayed.allows_full_page_ocr(crop, crop));
+    }
+
+    #[test]
+    fn full_page_ocr_rejects_actual_overhang_even_within_layout_tolerance() {
+        let overhang = PdfMatrix::new(0., 210., -310., 0., 350. + 1. / 128., 55.);
+        let displayed = DisplayedPage::from_viewport(CROP, 90, 90, [210., 310.], overhang).unwrap();
+        let effective = [40. + 1. / 128., 55., 350. + 1. / 128., 265.];
+        assert!(displayed.allows_positioning());
+        assert!(!displayed.allows_full_page_ocr(CROP, effective));
     }
 
     #[test]

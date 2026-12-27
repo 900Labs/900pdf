@@ -165,6 +165,7 @@ describe('api/runtime-contracts/validation/shared/domain-validators', () => {
         pageCount: 2,
         pagesWithoutText: 2,
         pictureCount: 0,
+        ocrPageCount: 0,
       })
     ).toBe(true)
     expect(
@@ -210,6 +211,7 @@ it('validates DOCX results and rejects contradictory or malformed outputs', () =
     pageCount: 3,
     pagesWithoutText: 1,
     pictureCount: 0,
+    ocrPageCount: 0,
   }
   expect(isPdfDocxExportResult(mixed)).toBe(true)
   expect(isPdfDocxExportResult({ ...mixed, pictureCount: 4 })).toBe(true)
@@ -239,6 +241,27 @@ it('validates DOCX results and rejects contradictory or malformed outputs', () =
   expect(isPdfDocxExportResult({ ...mixed, pageCount: Number.MAX_SAFE_INTEGER + 1 })).toBe(false)
   expect(isPdfDocxExportResult({ ...mixed, supported: false })).toBe(false)
   expect(isPdfDocxExportResult({ ...mixed, supported: false, outputPath: null })).toBe(true)
+})
+
+it('counts only recognized Word export pages that have text', () => {
+  const base = {
+    outputPath: 'result.docx',
+    supported: true,
+    reason: '',
+    pageCount: 3,
+    pagesWithoutText: 1,
+    pictureCount: 0,
+  }
+  expect(isPdfDocxExportResult(base)).toBe(false)
+  for (const ocrPageCount of [0, 1, 2]) {
+    expect(isPdfDocxExportResult({ ...base, ocrPageCount })).toBe(true)
+  }
+  for (const ocrPageCount of [-1, 3, 0.5, '1', null, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+    expect(isPdfDocxExportResult({ ...base, ocrPageCount })).toBe(false)
+  }
+  const unsupported = { ...base, supported: false, outputPath: null, reason: 'Unsupported scan.' }
+  expect(isPdfDocxExportResult({ ...unsupported, ocrPageCount: 0 })).toBe(true)
+  expect(isPdfDocxExportResult({ ...unsupported, ocrPageCount: 1 })).toBe(false)
 })
 
 it('requires valid original page numbers without tables in a CSV result', () => {

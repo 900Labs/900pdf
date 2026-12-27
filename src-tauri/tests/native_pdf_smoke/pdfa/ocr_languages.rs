@@ -2,8 +2,8 @@ use super::*;
 use image::RgbImage;
 use ninehundredpdf_lib::commands::pdfa::{export_pdfa_with_language, PdfaResult};
 
-const DISPLAY: (u32, u32) = (480, 250);
-const EXPECTED: [[&str; 2]; 3] = [
+pub(crate) const DISPLAY: (u32, u32) = (480, 250);
+pub(crate) const EXPECTED: [[&str; 2]; 3] = [
     ["BLÅBÄR OCH RÖDA ÄPPLEN", "VÄLKOMMEN TILL VÅREN"],
     ["OFFLINE READING TEST", "LOCAL ARCHIVE COPY"],
     ["GRÖNA PÄRON", "SEARCHABLE RECORD"],
@@ -333,7 +333,7 @@ fn assert_no_artifact(result: &PdfaResult, status: &str, pages: u32, path: &Path
     assert!(result.output_path.is_none() && result.findings.is_empty() && !path.exists());
 }
 
-fn write_print_layout(path: &Path) {
+pub(crate) fn write_print_layout(path: &Path) {
     use lopdf::content::{Content, Operation};
     let mut pdf = LopdfDocument::with_version("1.5");
     let root = pdf.new_object_id();
@@ -372,7 +372,7 @@ fn write_print_layout(path: &Path) {
     );
 }
 
-fn write_scanned_fixture(path: &Path, pixels: Vec<RgbImage>) {
+pub(crate) fn write_scanned_fixture(path: &Path, pixels: Vec<RgbImage>) {
     let mut pdf = LopdfDocument::with_version("1.5");
     let root = pdf.new_object_id();
     let mut kids = Vec::new();

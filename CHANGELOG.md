@@ -10,6 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Recognize scanned pages directly during Word export. Choose installed
+  languages in order, follow progress and cancel before saving.
+
 - Export simple aligned tables to CSV even when the cells have no
   delimiters. Check the export result for pages without detected tables.
 
