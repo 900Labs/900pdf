@@ -497,8 +497,10 @@ npm run test:e2e:native
 The native suite tests recognition, text export and searchable PDF copies when
 Tesseract and its English language data are installed. Ubuntu CI requires
 this case. To require it locally, set `NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR=1`
-before running the native suite. Other environments can exercise the
-unavailable-engine path without installing Tesseract.
+before running the native suite. Linux CI also installs Swedish for
+archival OCR. Set `NINEHUNDREDPDF_REQUIRE_SWEDISH_OCR=1` to require both
+languages. Other environments can exercise the unavailable-engine path
+without installing Tesseract.
 
 The object editor sends `apply_direct_object_edits` one pending change per
 object. Test fresh and stale selections and make sure a failed change
@@ -589,10 +591,11 @@ python3 scripts/qa/prepare_verapdf.py --output-dir "$validator_dir"
 python3 scripts/qa/prepare_signature_checker.py --output-dir "$validator_dir"
 NINEHUNDREDPDF_SIGNATURE_DIR="$validator_dir" NINEHUNDREDPDF_REQUIRE_SIGNATURES=1 \
 NINEHUNDREDPDF_VERAPDF_JAR="$validator_dir/cli-1.30.4.jar" NINEHUNDREDPDF_REQUIRE_PDFA=1 \
-NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR=1 NINEHUNDREDPDF_CHECK_OUTPUTS=1 npm run test:e2e:native
+NINEHUNDREDPDF_REQUIRE_ENGLISH_OCR=1 NINEHUNDREDPDF_REQUIRE_SWEDISH_OCR=1 \
+NINEHUNDREDPDF_CHECK_OUTPUTS=1 npm run test:e2e:native
 ```
 
-Install Tesseract with English data and Poppler for this command. The fixtures check a noncompliant source and all three validated copy modes. Poppler compares the rendered pages and verifies word positions on a rotated scan and a digital document. For original text, check punctuation, accents, identifiers, amounts and line order with OCR disabled. Invisible and cropped-out words must stay out of the copy. Test the UI with synthetic documents and keep validator reports private.
+Install Poppler and Tesseract with English and Swedish data for this command. On Ubuntu the model packages are `tesseract-ocr-eng` and `tesseract-ocr-swe`. Verify English, Swedish and bilingual archival copies after reopening and check that a missing model leaves no output. The fixtures check a noncompliant source and all three validated copy modes. Poppler compares the rendered pages and verifies word positions on a rotated scan and a digital document. For original text, check punctuation, accents, identifiers, amounts and line order with OCR disabled. Invisible and cropped-out words must stay out of the copy. Test the UI with synthetic documents and keep validator reports private.
 
 Signature tests generate disposable credentials in memory and exercise signed, changed and expired examples, later revisions and local certificate fingerprint comparisons. With output checks enabled, Poppler's `pdfsig` checks the whole clean copy without certificate validation. Compare the reordered pages and annotated artwork with the original. Do not commit keys, certificates, personal documents or verifier output.
 

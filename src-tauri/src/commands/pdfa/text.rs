@@ -1,4 +1,6 @@
 //! Consume Tesseract's generated Unicode text layer without importing PDF artwork or metadata.
+mod spacing;
+
 use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, Object};
 
@@ -84,7 +86,7 @@ pub(super) fn read(
     let content = layer
         .get_page_content_with_limit(page, MAX_CONTENT_BYTES)
         .map_err(|_| invalid())?;
-    let Some(commands) = invisible_commands(&content, name, scale)? else {
+    let Some(commands) = invisible_commands(&content, name, scale, layer)? else {
         return Ok(None);
     };
     let font_id = font.as_reference().map_err(|_| invalid())?;
@@ -194,7 +196,12 @@ fn cmap_is_identity(input: &[u8]) -> bool {
     tokens(input).eq(tokens(CMAP))
 }
 
-fn invisible_commands(input: &[u8], font: &[u8], scale: [f32; 2]) -> AppResult<Option<Vec<u8>>> {
+fn invisible_commands(
+    input: &[u8],
+    font: &[u8],
+    scale: [f32; 2],
+    layer: &Document,
+) -> AppResult<Option<Vec<u8>>> {
     let mut operations = vec![
         Operation::new("q", vec![]),
         Operation::new(
@@ -265,6 +272,7 @@ fn invisible_commands(input: &[u8], font: &[u8], scale: [f32; 2]) -> AppResult<O
     if !has_text {
         return Ok(None);
     }
+    spacing::correct_legacy_words(layer, &mut operations)?;
     operations.push(Operation::new("Q", vec![]));
     let mut content = Content { operations }.encode().map_err(|_| invalid())?;
     content.push(b'\n');
@@ -308,10 +316,10 @@ mod tests {
     #[test]
     fn keeps_positions_and_unicode_in_an_invisible_text_layer() {
         let content = b"q 120 0 0 90 0 0 cm Q /Image Do";
-        assert!(invisible_commands(content, b"f-0-0", [1., 1.]).is_err());
+        assert!(invisible_commands(content, b"f-0-0", [1., 1.], &Document::new()).is_err());
         let content =
             b"q 120 0 0 90 0 0 cm Q BT 3 Tr 1 0 0 1 10 20 Tm /f-0-0 12 Tf [<00C500E9>] TJ ET";
-        let output = invisible_commands(content, b"f-0-0", [0.5, 0.75])
+        let output = invisible_commands(content, b"f-0-0", [0.5, 0.75], &Document::new())
             .unwrap()
             .unwrap();
         let operations = Content::decode_strict(&output).unwrap().operations;
@@ -348,15 +356,17 @@ mod tests {
             b"BT 0 Tr /f-0-0 12 Tf <0041> Tj ET",
             b"BT /other 12 Tf <0041> Tj ET",
         ] {
-            assert!(invisible_commands(content, b"f-0-0", [1., 1.]).is_err());
+            assert!(invisible_commands(content, b"f-0-0", [1., 1.], &Document::new()).is_err());
         }
         for content in [
             b"q 120 0 0 90 0 0 cm Q".as_slice(),
             b"BT /f-0-0 12 Tf <0020002E> Tj ET",
         ] {
-            assert!(invisible_commands(content, b"f-0-0", [1., 1.])
-                .unwrap()
-                .is_none());
+            assert!(
+                invisible_commands(content, b"f-0-0", [1., 1.], &Document::new())
+                    .unwrap()
+                    .is_none()
+            );
         }
     }
 }

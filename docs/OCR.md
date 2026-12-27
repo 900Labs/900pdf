@@ -5,6 +5,19 @@ font used for searchable PDF text. The application runs recognition locally.
 It never downloads language files. Development builds use an installed
 Tesseract and its own language data.
 
+## Searchable archival copies
+
+Choose **Export → Check PDF/A-2b**. Once validation finishes, choose
+**Make searchable with OCR** and select one or more installed languages.
+Choose the main language first. For example, if the document is mostly
+Swedish with some English, select `swe` and then `eng`. Check the
+displayed order. To move a language to the end of the list, clear
+and reselect it. The order can affect how well OCR recognizes accents
+and words. This choice applies to every page in the new
+[archival copy](PDFA.md#save-a-new-copy). Changing it clears your
+confirmation. If a language is missing, install the model locally
+and check the list again.
+
 ## Scans with existing text
 
 In **OCR → Save searchable PDF**, choose **Recognize scans on pages with text**

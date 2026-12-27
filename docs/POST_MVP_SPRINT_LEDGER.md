@@ -1189,6 +1189,10 @@ test command with `TMPDIR="$PWD/.tmp"`.
 
 ### Selectable archival copies
 
+- For searchable PDF/A copies, offer installed OCR languages and require
+  consent again if the selection changes. Exercise English, Swedish and
+  bilingual scans offline. Missing models must leave no new file.
+
 - For eligible digital text, verify the visible characters and reconstruct
   their positions over the same page image used for image-only export.
   Require the reopened text check and veraPDF before publication.

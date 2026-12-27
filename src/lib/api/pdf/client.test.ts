@@ -102,6 +102,19 @@ describe('pdf API command client', () => {
     expect(runner).toHaveBeenNthCalledWith(2, 'export_pdfa', { ...request, searchable: true })
   })
 
+  it('preserves explicit multilingual archival OCR and keeps legacy requests unchanged', async () => {
+    const result = { status: 'compliant', findings: [], outputPath: 'archive.pdf', pageCount: 1 }
+    const runner = vi.fn(async () => result)
+    const client = createPdfApiClient(runner as ApiCommandRunner)
+    const request = { docId: 'doc-1', outputPath: 'archive.pdf', searchable: true } as const
+    await client.exportPdfa(request)
+    await client.exportPdfa({ ...request, language: 'swe+eng' })
+    await client.exportPdfa({ ...request, language: 'eng+swe' })
+    expect(runner).toHaveBeenNthCalledWith(1, 'export_pdfa', request)
+    expect(runner).toHaveBeenNthCalledWith(2, 'export_pdfa', { ...request, language: 'swe+eng' })
+    expect(runner).toHaveBeenNthCalledWith(3, 'export_pdfa', { ...request, language: 'eng+swe' })
+  })
+
   it('passes text-preserving PDF/A opt-in unchanged and omits it by default', async () => {
     const result = { status: 'preserveUnavailable', findings: [], outputPath: null, pageCount: 2 }
     const runner = vi.fn(async (_command: string, _args: unknown) => result)
