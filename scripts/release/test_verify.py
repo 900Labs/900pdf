@@ -222,6 +222,28 @@ class ReleaseGateTests(unittest.TestCase):
             self.assertTrue(path.is_dir())
             self.assertEqual(path, Path(env["USERPROFILE"]) / "AppData" / folder)
 
+    def test_ocr_scan_requires_specific_no_text_result_and_no_output(self):
+        message = "Invalid input: No selectable text was found inside the visible pages."
+        job = dict(id="selectable", kind="exportText", status="failed", outputPaths=[], message=message)
+
+        def check(code=1, **overrides):
+            report = dict(jobs=[{**job, **overrides}], failed=1, outputPaths=[])
+            result = mock.Mock(returncode=code, stdout=json.dumps(report), stderr="")
+            with mock.patch.object(smoke_packaged_ocr.subprocess, "run", return_value=result):
+                smoke_packaged_ocr.require_image_only("app", self.directory, {}, self.directory / "scan.pdf")
+
+        check()
+        operation = json.loads((self.directory / "batch plan.json").read_text(encoding="utf-8"))["jobs"][0]["operation"]
+        self.assertIs(operation["includeHiddenText"], True)
+        for override in (dict(message="PRIVATE"), dict(code=0), dict(status="succeeded"),
+                         dict(outputPaths=["PRIVATE"]), dict(id="unexpected"), dict(kind="ocrText")):
+            with self.subTest(override=override), self.assertRaisesRegex(ValueError, "image-only") as error:
+                check(**override)
+            self.assertNotIn("PRIVATE", str(error.exception))
+        (self.directory / "selectable text.txt").touch()
+        with self.assertRaisesRegex(ValueError, "image-only"):
+            check()
+
     def test_ocr_errors_report_only_the_failing_stage(self):
         jobs = [("recognize", {})]
         for stdout, stderr, expected in (

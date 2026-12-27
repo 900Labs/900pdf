@@ -149,7 +149,7 @@ def failure_stage(message):
     return "batch execution"
 
 
-def batch(launcher, profile, env, jobs):
+def run_plan(launcher, profile, env, jobs):
     plan = profile / "batch plan.json"
     plan.write_text(json.dumps({"jobs": [{"id": job_id, "operation": op} for job_id, op in jobs]}),
                     encoding="utf-8")
@@ -168,12 +168,34 @@ def batch(launcher, profile, env, jobs):
     except (ValueError, KeyError, TypeError):
         stage = failure_stage(result.stderr)
         raise ValueError(f"No valid report for {job_names} during {stage} (exit {result.returncode})") from None
+    return result.returncode, report, actual
+
+
+def batch(launcher, profile, env, jobs):
+    code, report, actual = run_plan(launcher, profile, env, jobs)
+    job_names = ", ".join(job_id for job_id, _ in jobs)
     for job, (job_id, _) in zip(report["jobs"], jobs):
         if job["id"] == job_id and job["status"] == "failed":
             stage = failure_stage(str(job.get("message", "")))
             raise ValueError(f"Packaged {job_id} failed during {stage}")
-    if result.returncode or actual != [(job_id, "succeeded") for job_id, _ in jobs]:
+    if code or actual != [(job_id, "succeeded") for job_id, _ in jobs]:
         raise ValueError(f"Packaged batch did not complete {job_names}")
+
+
+def require_image_only(launcher, profile, env, scan):
+    # Include any invisible layer too. The recognition test must start with
+    # a scan that has no exportable text, even when OCR text is requested.
+    output = profile / "selectable text.txt"
+    code, report, actual = run_plan(launcher, profile, env, [
+        ("selectable", {"kind": "exportText", "inputPath": str(scan), "outputPath": str(output),
+                        "includeHiddenText": True}),
+    ])
+    if (code != 1 or actual != [("selectable", "failed")] or report.get("failed") != 1
+            or report.get("outputPaths") != [] or report["jobs"][0].get("outputPaths") != []
+            or report["jobs"][0].get("kind") != "exportText"
+            or report["jobs"][0].get("message") != "Invalid input: No selectable text was found inside the visible pages."
+            or os.path.lexists(output)):
+        raise ValueError("Packaged export did not confirm an image-only scan without writing a file")
 
 
 def smoke_ocr(launcher):
@@ -215,15 +237,12 @@ def probe(launcher, profile, appimage_tmp=None):
     scan = profile / "image only.pdf"
     original = scanned_fixture((profile / "scan_page_001.jpg").read_bytes())
     scan.write_bytes(original)
-    selectable = profile / "selectable text.txt"
+    require_image_only(launcher, profile, env, scan)
     recognized = profile / "recognized text.txt"
     batch(launcher, profile, env, [
-        ("selectable", {"kind": "exportText", "inputPath": str(scan), "outputPath": str(selectable)}),
         ("recognize", {"kind": "ocrText", "inputPath": str(scan), "outputPath": str(recognized),
                        "language": "eng"}),
     ])
-    if selectable.read_text(encoding="utf-8").strip():
-        raise ValueError("Synthetic OCR input unexpectedly contains selectable text")
     if " ".join(recognized.read_text(encoding="utf-8").split()) != f"Page 1 {EXPECTED_TEXT}":
         raise ValueError("Packaged OCR did not recognize the expected text")
     if scan.read_bytes() != original:
