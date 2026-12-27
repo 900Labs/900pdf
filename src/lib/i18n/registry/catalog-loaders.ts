@@ -14,6 +14,7 @@ const LOCALE_CATALOG_IMPORTERS: { readonly [Code in RegisteredLocaleCode]: Local
     'pt-BR': () => import('../pt-BR.json') as Promise<LocaleModule>,
     am: () => import('../am.json') as Promise<LocaleModule>,
     bn: () => import('../bn.json') as Promise<LocaleModule>,
+    sv: () => import('../sv.json') as Promise<LocaleModule>,
   })
 
 export function getLocaleCatalogImporter(code: RegisteredLocaleCode): LocaleCatalogImporter {

@@ -249,7 +249,9 @@ For browser tests, install Chromium with `npx playwright install --with-deps chr
 
 ### Internationalization
 
-Choose **Language** in the toolbar for English, French, Spanish, Arabic, Swahili, Hindi, Brazilian Portuguese, Amharic or Bengali. Arabic switches the interface to right-to-left. Some labels and native errors may appear in another language.
+Choose **Language** in the toolbar for English, French, Spanish, Arabic, Swahili, Hindi, Brazilian Portuguese, Amharic, Bengali or Swedish (**Svenska**). The app saves your choice. Arabic switches the interface to right-to-left. Some labels and native errors may appear in another language.
+
+The interface and [OCR languages](./docs/OCR.md) are independent. Choosing Swedish (`sv`) leaves the OCR settings alone. To read Swedish scans, install the `swe` model and select it when running OCR.
 
 <details>
 <summary>Add a language</summary>
@@ -257,7 +259,7 @@ Choose **Language** in the toolbar for English, French, Spanish, Arabic, Swahili
 1. Copy [en.json](src/lib/i18n/en.json) to a new catalog such as `vi.json`. Translate values and preserve keys and placeholders.
 2. Add `settings.languageOption.vi` and `settings.languageNative.vi` to every catalog and the [schema](src/lib/i18n/contracts/schema.ts). Use the new language code in place of `vi`.
 3. Register the name keys and text direction in [LOCALE_INFOS](src/lib/i18n/contracts/locales.ts) and add a [catalog loader](src/lib/i18n/registry/catalog-loaders.ts).
-4. Run `npm run check` and `npm test -- --run src/lib/i18n`.
+4. Run `npm run check`, `npm test -- --run src/lib/i18n`, `npm run build` and `npm run guardrails:bundle:ci`. Production builds share one set of translation keys and verify that each local catalog can be reconstructed exactly.
 
 </details>
 

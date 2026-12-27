@@ -3,9 +3,11 @@ import adapter from '@sveltejs/adapter-static'
 import { vitePreprocess } from '@sveltejs/vite-plugin-svelte'
 import { defineConfig } from 'vite'
 import { resolve } from 'node:path'
+import { catalogBundle } from './scripts/quality/catalog-bundle.ts'
 
 export default defineConfig({
   plugins: [
+    catalogBundle(),
     sveltekit({
       preprocess: vitePreprocess(),
       adapter: adapter({ pages: 'build', assets: 'build', precompress: false, strict: true }),

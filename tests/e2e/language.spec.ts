@@ -48,7 +48,7 @@ for (const missingArrayAt of [false, true]) {
               case 'plugin:event|listen':
                 return 1
               case 'plugin:event|emit':
-                return undefined
+                return null
               case 'open_file':
                 return {
                   docId: 'cb95dea2-1997-4250-b8ac-5e842d490969',
@@ -85,7 +85,7 @@ for (const missingArrayAt of [false, true]) {
     await expect(englishPicker).toBeEnabled()
     await expect(englishPicker).toBeInViewport()
     await expect(englishPicker).toHaveValue('en')
-    await expect(englishPicker.getByRole('option')).toHaveCount(9)
+    await expect(englishPicker.getByRole('option')).toHaveCount(10)
 
     // The global toolbar height must not clip quick controls or let them cover the viewer.
     if (!missingArrayAt) {
@@ -96,6 +96,7 @@ for (const missingArrayAt of [false, true]) {
         [800, 'pt-BR'],
         [800, 'bn'],
         [800, 'am'],
+        [800, 'sv'],
       ] as const) {
         await page.setViewportSize({ width, height: 700 })
         await page.locator('.language-select').selectOption(language)
@@ -121,7 +122,9 @@ for (const missingArrayAt of [false, true]) {
         ['pt-BR', 'Português (Brasil)', 'Arquivo'],
         ['am', 'አማርኛ', 'ፋይል'],
         ['bn', 'বাংলা', 'ফাইল'],
+        ['sv', 'Svenska', 'Arkiv'],
       ] as const) {
+        await page.setViewportSize({ width: 800, height: locale === 'sv' ? 450 : 700 })
         await picker.selectOption('ar')
         await expect(documentRoot).toHaveAttribute('dir', 'rtl')
         await picker.selectOption({ label: native })
@@ -131,6 +134,14 @@ for (const missingArrayAt of [false, true]) {
         await page.reload()
         await expect(picker).toHaveValue(locale)
         await expect(page.getByRole('button', { name: file, exact: true })).toBeVisible()
+        if (locale === 'sv') {
+          const welcome = page.locator('.welcome-screen')
+          await expect(welcome).toHaveAccessibleName('Välkommen till 900PDF')
+          const open = welcome.getByRole('button', { name: /^Öppna PDF \(.+O\)$/ })
+          await expect(open).toBeInViewport()
+          await expect(page.getByRole('toolbar', { name: 'Huvudverktygsfält' })).toBeVisible()
+          await expect(picker).toBeInViewport()
+        }
       }
       await picker.selectOption('en')
       await expect(englishPicker).toHaveValue('en')

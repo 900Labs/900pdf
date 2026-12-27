@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 
 const id = 'cb95dea2-1997-4250-b8ac-5e842d490969'
 const preview =
@@ -1316,6 +1316,70 @@ async function openWordExport(page: Page) {
   return dialog
 }
 
+async function expectFocusedWordStatus(region: Locator) {
+  await expect(region).toBeFocused()
+  await expect
+    .poll(() =>
+      region.evaluate(node => {
+        const rect = node.getBoundingClientRect()
+        const body = node.closest('.modal-body')!.getBoundingClientRect()
+        return (
+          rect.top >= Math.max(0, body.top) && rect.bottom <= Math.min(innerHeight, body.bottom)
+        )
+      })
+    )
+    .toBe(true)
+}
+
+test('Swedish Word export keeps privacy and OCR languages explicit at compact size', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 450 })
+  await openSample(page, 'svenska.docx', {
+    inspect_ocr_availability: { ...engine, languages: ['eng', 'swe'] },
+    export_pdf_to_docx: {
+      supported: true,
+      outputPath: 'svenska.docx',
+      reason: '',
+      pageCount: 1,
+      pagesWithoutText: 0,
+      pictureCount: 0,
+      ocrPageCount: 1,
+    },
+  })
+  await page.locator('.language-select').selectOption({ label: 'Svenska' })
+  await expect(page.locator('html')).toHaveAttribute('lang', 'sv')
+  await page.getByRole('button', { name: 'Exportera', exact: true }).hover()
+  await page.getByRole('button', { name: 'Word-dokument (.docx)', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Word-dokument (.docx)' })
+  const hidden = dialog.getByRole('checkbox', {
+    name: 'Inkludera befintliga osynliga textlager (till exempel OCR-text)',
+  })
+  await expect(hidden).not.toBeChecked()
+  await expect(hidden).toHaveAccessibleDescription(
+    'Osynliga textlager kan avslöja känsligt innehåll som inte syns på sidan. Granska Word-kopian innan du delar den. Annat dolt innehåll kan ändå följa med i exporten.'
+  )
+  const ocr = dialog.getByRole('checkbox', { name: 'Läs text på skannade sidor med OCR' })
+  await expect(ocr).not.toBeChecked()
+  await ocr.check()
+  const save = dialog.getByRole('button', { name: 'Spara Word-kopia' })
+  await expect(save).toBeDisabled()
+  await expect(dialog.getByText('Välj huvudspråket först.')).toBeVisible()
+  await dialog.getByRole('checkbox', { name: 'eng', exact: true }).check()
+  await dialog.getByRole('checkbox', { name: 'swe', exact: true }).check()
+  await expect(dialog.getByText('eng + swe', { exact: true })).toBeVisible()
+  await save.click()
+  await expect.poll(() => calls(page, 'export_pdf_to_docx')).toHaveLength(1)
+  const sent = (await calls(page, 'export_pdf_to_docx'))![0]
+  expect(sent).toMatchObject({ docId: id, outputPath: 'svenska.docx', ocrLanguage: 'eng+swe' })
+  expect(sent).not.toHaveProperty('includeHiddenText')
+  expect(sent.jobId).toMatch(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i)
+  const result = dialog.getByRole('status')
+  await expect(result).toContainText('Word-kopian har sparats.')
+  await expectFocusedWordStatus(result)
+  await expect(result).toContainText('Sidor där OCR hittade ny text: 1.')
+})
+
 test('exports a selectable-text PDF to a Word copy', async ({ page }) => {
   const outputPath = 'editable.docx'
   await openSample(page, outputPath, {
@@ -1395,18 +1459,7 @@ test('compact scan-to-Word preserves language priority and resets consent after 
   }, first.jobId)
   const progressRegion = dialog.getByRole('status').filter({ hasText: 'Processing pages.' })
   await expect(progressRegion).toContainText('1 / 2')
-  await expect(progressRegion).toBeFocused()
-  await expect
-    .poll(() =>
-      progressRegion.evaluate(node => {
-        const region = node.getBoundingClientRect()
-        const body = node.closest('.modal-body')!.getBoundingClientRect()
-        return (
-          region.top >= Math.max(0, body.top) && region.bottom <= Math.min(innerHeight, body.bottom)
-        )
-      })
-    )
-    .toBe(true)
+  await expectFocusedWordStatus(progressRegion)
   await expect(dialog.getByText('2 / 2', { exact: true })).toHaveCount(0)
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect
@@ -1423,18 +1476,7 @@ test('compact scan-to-Word preserves language priority and resets consent after 
   expect(retry.jobId).not.toBe(first.jobId)
   const completion = dialog.getByRole('status').filter({ hasText: 'Word copy saved.' })
   await expect(completion).toContainText('Pages with newly recognized text: 2.')
-  await expect(completion).toBeFocused()
-  await expect
-    .poll(() =>
-      completion.evaluate(node => {
-        const region = node.getBoundingClientRect()
-        const body = node.closest('.modal-body')!.getBoundingClientRect()
-        return (
-          region.top >= Math.max(0, body.top) && region.bottom <= Math.min(innerHeight, body.bottom)
-        )
-      })
-    )
-    .toBe(true)
+  await expectFocusedWordStatus(completion)
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   const reopened = await openWordExport(page)
   await expect(

@@ -80,6 +80,8 @@ describe('i18n loader', () => {
 
       const { catalog, diagnostics } = result.value
       expect(diagnostics.issues).toEqual([])
+      expect(catalog['settings.languageNative.sv']).toBe('Svenska')
+      expect(english.value.catalog['settings.languageOption.sv']).toBe('Swedish')
       expect(Object.keys(catalog).sort()).toEqual([...TRANSLATION_KEYS].sort())
       const placeholders = (value: string) => (value.match(/\{[a-zA-Z0-9_]+\}/g) ?? []).sort()
       for (const key of TRANSLATION_KEYS) {

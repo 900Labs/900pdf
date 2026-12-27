@@ -10,6 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Choose Swedish (Svenska) for the interface and keep OCR language
+  selection independent. All ten languages load locally.
+
 - Keep original text selectable in eligible PDF/A copies of rotated
   pages when the lines read upright inside the displayed crop.
 

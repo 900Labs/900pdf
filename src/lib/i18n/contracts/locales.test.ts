@@ -19,6 +19,7 @@ describe('i18n locales', () => {
       'pt-BR',
       'am',
       'bn',
+      'sv',
     ])
   })
 
@@ -34,6 +35,12 @@ describe('i18n locales', () => {
       nameKey: 'settings.languageOption.ar',
       nativeNameKey: 'settings.languageNative.ar',
       direction: 'rtl',
+    })
+    expect(getLocaleInfo('sv')).toEqual({
+      code: 'sv',
+      nameKey: 'settings.languageOption.sv',
+      nativeNameKey: 'settings.languageNative.sv',
+      direction: 'ltr',
     })
   })
 
@@ -52,8 +59,12 @@ describe('i18n locales', () => {
       'pt-BR',
       'am',
       'bn',
+      'sv',
     ])
     expect(isRegisteredLocaleCode('fr')).toBe(true)
+    expect(isRegisteredLocaleCode('sv')).toBe(true)
+    expect(isRegisteredLocaleCode('sw')).toBe(true)
+    expect(isRegisteredLocaleCode('swe')).toBe(false)
     expect(isRegisteredLocaleCode('xx')).toBe(false)
   })
 

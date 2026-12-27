@@ -88,7 +88,7 @@
     <button
       class="welcome-open-btn toolbar-btn primary"
       onclick={onOpenFile}
-      aria-label="{t('welcome.openCta')} (keyboard shortcut: {shortcutOpen})"
+      aria-label="{t('welcome.openCta')} ({shortcutOpen})"
     >
       <!-- Open file icon -->
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">

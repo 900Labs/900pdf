@@ -21,6 +21,7 @@ describe('i18n locales contract', () => {
       'pt-BR',
       'am',
       'bn',
+      'sv',
     ])
   })
 
@@ -40,6 +41,7 @@ describe('i18n locales contract', () => {
       'pt-BR',
       'am',
       'bn',
+      'sv',
     ])
   })
 
