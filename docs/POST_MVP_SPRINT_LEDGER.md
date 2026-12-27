@@ -1169,6 +1169,11 @@ test command with `TMPDIR="$PWD/.tmp"`.
 
 ### Editable Word copies
 
+- For mixed scans, compare the default and opt-in Word copies. Check
+  cropped and rotated pages for one header, the scanned body and one
+  footer in order. Verify invisible text permission independently and
+  check that cancellation preserves an existing destination.
+
 - [Recognize scanned pages](OCR.md#editable-word-copies) in Word export.
   Check Swedish and English text after reopening in LibreOffice. Check
   that existing text stays single and invisible layers require consent.

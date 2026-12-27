@@ -17,11 +17,14 @@ creates no intermediate searchable PDF. The progress counter includes
 pages that already have text. The completion report counts pages where
 OCR added text. Review spelling, accents and numbers before sharing.
 
-Existing text stays on its own page. A selectable header or an invisible
-text layer makes the entire page ineligible for direct recognition.
-To use an existing OCR layer, enable the separate option for invisible
-text. For a scan under a selectable header, use
-[mixed-page recognition](#scans-with-existing-text) first.
+By default, a page with any text is skipped during recognition. For a
+scan with a selectable heading or page number, also choose **Recognize
+scans on pages with text**. The app masks existing text on a temporary
+image. Review words close to the mask and check the reading order.
+
+To export an existing invisible layer, choose **Include existing invisible
+text layers (such as OCR)** separately. The mixed-page option does not
+grant that permission. Check both choices again after cancelling.
 
 ## Searchable archival copies
 

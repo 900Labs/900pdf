@@ -1,7 +1,9 @@
 //! Visible text extraction with conservative column and table recognition.
-use pdfium_render::prelude::PdfPageTextChar;
 #[cfg(test)]
-use pdfium_render::prelude::{PdfPageTextRenderMode, PdfRect};
+use pdfium_render::prelude::PdfPageTextRenderMode;
+use pdfium_render::prelude::{
+    PdfPage, PdfPageObject, PdfPageObjectCommon, PdfPageObjectsCommon, PdfPageTextChar, PdfRect,
+};
 
 mod columns;
 mod csv;
@@ -19,6 +21,7 @@ use crate::commands::export::text_layer::{
 };
 #[cfg(test)]
 use crate::commands::export::text_layer::{eligible_mode, inside_crop, origin_in_crop};
+use crate::commands::ocr::DocxOcrLine;
 use crate::pdf_engine::{geometry::PageGeometry, DocumentHandle};
 use crate::utils::error::{AppError, AppResult};
 
@@ -69,24 +72,27 @@ struct PictureSlot {
 }
 
 pub(super) struct Layout {
-    blocks: Vec<Block>,
+    blocks: Vec<LocatedBlock>,
     ocr_input: OcrInput,
     picture_slots: Vec<PictureSlot>,
+    picture_flow: bool,
+    height: f32,
     excluded_hidden_text: bool,
 }
 
-enum OcrInput {
+#[derive(Clone, Copy)]
+pub(super) enum OcrInput {
     TextLayer,
     Scan,
+    Mixed,
     AmbiguousCrop,
 }
 
 impl Layout {
-    pub(super) fn can_ocr(&self) -> AppResult<bool> {
+    pub(super) fn ocr_input(&self) -> AppResult<OcrInput> {
         match self.ocr_input {
-            OcrInput::TextLayer => Ok(false),
-            OcrInput::Scan => Ok(true),
             OcrInput::AmbiguousCrop => Err(super::invalid_geometry()),
+            input => Ok(input),
         }
     }
 
@@ -98,6 +104,86 @@ impl Layout {
         self.excluded_hidden_text
     }
 
+    /// Place OCR paragraphs between native blocks without breaking a native table
+    /// or changing the reading order of overlapping columns.
+    pub(super) fn merge_ocr(&mut self, lines: Vec<DocxOcrLine>) {
+        if lines.is_empty() {
+            return;
+        }
+
+        let mut spans = self
+            .blocks
+            .iter()
+            .filter_map(|block| block.position)
+            .collect::<Vec<_>>();
+        spans.sort_by(|a, b| a.top.total_cmp(&b.top));
+        if spans.len() == self.blocks.len()
+            && spans.windows(2).all(|pair| pair[0].bottom <= pair[1].top)
+        {
+            let top = |block: &LocatedBlock| block.position.map_or(f32::INFINITY, |span| span.top);
+            self.blocks.sort_by(|a, b| top(a).total_cmp(&top(b)));
+        }
+
+        // Prefix maxima preserve native reading order even for complex layouts.
+        let mut preceding = f32::NEG_INFINITY;
+        let anchors = self
+            .blocks
+            .iter()
+            .map(|block| {
+                let center = block
+                    .position
+                    .map_or(preceding, |span| (span.top + span.bottom) * 0.5);
+                preceding = preceding.max(center);
+                preceding
+            })
+            .collect::<Vec<_>>();
+        let mut slots = (0..=self.blocks.len())
+            .map(|_| Vec::new())
+            .collect::<Vec<_>>();
+        let mut last = None;
+        for line in lines {
+            let span = VerticalSpan {
+                top: line.top,
+                bottom: line.bottom,
+            };
+            let center = (span.top + span.bottom) * 0.5;
+            // A later OCR column can start higher on the page. Once a line
+            // passes a native block, retain the engine's remaining order.
+            let previous_slot = last.map_or(0, |(index, _)| index);
+            let index = anchors
+                .partition_point(|anchor| *anchor <= center)
+                .max(previous_slot);
+            let slot: &mut Vec<Paragraph> = &mut slots[index];
+            if let Some(previous) = slot
+                .last_mut()
+                .filter(|_| last == Some((index, line.paragraph)))
+            {
+                previous.text.push('\n');
+                previous.text.push_str(&line.text);
+                previous.position = previous.position.map(|position| position.union(span));
+            } else {
+                slot.push(Paragraph {
+                    text: line.text,
+                    heading: false,
+                    position: Some(span),
+                });
+            }
+            last = Some((index, line.paragraph));
+        }
+        let mut native = std::mem::take(&mut self.blocks).into_iter();
+        for paragraphs in slots {
+            self.blocks
+                .extend(paragraphs.into_iter().map(|paragraph| LocatedBlock {
+                    position: paragraph.position,
+                    block: Block::Paragraph(paragraph),
+                }));
+            self.blocks.extend(native.next());
+        }
+        if self.picture_flow {
+            self.picture_slots = find_picture_slots(&self.blocks, self.height);
+        }
+    }
+
     pub(super) fn picture_gaps(&self) -> Vec<[f64; 2]> {
         self.picture_slots
             .iter()
@@ -106,8 +192,9 @@ impl Layout {
     }
 
     pub(super) fn with_pictures(self, pictures: Vec<Picture>) -> Vec<Block> {
+        let mut blocks = self.blocks.into_iter().map(|item| item.block);
         if pictures.is_empty() {
-            return self.blocks;
+            return blocks.collect();
         }
         let mut placements = pictures
             .into_iter()
@@ -145,7 +232,6 @@ impl Layout {
             })
             .collect::<Vec<_>>();
 
-        let mut blocks = self.blocks.into_iter();
         let mut included = Vec::new();
         let mut next = 0;
         for ((before, picture), isolated) in placements.into_iter().zip(isolated) {
@@ -184,6 +270,7 @@ pub(super) fn extract(
     index: u16,
     source: SourcePage,
     include_hidden_text: bool,
+    recognize_mixed_pages: bool,
 ) -> AppResult<Layout> {
     let (lines, positioned, size, omitted, ocr_input) = handle.with_document(move |document| {
         let page = document.pages().get(index)?;
@@ -204,14 +291,18 @@ pub(super) fn extract(
                 "A PDF page contains too much text for editable DOCX export.".into(),
             ));
         }
-        // Preserve the user's hidden-text choice. Even text that was
-        // filtered out counts as an existing selectable layer.
-        let ocr_input = if count > 0 {
+        // Filtered-out text still belongs to the existing layer. In mixed
+        // mode the raster mask covers that layer regardless of consent.
+        let ocr_input = if count > 0 && !(recognize_mixed_pages && has_raster_art(&page, visible)) {
             OcrInput::TextLayer
         } else if page.boundaries().bounding().is_ok_and(|bounds| {
             displayed.allows_full_page_ocr(source.crop, bounds_as_edges(bounds.bounds))
         }) {
-            OcrInput::Scan
+            if count > 0 {
+                OcrInput::Mixed
+            } else {
+                OcrInput::Scan
+            }
         } else {
             OcrInput::AmbiguousCrop
         };
@@ -303,11 +394,61 @@ pub(super) fn extract(
         Vec::new()
     };
     Ok(Layout {
-        blocks: located.into_iter().map(|item| item.block).collect(),
+        blocks: located,
         ocr_input,
         picture_slots,
+        picture_flow,
+        height: size[1],
         excluded_hidden_text: omitted,
     })
+}
+
+/// Consider only image-bearing pages for mixed recognition. Check bounds at
+/// the page level; PDFium retains form children in their own coordinates.
+fn has_raster_art(page: &PdfPage<'_>, crop: [f32; 4]) -> bool {
+    let [left, bottom, right, top] = crop;
+    let visible = PdfRect::new_from_values(bottom, left, top, right);
+    let mut budget = 32_768;
+    for object in page.objects().iter() {
+        if budget == 0 {
+            break;
+        }
+        budget -= 1;
+        if (object.as_image_object().is_some() || object.as_x_object_form_object().is_some())
+            && object
+                .bounds()
+                .is_ok_and(|bounds| bounds.to_rect().does_overlap(&visible))
+            && has_image(&object, &mut budget, 16)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_image(object: &PdfPageObject<'_>, budget: &mut usize, depth: usize) -> bool {
+    if object.as_image_object().is_some() {
+        return true;
+    }
+    if depth == 0 {
+        return false;
+    }
+    let Some(form) = object.as_x_object_form_object() else {
+        return false;
+    };
+    for index in 0..form.len() {
+        if *budget == 0 {
+            break;
+        }
+        *budget -= 1;
+        if form
+            .get(index)
+            .is_ok_and(|child| has_image(&child, budget, depth - 1))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 struct ProjectedGlyph {
@@ -831,6 +972,106 @@ mod tests {
         assert_eq!(paragraphs[2].text, "New paragraph");
     }
     #[test]
+    fn inserts_recognized_lines_around_native_blocks_and_updates_picture_gaps() {
+        let native = |text: &str, top, heading| {
+            let position = Some(VerticalSpan {
+                top,
+                bottom: top + 12.,
+            });
+            LocatedBlock {
+                block: Block::Paragraph(Paragraph {
+                    text: text.into(),
+                    heading,
+                    position,
+                }),
+                position,
+            }
+        };
+        let mut layout = Layout {
+            blocks: vec![native("Footer", 180., false), native("Heading", 10., true)],
+            ocr_input: OcrInput::Mixed,
+            picture_slots: Vec::new(),
+            picture_flow: true,
+            height: 200.,
+            excluded_hidden_text: false,
+        };
+        let line = |text: &str, top| DocxOcrLine {
+            text: text.into(),
+            top,
+            bottom: (top + 9.).min(199.),
+            paragraph: [1, 1],
+        };
+        layout.merge_ocr(vec![
+            line("First scanned line", 65.),
+            line("Second scanned line", 85.),
+            line("After the footer", 193.),
+        ]);
+        assert_eq!(
+            layout.picture_gaps(),
+            [[192., 200.], [137., 176.], [22., 104.]]
+        );
+        let blocks = layout.with_pictures(Vec::new());
+        let paragraphs = blocks
+            .iter()
+            .map(|block| {
+                let Block::Paragraph(paragraph) = block else {
+                    panic!("expected paragraph")
+                };
+                (paragraph.text.as_str(), paragraph.heading)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            paragraphs,
+            [
+                ("Heading", true),
+                ("First scanned line\nSecond scanned line", false),
+                ("Footer", false),
+                ("After the footer", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_ocr_column_order_when_a_later_column_starts_above_a_native_block() {
+        let mut layout = Layout {
+            blocks: vec![LocatedBlock {
+                block: Block::Table(vec![vec!["Native table".into()]]),
+                position: Some(VerticalSpan {
+                    top: 60.,
+                    bottom: 72.,
+                }),
+            }],
+            ocr_input: OcrInput::Mixed,
+            picture_slots: Vec::new(),
+            picture_flow: false,
+            height: 200.,
+            excluded_hidden_text: false,
+        };
+        let line = |text: &str, top, block| DocxOcrLine {
+            text: text.into(),
+            top,
+            bottom: top + 8.,
+            paragraph: [block, 1],
+        };
+        layout.merge_ocr(vec![
+            line("First column start", 30., 1),
+            line("First column end", 90., 1),
+            line("Second column start", 25., 2),
+            line("Second column end", 95., 2),
+        ]);
+        let blocks = layout.with_pictures(Vec::new());
+        let [Block::Paragraph(first), Block::Table(rows), Block::Paragraph(second), Block::Paragraph(third)] =
+            blocks.as_slice()
+        else {
+            panic!("expected OCR paragraphs around a native table")
+        };
+        assert_eq!(first.text, "First column start");
+        assert_eq!(rows[0][0], "Native table");
+        assert_eq!(second.text, "First column end");
+        assert_eq!(third.text, "Second column start\nSecond column end");
+    }
+
+    #[test]
     fn pictures_follow_vertical_gaps_and_keep_paragraphs_and_tables_whole() {
         let blocks = vec![
             LocatedBlock {
@@ -856,7 +1097,9 @@ mod tests {
         let layout = Layout {
             ocr_input: OcrInput::TextLayer,
             picture_slots: find_picture_slots(&blocks, display_height),
-            blocks: blocks.into_iter().map(|item| item.block).collect(),
+            picture_flow: true,
+            height: display_height,
+            blocks,
             excluded_hidden_text: false,
         };
         assert_eq!(

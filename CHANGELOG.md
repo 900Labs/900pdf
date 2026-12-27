@@ -10,6 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Recognize a scanned body below a selectable heading directly in Word
+  export. Including an existing invisible text layer remains optional.
+
 - Choose Swedish (Svenska) for the interface and keep OCR language
   selection independent. All ten languages load locally.
 

@@ -92,6 +92,11 @@ describe('pdf API command client', () => {
     }
     await expect(client.exportPdfToDocx(request)).resolves.toEqual(result)
     expect(runner).toHaveBeenCalledExactlyOnceWith('export_pdf_to_docx', request)
+    await client.exportPdfToDocx({ ...request, recognizeMixedPages: true })
+    expect(runner).toHaveBeenLastCalledWith('export_pdf_to_docx', {
+      ...request,
+      recognizeMixedPages: true,
+    })
   })
 
   it.each([undefined, true, false])(

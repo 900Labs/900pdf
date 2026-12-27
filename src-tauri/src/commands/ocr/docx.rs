@@ -1,4 +1,7 @@
 //! Recognize editable Word paragraphs from a checked, visible page raster.
+mod positioned;
+pub(crate) use positioned::DocxOcrLine;
+
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -56,6 +59,31 @@ impl DocxOcr {
         index: u32,
         job: &SearchablePdfJob<'_>,
     ) -> AppResult<Vec<String>> {
+        self.with_page_raster(handle, index, job, false, |png, directory, _| {
+            self.recognize_raster(png, directory, job)
+        })
+    }
+
+    pub(crate) fn recognize_mixed_page(
+        &self,
+        handle: &DocumentHandle,
+        index: u32,
+        job: &SearchablePdfJob<'_>,
+    ) -> AppResult<Vec<DocxOcrLine>> {
+        self.with_page_raster(handle, index, job, true, |png, directory, raster| {
+            let path = self.recognize_to_file(png, directory, job, "tsv")?;
+            positioned::read_lines(&path, raster.pixels, raster.geometry.height)
+        })
+    }
+
+    fn with_page_raster<T>(
+        &self,
+        handle: &DocumentHandle,
+        index: u32,
+        job: &SearchablePdfJob<'_>,
+        mask_existing_text: bool,
+        recognize: impl FnOnce(&Path, &Path, raster::OcrRaster) -> AppResult<T>,
+    ) -> AppResult<T> {
         job.check()?;
         enforce_ocr_allowed(&self.app_data_dir)?;
         enforce_path_allowed(&self.app_data_dir, &handle.path, "Word OCR source")?;
@@ -66,9 +94,16 @@ impl DocxOcr {
         }
         let scratch = OcrScratch::new(&self.app_data_dir)?;
         let png = scratch.0.join("page.png");
-        raster::render_searchable_page(handle, index, self.options.dpi, &png, false)?;
+        let raster = raster::render_searchable_page(
+            handle,
+            index,
+            self.options.dpi,
+            &png,
+            mask_existing_text,
+        )?;
+        let result = recognize(&png, &scratch.0, raster)?;
         job.check()?;
-        self.recognize_raster(&png, &scratch.0, job)
+        Ok(result)
     }
 
     fn recognize_raster(
@@ -77,8 +112,22 @@ impl DocxOcr {
         directory: &Path,
         job: &SearchablePdfJob<'_>,
     ) -> AppResult<Vec<String>> {
+        let path = self.recognize_to_file(png, directory, job, "txt")?;
+        let result = read_paragraphs(&path)?;
+        job.check()?;
+        Ok(result)
+    }
+
+    fn recognize_to_file(
+        &self,
+        png: &Path,
+        directory: &Path,
+        job: &SearchablePdfJob<'_>,
+        format: &str,
+    ) -> AppResult<PathBuf> {
         job.check()?;
         let base = directory.join("recognition");
+        let output_option = format!("tessedit_create_{format}=1");
         let mut command = self.recognition.command();
         command.env("OMP_THREAD_LIMIT", "1");
         let result = run_tesseract_output(
@@ -90,7 +139,7 @@ impl DocxOcr {
                 "--dpi",
                 &self.options.dpi.round().to_string(),
                 "-c",
-                "tessedit_create_txt=1",
+                &output_option,
                 "-c",
                 "tessedit_create_pdf=0",
             ],
@@ -100,25 +149,27 @@ impl DocxOcr {
             return Err(language_unavailable());
         }
         check_recognition(result.status.success(), &result.stderr)?;
-        let result = read_paragraphs(&base.with_extension("txt"))?;
-        job.check()?;
-        Ok(result)
+        Ok(base.with_extension(format))
     }
 }
 
 fn read_paragraphs(path: &Path) -> AppResult<Vec<String>> {
+    paragraphs(&read_text(path, MAX_PAGE_TEXT_BYTES)?)
+}
+
+fn read_text(path: &Path, limit: u64) -> AppResult<String> {
     let metadata = fs::symlink_metadata(path).map_err(|_| unusable_text())?;
-    if !metadata.is_file() || metadata.len() > MAX_PAGE_TEXT_BYTES {
+    if !metadata.is_file() || metadata.len() > limit {
         return Err(unusable_text());
     }
     let mut text = String::new();
     File::open(path)
-        .and_then(|file| file.take(MAX_PAGE_TEXT_BYTES + 1).read_to_string(&mut text))
+        .and_then(|file| file.take(limit + 1).read_to_string(&mut text))
         .map_err(|_| unusable_text())?;
-    if text.len() as u64 > MAX_PAGE_TEXT_BYTES {
+    if text.len() as u64 > limit {
         return Err(unusable_text());
     }
-    paragraphs(&text)
+    Ok(text)
 }
 
 fn paragraphs(text: &str) -> AppResult<Vec<String>> {
@@ -127,12 +178,7 @@ fn paragraphs(text: &str) -> AppResult<Vec<String>> {
     // Tesseract separates text blocks with blank lines and may append a form feed.
     for block in text.split('\u{000c}') {
         for line in block.lines().chain(std::iter::once("")) {
-            let line: String = line
-                .chars()
-                .filter(|&ch| {
-                    (!ch.is_control() || ch == '\t') && !matches!(ch, '\u{fffe}' | '\u{ffff}')
-                })
-                .collect();
+            let line = clean_text(line);
             let line = line.trim();
             if line.is_empty() {
                 if !paragraph.is_empty() {
@@ -153,6 +199,12 @@ fn paragraphs(text: &str) -> AppResult<Vec<String>> {
         }
     }
     Ok(paragraphs)
+}
+
+fn clean_text(line: &str) -> String {
+    line.chars()
+        .filter(|&ch| (!ch.is_control() || ch == '\t') && !matches!(ch, '\u{fffe}' | '\u{ffff}'))
+        .collect()
 }
 
 fn language_unavailable() -> AppError {

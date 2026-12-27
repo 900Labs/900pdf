@@ -31,6 +31,7 @@
   let ocrPageCount = $state(0)
   let includeHiddenText = $state(false)
   let useOcr = $state(false)
+  let recognizeMixedPages = $state(false)
   let installed = $state<string[]>([])
   let selected = $state<string[]>([])
   let languageStatus = $state<'idle' | 'loading' | 'ready' | 'unavailable'>('idle')
@@ -140,6 +141,7 @@
   }
   async function changeOcr(event: Event): Promise<void> {
     const enabled = (event.currentTarget as HTMLInputElement).checked
+    recognizeMixedPages = false
     error = ''
     languageEpoch += 1
     selected = []
@@ -177,6 +179,7 @@
     if (!canSave || !current()) return
     const useHiddenText = includeHiddenText
     const ocrLanguage = useOcr ? selected.join('+') : null
+    const useMixedPages = useOcr && recognizeMixedPages
     error = ''
     phase = 'choosing'
     onBusyChange(true)
@@ -242,7 +245,14 @@
         ...(useHiddenText ? { includeHiddenText: true } : {}),
       }
       const result = await exportPdfToDocx(
-        ocrLanguage && jobId ? { ...request, ocrLanguage, jobId } : request
+        ocrLanguage && jobId
+          ? {
+              ...request,
+              ocrLanguage,
+              jobId,
+              ...(useMixedPages ? { recognizeMixedPages: true } : {}),
+            }
+          : request
       )
       if (!current()) return
       activeJob = null
@@ -338,6 +348,7 @@
       onBusyChange(false)
       if (!closed && phase !== 'complete') {
         includeHiddenText = false
+        recognizeMixedPages = false
         progress = null
         phase = 'ready'
       }
@@ -399,6 +410,18 @@
         >
         <p id="docx-ocr-help" class="hint">{t('toolbar.export.docxOcrHelp')}</p>
         {#if useOcr}
+          <label for="docx-mixed-pages">
+            <input
+              id="docx-mixed-pages"
+              type="checkbox"
+              bind:checked={recognizeMixedPages}
+              disabled={phase !== 'ready'}
+              aria-describedby="docx-mixed-pages-help"
+              onchange={() => (error = '')}
+            />
+            {t('toolbar.ocr.mixedPages')}
+          </label>
+          <p id="docx-mixed-pages-help" class="hint">{t('toolbar.ocr.mixedPagesHelp')}</p>
           {#if languageStatus === 'loading'}<p role="status">
               {t('toolbar.ocr.checkingLanguages')}
             </p>

@@ -28,7 +28,7 @@ use crate::utils::base64::decode_standard;
 use crate::utils::error::{AppError, AppResult};
 use crate::AppState;
 
-pub(crate) use docx::{prepare_docx_ocr, validate_docx_ocr_language};
+pub(crate) use docx::{prepare_docx_ocr, validate_docx_ocr_language, DocxOcrLine};
 use engine::{subprocess_path, RecognitionEngine, TesseractEngine};
 pub use searchable_job::SearchablePdfJob;
 

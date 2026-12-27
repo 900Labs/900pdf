@@ -9,13 +9,18 @@ use crate::utils::error::{AppError, AppResult};
 
 mod mask;
 
+pub(super) struct OcrRaster {
+    pub(super) geometry: PageGeometry,
+    pub(super) pixels: (u32, u32),
+}
+
 pub(super) fn render_searchable_page(
     handle: &DocumentHandle,
     index: u32,
     dpi: f32,
     png: &Path,
     mask_existing_text: bool,
-) -> AppResult<PageGeometry> {
+) -> AppResult<OcrRaster> {
     let (geometry, image) = handle.with_document(move |document| {
         let page = document.pages().get(index as u16)?;
         let geometry = PageGeometry::from_page(&page)?;
@@ -39,10 +44,11 @@ pub(super) fn render_searchable_page(
         }
         Ok((geometry, image))
     })?;
+    let pixels = image.dimensions();
     image.save(png).map_err(|error| {
         AppError::FileSystem(format!("Failed to prepare page for OCR: {error}"))
     })?;
-    Ok(geometry)
+    Ok(OcrRaster { geometry, pixels })
 }
 
 fn render_size(width: f32, height: f32, dpi: f32) -> AppResult<(i32, i32)> {

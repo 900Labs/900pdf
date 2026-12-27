@@ -54,7 +54,9 @@ Check the picture count after saving. The export can include up to 128 pictures,
 
 For scanned pages, turn on **Recognize scan pages with OCR** and [select the installed languages](./docs/OCR.md#editable-word-copies) in order, starting with the main language. The app recognizes text offline and adds it to the Word copy as editable paragraphs. You can follow the page counter and cancel before the new file is saved.
 
-Word OCR skips pages that already have a text layer, even a page number or an invisible layer. For an existing searchable scan, choose **Include existing invisible text layers (such as OCR)** to use those words. This is a separate choice and starts off. If a scan also has a selectable header, use [mixed-page recognition](./docs/OCR.md#scans-with-existing-text) first, open the searchable copy and include its invisible text when exporting to Word.
+By default, Word OCR skips any page that already has text. If a scanned invoice has a selectable header or page number, turn on **Recognize scans on pages with text**. The app masks existing text in a temporary image and adds newly recognized words directly to the Word copy. Check words near the masked areas because recognition can miss them.
+
+To use an existing OCR layer, choose **Include existing invisible text layers (such as OCR)**. This separate option starts off. Recognizing mixed pages does not turn it on.
 
 Even with invisible layers excluded, text covered by other artwork or hidden by a clipping path may appear in Word. Apply redactions to the PDF first and review the Word file before sharing it.
 

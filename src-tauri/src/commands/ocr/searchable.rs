@@ -342,7 +342,8 @@ fn recognize(
     check_job(job)?;
     let scratch = OcrScratch::new(app_data_dir)?;
     let png = scratch.0.join("page.png");
-    let geometry = raster::render_searchable_page(handle, index, dpi, &png, mask_existing_text)?;
+    let geometry =
+        raster::render_searchable_page(handle, index, dpi, &png, mask_existing_text)?.geometry;
     let output = scratch.0.join("layer");
     let layer = run_tesseract_text_layer(recognition.command(), &png, &output, options, job)?;
     Ok((geometry, layer))
