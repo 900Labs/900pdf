@@ -34,10 +34,10 @@ The expected SHA-256 is `f00c4d2a18dd3af7e9450bc9ac6688726fc4acf1a9d97d52e3e9920
 Choose a copy type after validation.
 
 - **Preserve original selectable text** keeps the verified words and numbers on supported digital pages. It requires no OCR engine. Choose **Create copy with original text** after reviewing the warning.
-- **Make searchable with English OCR** runs [local recognition](OCR.md) on the visible page images. It can add search to a scan or an existing image-only PDF/A file. Choose **Create searchable PDF/A copy**.
+- **Make searchable with OCR** runs [local recognition](OCR.md) on the visible page images. Select one or more installed languages for the whole document. Choose the main language first. For example, on a mostly Swedish document with some English text, select `swe` and then `eng`. Check the displayed order and review the accents and numbers in the result. Choose **Create searchable PDF/A copy** after confirming the warning.
 - **Image-only copy** leaves out selectable text. Choose **Create image-only copy** when the original fails validation and you only need the page appearance.
 
-Acknowledge the changes, choose a new PDF filename and wait for conversion. You can cancel at the file picker. Switching methods clears the acknowledgement. The app runs veraPDF on the proposed file before saving it.
+Acknowledge the changes, choose a new PDF filename and wait for conversion. You can cancel at the file picker. Switching methods or changing languages clears the acknowledgement. The app runs veraPDF on the proposed file before saving it.
 
 **All three methods render each page as a 150 dpi image.** A searchable copy adds a new selection layer over that image. Original fonts, vector artwork, tags, links, outlines and interactive features are lost. Fine details may change. Apply redactions first. Keep the original and inspect the copy before sharing it.
 
@@ -53,7 +53,7 @@ If a page has hidden text, clipped words, uncertain character mappings or unsupp
 
 Try finding a few words, names and numbers, then compare the matches with the page images. The PDF/A verdict covers file conformance. OCR can miss words or read them incorrectly. A page with no recognized words stays image-only.
 
-If English recognition is unavailable or no words are recognized anywhere in the document, no searchable copy is saved. Check that [Tesseract and English](OCR.md) are available. If the original failed validation, you can also choose image-only conversion.
+If a selected language is unavailable or no words are recognized anywhere in the document, no searchable copy is saved. 900PDF does not download language files or substitute English. Check the [installed models](OCR.md), choose **Check installed languages** and select the languages again. If the original failed validation, you can also choose image-only conversion.
 
 ### Limits
 

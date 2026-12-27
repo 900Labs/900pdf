@@ -2,6 +2,8 @@ use super::*;
 use lopdf::{dictionary, Dictionary, Object, Stream};
 use ninehundredpdf_lib::commands::pdfa::{check_pdfa, export_pdfa, export_pdfa_with_options};
 
+#[path = "pdfa/ocr_languages.rs"]
+mod ocr_languages;
 #[path = "pdfa/preserve.rs"]
 mod preserve;
 #[path = "pdfa/standard_fonts.rs"]

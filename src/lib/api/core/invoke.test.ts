@@ -4,8 +4,8 @@ import { invokeApiCommand } from '../protocol/invoke.js'
 
 const invokeMock = vi.fn()
 const wireManifest = {
-  commandContractVersion: 14,
-  pdfContractVersion: 15,
+  commandContractVersion: 15,
+  pdfContractVersion: 16,
   runtimeProtocolVersion: 1,
 }
 

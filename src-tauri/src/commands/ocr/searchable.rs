@@ -334,7 +334,7 @@ fn recognize(
     app_data_dir: &Path,
     index: u32,
     options: &OcrOptions,
-    recognition: &RecognitionEngine<'_>,
+    recognition: &RecognitionEngine,
     job: Option<&SearchablePdfJob<'_>>,
     mask_existing_text: bool,
 ) -> AppResult<(PageGeometry, Document)> {

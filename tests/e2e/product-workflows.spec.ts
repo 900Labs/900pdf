@@ -22,6 +22,7 @@ async function openSample(
       let finishSave: ((path: string | null) => void) | undefined
       let finishPdfaCheck: ((result: unknown) => void) | undefined
       let finishSignatureCheck: ((result: unknown) => void) | undefined
+      let finishOcrAvailability: ((result: unknown) => void) | undefined
       const saveOutcomes = Array.isArray(results.workflowSaveOutcomes)
         ? [...results.workflowSaveOutcomes]
         : null
@@ -39,6 +40,9 @@ async function openSample(
         : null
       const signatureOutcomes = Array.isArray(results.workflowSignatureOutcomes)
         ? [...results.workflowSignatureOutcomes]
+        : null
+      const ocrAvailabilityOutcomes = Array.isArray(results.workflowOcrAvailabilityOutcomes)
+        ? [...results.workflowOcrAvailabilityOutcomes]
         : null
       const pdfaOutcomes = Array.isArray(results.workflowPdfaOutcomes)
         ? [...results.workflowPdfaOutcomes]
@@ -60,6 +64,11 @@ async function openSample(
           if (!finishSignatureCheck) throw new Error('No signature check is pending')
           finishSignatureCheck(result)
           finishSignatureCheck = undefined
+        },
+        workflowFinishOcrAvailability(result: unknown) {
+          if (!finishOcrAvailability) throw new Error('No OCR availability check is pending')
+          finishOcrAvailability(result)
+          finishOcrAvailability = undefined
         },
         workflowNativeEvent(event: string, payload?: unknown) {
           const handler = listeners.get(event)
@@ -141,6 +150,16 @@ async function openSample(
               if (outcome === 'reject') throw new Error('Synthetic inspection failure')
               return outcome
             }
+            if (command === 'inspect_ocr_availability' && results.workflowPendingOcrAvailability) {
+              return new Promise(resolve => {
+                finishOcrAvailability = resolve
+              })
+            }
+            if (command === 'inspect_ocr_availability' && ocrAvailabilityOutcomes) {
+              const outcome = ocrAvailabilityOutcomes.shift()
+              if (outcome === 'reject') throw new Error('Synthetic OCR inspection failure')
+              return outcome
+            }
             if (command === 'check_pdfa' && results.workflowPendingPdfaCheck) {
               return new Promise(resolve => {
                 finishPdfaCheck = resolve
@@ -166,8 +185,8 @@ async function openSample(
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 14,
-                  pdfContractVersion: 15,
+                  commandContractVersion: 15,
+                  pdfContractVersion: 16,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
@@ -1730,11 +1749,18 @@ test('does not export PDF/A after the source changes while the save picker is op
   await openSample(page, null, {
     workflowPageCount: 2,
     check_pdfa: pdfaNonCompliant,
+    inspect_ocr_availability: engine,
     workflowPendingSave: true,
   })
   const dialog = await openPdfa(page)
-  await dialog.getByLabel('I understand this copy will contain only images.').check()
-  await dialog.getByRole('button', { name: 'Create image-only copy' }).click()
+  await dialog.getByRole('radio', { name: 'Make searchable with OCR' }).check()
+  await dialog.getByRole('checkbox', { name: 'eng', exact: true }).check()
+  await dialog
+    .getByRole('checkbox', {
+      name: 'I understand the pages will be images and OCR text may be inaccurate.',
+    })
+    .check()
+  await dialog.getByRole('button', { name: 'Create searchable PDF/A copy' }).click()
   await expect.poll(() => calls(page, 'plugin:dialog|save')).toHaveLength(1)
   await page.evaluate(() => {
     ;(
@@ -1836,6 +1862,7 @@ test('requires renewed consent for a searchable PDF/A copy and recovers from OCR
   await openSample(page, null, {
     workflowPageCount: 2,
     check_pdfa: pdfaNonCompliant,
+    inspect_ocr_availability: { ...engine, languages: ['eng', 'swe'] },
     workflowSavePaths: [null, 'no-text.pdf', 'no-ocr.pdf', outputPath],
     workflowPdfaOutcomes: [
       { status: 'noText', findings: [], outputPath: null, pageCount: 2 },
@@ -1844,10 +1871,10 @@ test('requires renewed consent for a searchable PDF/A copy and recovers from OCR
     ],
   })
   const dialog = await openPdfa(page)
-  const searchable = dialog.getByRole('radio', { name: 'Make searchable with English OCR' })
+  const searchable = dialog.getByRole('radio', { name: 'Make searchable with OCR' })
   await expect(searchable).not.toBeChecked()
   await expect(searchable).toHaveAccessibleDescription(
-    'OCR reads only visible text in the page images. It can miss or misread words. Review the result.'
+    'Uses installed languages. No downloads. OCR reads only visible text in the page images. It can miss or misread words. Review the result.'
   )
   await dialog
     .getByRole('checkbox', { name: 'I understand this copy will contain only images.' })
@@ -1861,12 +1888,34 @@ test('requires renewed consent for a searchable PDF/A copy and recovers from OCR
   const create = dialog.getByRole('button', { name: 'Create searchable PDF/A copy' })
   await expect(consent).not.toBeChecked()
   await expect(create).toBeDisabled()
+  await expect(dialog.getByText('Select the primary language first.')).toBeVisible()
+  await dialog.getByRole('checkbox', { name: 'swe', exact: true }).check()
+  await consent.check()
+  const english = dialog.getByRole('checkbox', { name: 'eng', exact: true })
+  const swedish = dialog.getByRole('checkbox', { name: 'swe', exact: true })
+  await english.check()
+  await expect(consent).not.toBeChecked()
+  await expect(dialog.getByText('swe + eng', { exact: true })).toBeVisible()
+  await consent.check()
+  await swedish.uncheck()
+  await expect(consent).not.toBeChecked()
+  await expect(dialog.getByRole('status').filter({ hasText: 'Selected languages:' })).toHaveText(
+    'Selected languages: eng'
+  )
+  await swedish.check()
+  await expect(dialog.getByText('eng + swe', { exact: true })).toBeVisible()
+  await consent.check()
+  await english.uncheck()
+  await expect(consent).not.toBeChecked()
+  await english.check()
+  await expect(dialog.getByText('swe + eng', { exact: true })).toBeVisible()
   await consent.check()
   await dialog.getByRole('radio', { name: 'Image-only copy' }).check()
   await expect(
     dialog.getByRole('checkbox', { name: 'I understand this copy will contain only images.' })
   ).not.toBeChecked()
   await searchable.check()
+  await expect(dialog.getByRole('checkbox', { name: 'eng', exact: true })).toBeChecked()
   await expect(consent).not.toBeChecked()
   await consent.check()
   await create.click()
@@ -1877,17 +1926,22 @@ test('requires renewed consent for a searchable PDF/A copy and recovers from OCR
   await expect(dialog.getByRole('alert')).toContainText('No copy was saved.')
   await expect(dialog.getByRole('alert')).toBeInViewport()
   await create.click()
-  await expect(dialog.getByRole('alert')).toContainText('English OCR is unavailable.')
+  await expect(dialog.getByRole('alert')).toContainText(
+    'The OCR engine or selected languages are unavailable.'
+  )
   await expect(dialog.getByRole('alert')).toContainText('No copy was saved.')
   await expect(dialog.getByRole('alert')).toBeInViewport()
   await expect(dialog.getByText('PDF/A-2b copy saved after independent validation.')).toHaveCount(0)
+  await expect(dialog.getByRole('checkbox', { name: 'eng', exact: true })).toBeChecked()
+  await expect(consent).not.toBeChecked()
+  await consent.check()
   await create.click()
   await expect
     .poll(() => calls(page, 'export_pdfa'))
     .toEqual([
-      { docId: id, outputPath: 'no-text.pdf', searchable: true },
-      { docId: id, outputPath: 'no-ocr.pdf', searchable: true },
-      { docId: id, outputPath, searchable: true },
+      { docId: id, outputPath: 'no-text.pdf', searchable: true, language: 'swe+eng' },
+      { docId: id, outputPath: 'no-ocr.pdf', searchable: true, language: 'swe+eng' },
+      { docId: id, outputPath, searchable: true, language: 'swe+eng' },
     ])
   await expect(dialog.getByRole('status')).toContainText(
     'PDF/A-2b copy saved after independent validation.'
@@ -1901,11 +1955,12 @@ test('adds a searchable validated copy from an already compliant image-only PDF'
   await openSample(page, outputPath, {
     workflowPageCount: 2,
     check_pdfa: pdfaCompliant,
+    inspect_ocr_availability: engine,
     export_pdfa: { ...pdfaCompliant, outputPath },
   })
   const dialog = await openPdfa(page)
   await expect(dialog.getByRole('status')).toContainText('PDF/A-2b compliant.')
-  const searchable = dialog.getByRole('radio', { name: 'Make searchable with English OCR' })
+  const searchable = dialog.getByRole('radio', { name: 'Make searchable with OCR' })
   await expect(searchable).not.toBeChecked()
   await expect(dialog.getByRole('button', { name: 'Create image-only copy' })).toHaveCount(0)
   await expect(
@@ -1920,14 +1975,101 @@ test('adds a searchable validated copy from an already compliant image-only PDF'
   const create = dialog.getByRole('button', { name: 'Create searchable PDF/A copy' })
   await expect(consent).not.toBeChecked()
   await expect(create).toBeDisabled()
+  await dialog.getByRole('checkbox', { name: 'eng', exact: true }).check()
   await consent.check()
   await create.click()
   await expect
     .poll(() => calls(page, 'export_pdfa'))
-    .toEqual([{ docId: id, outputPath, searchable: true }])
+    .toEqual([{ docId: id, outputPath, searchable: true, language: 'eng' }])
   await expect(dialog.getByRole('status')).toContainText(
     'PDF/A-2b copy saved after independent validation.'
   )
+})
+
+test('does not export searchable PDF/A without an installed OCR language', async ({ page }) => {
+  await openSample(page, 'archive.pdf', {
+    workflowPageCount: 2,
+    check_pdfa: pdfaNonCompliant,
+    inspect_ocr_availability: { ...engine, languages: [] },
+  })
+  const dialog = await openPdfa(page)
+  await dialog.getByRole('radio', { name: 'Make searchable with OCR' }).check()
+  await expect(
+    dialog.getByText('Install a Tesseract language pack to recognize text.')
+  ).toBeVisible()
+  const create = dialog.getByRole('button', { name: 'Create searchable PDF/A copy' })
+  await expect(create).toBeDisabled()
+  expect(await calls(page, 'plugin:dialog|save')).toHaveLength(0)
+  expect(await calls(page, 'export_pdfa')).toHaveLength(0)
+})
+
+test('removing a selected OCR pack clears selection and renewed consent', async ({ page }) => {
+  await openSample(page, 'archive.pdf', {
+    workflowPageCount: 2,
+    check_pdfa: pdfaNonCompliant,
+    workflowOcrAvailabilityOutcomes: [
+      { ...engine, languages: ['eng', 'swe'] },
+      { ...engine, languages: ['eng'] },
+    ],
+  })
+  const dialog = await openPdfa(page)
+  await dialog.getByRole('radio', { name: 'Make searchable with OCR' }).check()
+  await dialog.getByRole('checkbox', { name: 'swe', exact: true }).check()
+  const consent = dialog.getByRole('checkbox', {
+    name: 'I understand the pages will be images and OCR text may be inaccurate.',
+  })
+  await consent.check()
+  await dialog.getByRole('button', { name: 'Check installed languages' }).click()
+  await expect(
+    dialog.getByText('A selected language is no longer installed. Select languages again.')
+  ).toBeVisible()
+  await expect(dialog.getByRole('checkbox', { name: 'eng', exact: true })).not.toBeChecked()
+  await expect(consent).not.toBeChecked()
+  await expect(dialog.getByRole('button', { name: 'Create searchable PDF/A copy' })).toBeDisabled()
+  expect(await calls(page, 'export_pdfa')).toHaveLength(0)
+})
+
+test('reports OCR discovery failure without creating an archival copy', async ({ page }) => {
+  await openSample(page, 'archive.pdf', {
+    workflowPageCount: 2,
+    check_pdfa: pdfaNonCompliant,
+    workflowOcrAvailabilityOutcomes: ['reject'],
+  })
+  const dialog = await openPdfa(page)
+  await dialog.getByRole('radio', { name: 'Make searchable with OCR' }).check()
+  await expect(dialog.getByRole('alert')).toContainText(
+    'The OCR engine or selected languages are unavailable.'
+  )
+  await expect(dialog.getByRole('button', { name: 'Create searchable PDF/A copy' })).toBeDisabled()
+  expect(await calls(page, 'export_pdfa')).toHaveLength(0)
+})
+
+test('discards delayed OCR language discovery after the source tab changes', async ({ page }) => {
+  await openSample(page, 'archive.pdf', {
+    workflowPageCount: 2,
+    check_pdfa: pdfaNonCompliant,
+    workflowPendingOcrAvailability: true,
+  })
+  const dialog = await openPdfa(page)
+  await dialog.getByRole('radio', { name: 'Make searchable with OCR' }).check()
+  await expect.poll(() => calls(page, 'inspect_ocr_availability')).toHaveLength(1)
+  await expect(dialog.getByRole('button', { name: 'Create searchable PDF/A copy' })).toBeDisabled()
+  await page.evaluate(() => {
+    ;(
+      window as Window & { workflowNativeEvent: (event: string, payload: string[]) => void }
+    ).workflowNativeEvent('desktop-open-paths', ['Second.pdf'])
+  })
+  await expect(dialog).toHaveCount(0)
+  await page.evaluate(result => {
+    ;(
+      window as Window & { workflowFinishOcrAvailability: (result: unknown) => void }
+    ).workflowFinishOcrAvailability(result)
+  }, engine)
+  await expect(page.getByRole('tab', { name: 'Second.pdf' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  expect(await calls(page, 'export_pdfa')).toHaveLength(0)
 })
 
 test('preserves original text only after explicit selection and consent on a compliant source', async ({

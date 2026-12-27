@@ -419,8 +419,9 @@ export interface PdfApiCommandMap {
   }
   export_pdfa: {
     args: { docId: string; outputPath: string } & (
-      | { searchable?: boolean; preserveText?: false }
-      | { searchable?: false; preserveText?: boolean }
+      | { searchable?: boolean; preserveText?: false; language?: never }
+      | { searchable: true; preserveText?: false; language: string }
+      | { searchable?: false; preserveText?: boolean; language?: never }
     )
     result: PdfaResult
   }

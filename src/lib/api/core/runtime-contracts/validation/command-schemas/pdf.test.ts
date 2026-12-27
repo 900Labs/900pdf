@@ -987,6 +987,46 @@ it('validates bounded signature inspection results without private metadata', ()
   )
 })
 
+it('accepts a bounded OCR language only for searchable PDF/A export', () => {
+  const request = { docId: 'document', outputPath: 'copy.pdf', searchable: true }
+  for (const language of ['eng', 'swe+eng', ' script-Latin ', 'a'.repeat(96)])
+    expect(PDF_COMMAND_SCHEMAS.export_pdfa.args({ ...request, language })).toBe(true)
+  for (const language of [
+    '',
+    ' ',
+    '+eng',
+    'eng+',
+    'eng++swe',
+    'eng +swe',
+    'eng/swe',
+    'é',
+    'a'.repeat(97),
+    'osd',
+    'OSD',
+    'eng+OSD',
+    'eng+eng',
+    'eng+ENG',
+    null,
+    2,
+    {},
+  ])
+    expect(PDF_COMMAND_SCHEMAS.export_pdfa.args({ ...request, language })).toBe(false)
+  expect(
+    PDF_COMMAND_SCHEMAS.export_pdfa.args({
+      docId: 'document',
+      outputPath: 'copy.pdf',
+      language: 'eng',
+    })
+  ).toBe(false)
+  expect(
+    PDF_COMMAND_SCHEMAS.export_pdfa.args({ ...request, searchable: false, language: 'eng' })
+  ).toBe(false)
+  expect(
+    PDF_COMMAND_SCHEMAS.export_pdfa.args({ ...request, preserveText: true, language: 'eng' })
+  ).toBe(false)
+  expect(PDF_COMMAND_SCHEMAS.check_pdfa.args({ docId: 'document', language: 'eng' })).toBe(false)
+})
+
 it('validates PDF/A results at each command boundary', () => {
   const checked = { status: 'compliant', findings: [], outputPath: null, pageCount: 2 }
   const issue = { status: 'nonCompliant', findings: ['6.1.3-1'], outputPath: null, pageCount: 2 }

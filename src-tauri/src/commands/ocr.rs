@@ -665,7 +665,7 @@ fn ocr_page_with_tesseract(
     handle: &crate::pdf_engine::DocumentHandle,
     page_index: u32,
     options: &OcrOptions,
-    recognition: &RecognitionEngine<'_>,
+    recognition: &RecognitionEngine,
 ) -> AppResult<OcrPageTextResult> {
     let scratch = OcrScratch::new(app_data_dir)?;
     let image_path = scratch.0.join("page.png");
@@ -716,7 +716,7 @@ fn render_page_to_temp_png(
 }
 
 fn run_tesseract_text(
-    recognition: &RecognitionEngine<'_>,
+    recognition: &RecognitionEngine,
     image_path: &Path,
     options: &OcrOptions,
 ) -> AppResult<String> {
@@ -724,7 +724,7 @@ fn run_tesseract_text(
 }
 
 fn run_tesseract_tsv(
-    recognition: &RecognitionEngine<'_>,
+    recognition: &RecognitionEngine,
     image_path: &Path,
     options: &OcrOptions,
 ) -> AppResult<String> {
@@ -739,7 +739,7 @@ fn run_tesseract_tsv(
 }
 
 fn run_tesseract_to_file(
-    recognition: &RecognitionEngine<'_>,
+    recognition: &RecognitionEngine,
     image_path: &Path,
     options: &OcrOptions,
     config: &[&str],

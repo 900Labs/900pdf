@@ -84,6 +84,16 @@ import {
   isPdfSignatureInspectionResult,
 } from '../shared/domain-validators.js'
 
+function isPdfaOcrLanguage(value: unknown): value is string {
+  if (!isString(value)) return false
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > 96) return false
+  const codes = trimmed.split('+')
+  if (codes.some(code => !/^[A-Za-z0-9_-]+$/.test(code) || code.toLowerCase() === 'osd'))
+    return false
+  return new Set(codes.map(code => code.toLowerCase())).size === codes.length
+}
+
 function isPdfaResult(value: unknown): value is PdfaResult {
   if (
     !hasStrictShape(value, {
@@ -699,8 +709,10 @@ export const PDF_COMMAND_SCHEMAS = {
       hasStrictShape(
         value,
         { docId: isString, outputPath: isString },
-        { searchable: isBoolean, preserveText: isBoolean }
-      ) && !(value.searchable === true && value.preserveText === true),
+        { searchable: isBoolean, preserveText: isBoolean, language: isPdfaOcrLanguage }
+      ) &&
+      !(value.searchable === true && value.preserveText === true) &&
+      (value.language === undefined || value.searchable === true),
     isPdfaExportResult
   ),
   run_batch_job: schemaFor<'run_batch_job'>(

@@ -10,6 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Choose one or more installed OCR languages for a searchable PDF/A-2b
+  copy. Recognition runs offline. Changing languages clears the previous
+  acknowledgement.
 - Preserve selectable text on eligible Courier and Times-Roman pages
   in PDF/A-2b copies, including separate lines in different supported
   fonts. The conversion checks the original letters without OCR.

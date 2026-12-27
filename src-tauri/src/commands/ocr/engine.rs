@@ -23,7 +23,7 @@ const MODEL_EXTENSION: &str = ".traineddata";
 const MAX_MODEL_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_SELECTED_MODEL_BYTES: u64 = 256 * 1024 * 1024;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct TesseractEngine {
     pub(super) executable: PathBuf,
     tessdata: Option<PathBuf>,
@@ -46,7 +46,11 @@ impl TesseractEngine {
         }))
     }
 
-    fn bundled(exe_dir: &Path, resources: &Path, required: bool) -> AppResult<Option<Self>> {
+    pub(super) fn bundled(
+        exe_dir: &Path,
+        resources: &Path,
+        required: bool,
+    ) -> AppResult<Option<Self>> {
         let executable = exe_dir.join(SIDECAR_NAME);
         if !required && !executable.exists() {
             return Ok(None);
@@ -115,16 +119,16 @@ impl TesseractEngine {
         languages.dedup();
     }
 
-    pub(super) fn prepare<'a>(
-        &'a self,
+    pub(super) fn prepare(
+        &self,
         app_data_dir: &Path,
         language: &str,
         page_segmentation_mode: Option<u8>,
         job: Option<&SearchablePdfJob<'_>>,
-    ) -> AppResult<RecognitionEngine<'a>> {
+    ) -> AppResult<RecognitionEngine> {
         let Some(bundled) = self.tessdata.as_deref() else {
             return Ok(RecognitionEngine {
-                engine: self,
+                engine: self.clone(),
                 scratch: None,
             });
         };
@@ -144,7 +148,7 @@ impl TesseractEngine {
             .any(|code| model_file(&model_path(bundled, code)).is_none());
         if !needs_scratch {
             return Ok(RecognitionEngine {
-                engine: self,
+                engine: self.clone(),
                 scratch: None,
             });
         }
@@ -183,18 +187,18 @@ impl TesseractEngine {
         fs::copy(bundled.join(PDF_FONT), scratch.0.join(PDF_FONT))
             .map_err(|_| language_copy_error())?;
         Ok(RecognitionEngine {
-            engine: self,
+            engine: self.clone(),
             scratch: Some(scratch),
         })
     }
 }
 
-pub(super) struct RecognitionEngine<'a> {
-    engine: &'a TesseractEngine,
+pub(super) struct RecognitionEngine {
+    engine: TesseractEngine,
     scratch: Option<OcrScratch>,
 }
 
-impl RecognitionEngine<'_> {
+impl RecognitionEngine {
     pub(super) fn command(&self) -> Command {
         let tessdata = self.scratch.as_ref().map(|scratch| scratch.0.as_path());
         self.engine

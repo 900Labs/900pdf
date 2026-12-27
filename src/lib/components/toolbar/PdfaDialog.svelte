@@ -1,7 +1,14 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { save } from '@tauri-apps/plugin-dialog'
-  import { checkPdfa, exportPdfa, type PdfaResult } from '$lib/api/pdf/index.js'
+  import {
+    checkPdfa,
+    exportPdfa,
+    inspectOcrAvailability,
+    type PdfaResult,
+  } from '$lib/api/pdf/index.js'
+  import OcrLanguagePicker from './OcrLanguagePicker.svelte'
+  import { installedOcrLanguages, validOcrSelection } from './ocr-languages.js'
   import type { OpenDocument } from '$lib/domain/document/contracts.js'
   import { t } from '$lib/i18n/index.js'
   import { documentStore } from '$lib/stores/app.js'
@@ -28,6 +35,14 @@
   let mode = $state<CopyMode | null>('image')
   let allowImageAlternative = $state(false)
   let error = $state('')
+  let installed = $state<string[]>([])
+  let selected = $state<string[]>([])
+  let languageStatus = $state<'idle' | 'loading' | 'ready' | 'unavailable'>('idle')
+  let languageChanged = $state(false)
+  let languageEpoch = 0
+  let languageSection = $state<HTMLElement | undefined>()
+  const language = $derived(selected.join('+'))
+  const invalidLanguage = $derived(!validOcrSelection(selected, installed))
 
   function statusText(status: PdfaResult['status']): string {
     switch (status) {
@@ -101,6 +116,13 @@
     trigger?.focus({ preventScroll: true })
   }
 
+  function sourceChanged(): void {
+    const message =
+      phase === 'saving' ? t('toolbar.pdfa.copyUnknown') : t('toolbar.pdfa.sourceChanged')
+    close()
+    toastStore.toastError(message)
+  }
+
   function current(): boolean {
     if (closed) return false
     const active = documentStore.activeDocument
@@ -110,8 +132,7 @@
       documentStore.pageCount === source.pageCount
     )
       return true
-    close()
-    toastStore.toastError(t('toolbar.pdfa.sourceChanged'))
+    sourceChanged()
     return false
   }
 
@@ -119,8 +140,7 @@
     dialog.showModal()
     const dispose = documentStore.subscribeActiveDocument(next => {
       if (!closed && next !== source.docId) {
-        close()
-        toastStore.toastError(t('toolbar.pdfa.sourceChanged'))
+        sourceChanged()
       }
     })
     if (current()) void checkSource()
@@ -144,12 +164,18 @@
     copyUnknown = false
     error = ''
     acknowledged = false
+    languageEpoch += 1
     try {
       const result = await checkPdfa({ docId: source.docId })
       if (!current()) return
       sourceResult = validResult(result, null) ? result : failure()
       if (sourceResult.status === 'compliant' && mode === 'image') mode = null
       if (sourceResult.status === 'nonCompliant' && mode === null) mode = 'image'
+      if (
+        mode === 'searchable' &&
+        (sourceResult.status === 'compliant' || sourceResult.status === 'nonCompliant')
+      )
+        void inspectLanguages()
     } catch {
       if (current()) sourceResult = failure()
     } finally {
@@ -170,14 +196,60 @@
     copyResult = null
     copyUnknown = false
     error = ''
+    languageEpoch += 1
     await tick()
-    if (!closed) consentLabel?.scrollIntoView?.({ block: 'nearest' })
+    if (closed) return
+    if (mode === 'searchable') {
+      void inspectLanguages(true)
+      languageSection?.scrollIntoView?.({ block: 'nearest' })
+    } else consentLabel?.scrollIntoView?.({ block: 'nearest' })
+  }
+
+  function changeLanguages(): void {
+    acknowledged = false
+    copyResult = null
+    copyUnknown = false
+    error = ''
+    languageChanged = false
+  }
+
+  async function inspectLanguages(reveal = false): Promise<void> {
+    const epoch = ++languageEpoch
+    acknowledged = false
+    languageStatus = 'loading'
+    try {
+      const availability = await inspectOcrAvailability()
+      if (!current() || epoch !== languageEpoch || mode !== 'searchable') return
+      if (!availability.supported) {
+        installed = []
+        languageStatus = 'unavailable'
+        return
+      }
+      const next = installedOcrLanguages(availability.languages)
+      if (selected.some(code => !next.includes(code))) {
+        selected = []
+        languageChanged = true
+      }
+      installed = next
+      languageStatus = 'ready'
+      if (reveal) {
+        await tick()
+        if (!closed && epoch === languageEpoch && mode === 'searchable')
+          languageSection?.scrollIntoView?.({ block: 'start' })
+      }
+    } catch {
+      if (epoch === languageEpoch && mode === 'searchable' && current()) {
+        installed = []
+        languageStatus = 'unavailable'
+      }
+    }
   }
 
   async function createCopy(): Promise<void> {
     if (
       phase !== 'ready' ||
       !acknowledged ||
+      (mode === 'searchable' && (languageStatus !== 'ready' || invalidLanguage)) ||
       !(
         sourceResult?.status === 'nonCompliant' ||
         (sourceResult?.status === 'compliant' &&
@@ -189,6 +261,7 @@
       return
     const selectedMode = mode
     if (!selectedMode) return
+    const selectedLanguage = language
     phase = 'choosing'
     onBusyChange(true)
     copyResult = null
@@ -216,7 +289,7 @@
         docId: source.docId,
         outputPath,
         ...(selectedMode === 'searchable'
-          ? { searchable: true as const }
+          ? { searchable: true as const, language: selectedLanguage }
           : selectedMode === 'preserve'
             ? { preserveText: true as const }
             : {}),
@@ -228,6 +301,10 @@
         return
       }
       copyResult = result
+      if (result.status === 'ocrUnavailable') {
+        acknowledged = false
+        void inspectLanguages()
+      }
       if (result.status === 'preserveUnavailable') {
         allowImageAlternative = true
         acknowledged = false
@@ -315,6 +392,46 @@
             {t('toolbar.pdfa.searchable')}
           </label>
           <p id="pdfa-searchable-help" class="hint">{t('toolbar.pdfa.searchableHelp')}</p>
+          {#if mode === 'searchable'}
+            <div
+              class="language-section"
+              bind:this={languageSection}
+              aria-busy={languageStatus === 'loading'}
+            >
+              {#if languageStatus === 'loading'}
+                <p role="status">{t('toolbar.ocr.checkingLanguages')}</p>
+              {:else if languageStatus === 'unavailable'}
+                <p role="alert">{t('toolbar.pdfa.ocrUnavailable')}</p>
+              {:else if languageStatus === 'ready'}
+                {#if languageChanged}<p role="alert">{t('toolbar.pdfa.languagesChanged')}</p>{/if}
+                {#if installed.length}
+                  <OcrLanguagePicker
+                    {installed}
+                    bind:selected
+                    disabled={phase !== 'ready'}
+                    idPrefix="pdfa-ocr-"
+                    onchange={changeLanguages}
+                  />
+                  {#if selected.length}
+                    <p role="status">
+                      {t('toolbar.pdfa.selectedLanguages')}:
+                      <bdi dir="ltr">{selected.join(' + ')}</bdi>
+                    </p>
+                  {/if}
+                  {#if invalidLanguage}<p role="alert">{t('toolbar.ocr.selectLanguages')}</p>{/if}
+                {:else}
+                  <p role="alert">{t('toolbar.ocr.noLanguages')}</p>
+                {/if}
+              {/if}
+              <button
+                type="button"
+                class="toolbar-btn"
+                onclick={() => void inspectLanguages()}
+                disabled={phase !== 'ready' || languageStatus === 'loading'}
+                >{t('toolbar.pdfa.refreshLanguages')}</button
+              >
+            </div>
+          {/if}
           <label for="pdfa-preserve">
             <input
               id="pdfa-preserve"
@@ -347,7 +464,9 @@
                   id="pdfa-acknowledge"
                   type="checkbox"
                   bind:checked={acknowledged}
-                  disabled={phase !== 'ready'}
+                  onfocus={() => consentLabel?.scrollIntoView?.({ block: 'nearest' })}
+                  disabled={phase !== 'ready' ||
+                    (mode === 'searchable' && (languageStatus !== 'ready' || invalidLanguage))}
                 />
                 {mode === 'searchable'
                   ? t('toolbar.pdfa.acknowledgeSearchable')
@@ -396,7 +515,9 @@
         <button
           class="toolbar-btn primary"
           onclick={createCopy}
-          disabled={phase !== 'ready' || !acknowledged}
+          disabled={phase !== 'ready' ||
+            !acknowledged ||
+            (mode === 'searchable' && (languageStatus !== 'ready' || invalidLanguage))}
           >{mode === 'searchable'
             ? t('toolbar.pdfa.createSearchable')
             : mode === 'preserve'
@@ -431,6 +552,14 @@
     min-width: 0;
     display: grid;
     gap: var(--space-2);
+  }
+  .language-section {
+    display: grid;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+  .language-section > button {
+    justify-self: start;
   }
   .warning {
     border-inline-start: 3px solid var(--text-accent);

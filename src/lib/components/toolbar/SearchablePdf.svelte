@@ -11,7 +11,8 @@
   import { t } from '$lib/i18n/index.js'
   import { documentStore } from '$lib/stores/app.js'
   import { toErrorMessage } from '$lib/stores/core/operation.js'
-  import { settingsStore } from '$lib/stores/settings/index.js'
+  import OcrLanguagePicker from './OcrLanguagePicker.svelte'
+  import { installedOcrLanguages, validOcrSelection } from './ocr-languages.js'
   import { toastStore } from '$lib/stores/ui/index.js'
 
   interface Props {
@@ -70,13 +71,8 @@
   const language = $derived(selected.join('+'))
   const range = $derived(pages.trim() ? parsePages(pages, source.pageCount) : null)
   const invalidPages = $derived(!!pages.trim() && !range)
-  const invalidLanguages = $derived(!language || language.length > 96)
+  const invalidLanguages = $derived(!validOcrSelection(selected, installed))
   const canSave = $derived(phase === 'ready' && !invalidPages && !invalidLanguages)
-  const names = $derived(
-    typeof Intl.DisplayNames === 'function'
-      ? new Intl.DisplayNames(settingsStore.language, { type: 'language', fallback: 'none' })
-      : undefined
-  )
 
   function close(): void {
     if (closed) return
@@ -129,13 +125,7 @@
         error = availability.reason || t('toolbar.ocr.engineUnavailable')
         return
       }
-      installed = [
-        ...new Set(
-          availability.languages.filter(
-            code => code !== 'osd' && /^[A-Za-z0-9_-]{1,96}$/.test(code)
-          )
-        ),
-      ]
+      installed = installedOcrLanguages(availability.languages)
       if (!installed.length) {
         error = t('toolbar.ocr.noLanguages')
         return
@@ -244,26 +234,18 @@
   <div class="modal-body">
     <p id="ocr-summary">{t('toolbar.ocr.searchableSummary')}</p>
     {#if installed.length}
-      <fieldset disabled={phase !== 'ready'}>
-        <legend>{t('toolbar.ocr.installedLanguages')}</legend>
-        <div class="languages">
-          {#each installed as code (code)}
-            {@const name = /^[a-z]{3}$/.test(code) ? names?.of(code) : undefined}
-            <label>
-              <input
-                type="checkbox"
-                value={code}
-                aria-label={code}
-                aria-describedby={name ? 'ocr-' + code : undefined}
-                bind:group={selected}
-                onchange={() => (error = '')}
-              />
-              <bdi>{code}</bdi>
-              {#if name}<span id={'ocr-' + code}>{name}</span>{/if}
-            </label>
-          {/each}
-        </div>
-      </fieldset>
+      <OcrLanguagePicker
+        {installed}
+        bind:selected
+        disabled={phase !== 'ready'}
+        idPrefix="ocr-"
+        onchange={() => (error = '')}
+      />
+      {#if selected.length}
+        <p class="ocr-selection">
+          {t('toolbar.pdfa.selectedLanguages')}: <bdi dir="ltr">{selected.join(' + ')}</bdi>
+        </p>
+      {/if}
       {#if invalidLanguages}
         <p role="alert">{t('toolbar.ocr.selectLanguages')}</p>
       {/if}
@@ -356,39 +338,9 @@
     gap: var(--space-4);
   }
 
-  fieldset {
-    border: none;
-    min-width: 0;
-  }
-
-  legend,
   label[for] {
     font-weight: var(--weight-semibold);
   }
-
-  .languages {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
-    max-height: 24vh;
-    overflow-y: auto;
-    margin-top: var(--space-2);
-    border: var(--border-width) solid var(--border-default);
-    border-radius: var(--border-radius-sm);
-  }
-
-  .languages label {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding: var(--space-2);
-    cursor: pointer;
-  }
-
-  .languages label:has(:checked) {
-    background: var(--surface-active);
-  }
-
-  span,
   #ocr-pages-help {
     color: var(--text-secondary);
   }

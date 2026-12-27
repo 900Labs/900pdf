@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::commands::annotation_export::{inherited_entry, page_rotation, visible_page_box};
 use crate::commands::file::{get_open_document, lock_document_file_operation};
-use crate::commands::ocr::pdfa::PdfaOcr;
+use crate::commands::ocr::pdfa::{validate_pdfa_language, PdfaOcr};
 use crate::commands::output_safety::{guard_outputs, publish_no_clobber, OutputGuard};
 use crate::commands::pdf_write::{
     guard_against_pending_redactions, has_pdf_encryption, reject_pending_redactions,
@@ -130,11 +130,22 @@ pub fn export_pdfa_with_options(
     output_path: String,
     searchable: bool,
 ) -> AppResult<PdfaResult> {
+    export_pdfa_with_language(state, doc_id, output_path, searchable, None)
+}
+
+/// Save a PDF/A copy. A searchable copy uses English when no language is selected.
+pub fn export_pdfa_with_language(
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    output_path: String,
+    searchable: bool,
+    language: Option<String>,
+) -> AppResult<PdfaResult> {
     export_pdfa_in_mode(
         state,
         doc_id,
         output_path,
-        ExportMode::from_flags(searchable, false)?,
+        ExportMode::from_flags(searchable, false, language)?,
     )
 }
 
@@ -146,22 +157,31 @@ pub fn export_pdfa_preserving_text(
     export_pdfa_in_mode(state, doc_id, output_path, ExportMode::Preserve)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum ExportMode {
     Raster,
-    Recognize,
+    Recognize(Option<String>),
     Preserve,
 }
 
 impl ExportMode {
-    fn from_flags(searchable: bool, preserve_text: bool) -> AppResult<Self> {
-        match (searchable, preserve_text) {
-            (false, false) => Ok(Self::Raster),
-            (true, false) => Ok(Self::Recognize),
-            (false, true) => Ok(Self::Preserve),
-            (true, true) => Err(AppError::InvalidInput(
+    fn from_flags(
+        searchable: bool,
+        preserve_text: bool,
+        language: Option<String>,
+    ) -> AppResult<Self> {
+        match (searchable, preserve_text, language) {
+            (true, true, _) => Err(AppError::InvalidInput(
                 "Choose either OCR or original visible text for this PDF/A copy.".into(),
             )),
+            (true, false, language) => {
+                validate_pdfa_language(language.as_deref())?;
+                Ok(Self::Recognize(language))
+            }
+            (false, _, Some(_)) => Err(AppError::InvalidInput(
+                "Choose a language only when using OCR for the PDF/A copy.".into(),
+            )),
+            (false, false, None) => Ok(Self::Raster),
+            (false, true, None) => Ok(Self::Preserve),
         }
     }
 }
@@ -172,8 +192,8 @@ fn export_pdfa_in_mode(
     output_path: String,
     mode: ExportMode,
 ) -> AppResult<PdfaResult> {
-    let searchable = mode == ExportMode::Recognize;
-    let preserve = mode == ExportMode::Preserve;
+    let searchable = matches!(&mode, ExportMode::Recognize(_));
+    let preserve = matches!(&mode, ExportMode::Preserve);
     let unavailable_status = if preserve {
         "preserveUnavailable"
     } else {
@@ -229,8 +249,8 @@ fn export_pdfa_in_mode(
     let recognition;
     let layer = if let Some((pages, font)) = &preserved {
         writer::LayerSource::Preserved { pages, font }
-    } else if searchable {
-        let Some(engine) = PdfaOcr::prepare(&state.app_data_dir)? else {
+    } else if let ExportMode::Recognize(language) = &mode {
+        let Some(engine) = PdfaOcr::prepare(&state.app_data_dir, language.as_deref())? else {
             return Ok(PdfaResult::new("ocrUnavailable", page_count));
         };
         recognition = engine;
@@ -338,10 +358,12 @@ pub(crate) mod ipc {
         output_path: String,
         searchable: Option<bool>,
         preserve_text: Option<bool>,
+        language: Option<String>,
     ) -> AppResult<PdfaResult> {
         let mode = ExportMode::from_flags(
             searchable.unwrap_or_default(),
             preserve_text.unwrap_or_default(),
+            language,
         )?;
         tauri::async_runtime::spawn_blocking(move || {
             super::export_pdfa_in_mode(app.state(), doc_id, output_path, mode)
@@ -816,21 +838,41 @@ mod tests {
     #[test]
     fn pdfa_text_modes_require_an_explicit_unambiguous_choice() {
         assert!(matches!(
-            ExportMode::from_flags(false, false),
+            ExportMode::from_flags(false, false, None),
             Ok(ExportMode::Raster)
         ));
         assert!(matches!(
-            ExportMode::from_flags(true, false),
-            Ok(ExportMode::Recognize)
+            ExportMode::from_flags(true, false, None),
+            Ok(ExportMode::Recognize(None))
         ));
         assert!(matches!(
-            ExportMode::from_flags(false, true),
+            ExportMode::from_flags(false, true, None),
             Ok(ExportMode::Preserve)
         ));
         assert!(matches!(
-            ExportMode::from_flags(true, true),
+            ExportMode::from_flags(true, true, None),
             Err(AppError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn pdfa_languages_apply_only_to_searchable_copies() {
+        assert!(matches!(
+            ExportMode::from_flags(true, false, Some("swe+eng".into())),
+            Ok(ExportMode::Recognize(Some(language))) if language == "swe+eng"
+        ));
+        for (searchable, preserve) in [(false, false), (false, true), (true, true)] {
+            assert!(matches!(
+                ExportMode::from_flags(searchable, preserve, Some("swe".into())),
+                Err(AppError::InvalidInput(_))
+            ));
+        }
+        for invalid in ["", "swe++eng", "../swe", "eng+ENG", "OsD+eng"] {
+            assert!(matches!(
+                ExportMode::from_flags(true, false, Some(invalid.into())),
+                Err(AppError::InvalidInput(_))
+            ));
+        }
     }
 
     #[test]

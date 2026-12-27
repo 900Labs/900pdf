@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import unicodedata
 import xml.etree.ElementTree as ET
 
 from check_docx import check_docx
@@ -336,6 +337,131 @@ def check_searchable_pdfa(directory):
             require(sum(left <= x <= right and top <= y <= bottom for x, y in ink) > 100,
                     "Searchable PDF/A word does not overlap its printed letters")
     print("Poppler verified PDF/A OCR positions, unchanged pixels and a blank second page")
+
+
+OCR_LANGUAGE_SIZE = (480, 250)
+OCR_LANGUAGE_LINES = (
+    ("BLÅBÄR OCH RÖDA ÄPPLEN", "VÄLKOMMEN TILL VÅREN"),
+    ("OFFLINE READING TEST", "LOCAL ARCHIVE COPY"),
+    ("GRÖNA PÄRON", "SEARCHABLE RECORD"),
+)
+OCR_LANGUAGE_ROWS = {
+    "swedish": ((True, True), (False, False), (True, False)),
+    "english": ((False, False), (True, True), (False, True)),
+    "combined": ((True, True), (True, True), (True, True)),
+}
+
+
+class OcrLanguagesError(ValueError):
+    """Fixed, path-free failure in the OCR language QA checks."""
+
+
+def ocr_language_require(condition, message):
+    if not condition:
+        raise OcrLanguagesError(message)
+
+
+def ocr_word(text):
+    # Poppler and OCR versions can vary case, composition and punctuation.
+    return unicodedata.normalize("NFC", text).casefold().strip(".,:;!?")
+
+
+def compare_ocr_language_words(words, reference, expected, label):
+    width, height, _ = reference
+    # The synthetic lines have top-down baselines at 100 and 154 points.
+    row_bands = ((72, 114), (126, 168))
+    ink = color_positions(reference, lambda r, g, b: max(r, g, b) < 120)
+    rows = [[], []]
+    previous_row = 0
+    check_line_order = all(phrase is not None for phrase in expected)
+    for word in words:
+        box = tuple(float(word.attrib[key]) for key in ("xMin", "yMin", "xMax", "yMax"))
+        left, top, right, bottom = box
+        ocr_language_require(0 <= left < right <= width and 0 <= top < bottom <= height,
+                             f"{label}: selectable word is outside the page")
+        center = (top + bottom) / 2
+        row = 0 if center < 120 else 1
+        low, high = row_bands[row]
+        ocr_language_require(low <= center <= high, f"{label}: selectable word is off its scan line")
+        ocr_language_require(not check_line_order or row >= previous_row,
+                             f"{label}: selectable lines are out of order")
+        previous_row = row
+        token = ocr_word(word.text or "")
+        overlap = [x for x, y in ink if left <= x + 0.5 <= right and top <= y + 0.5 <= bottom]
+        ocr_language_require(bool(overlap), f"{label}: selectable word misses the printed ink")
+        if expected[row] is not None:
+            span = max(overlap) - min(overlap) + 1
+            ocr_language_require(7 <= bottom - top <= 42 and right - left >= 2.5 * len(token)
+                                 and span >= 0.55 * (right - left) - 2
+                                 and len(overlap) >= max(10, 0.45 * (right - left)),
+                                 f"{label}: selectable word does not cover its printed letters")
+        rows[row].append((box, token))
+
+    for row, phrase in enumerate(expected):
+        if phrase is None:
+            continue
+        boxes = [box for box, _ in rows[row]]
+        ocr_language_require([text for _, text in rows[row]] == ocr_word(phrase).split(),
+                             f"{label}: scan line {row + 1} has missing, changed or reordered words")
+        low, high = row_bands[row]
+        line_ink = [(x + 0.5, y + 0.5) for x, y in ink if low <= y <= high]
+        covered = sum(any(left <= x <= right and top <= y <= bottom
+                          for left, top, right, bottom in boxes) for x, y in line_ink)
+        ocr_language_require(
+            bool(line_ink) and covered >= 0.85 * len(line_ink)
+            and all(box[2] <= following[0] + 2 for box, following in zip(boxes, boxes[1:]))
+            and abs(boxes[0][0] - min(x for x, _ in line_ink)) <= 7
+            and abs(boxes[-1][2] - max(x for x, _ in line_ink)) <= 7,
+            f"{label}: selectable words do not cover the scan line"
+        )
+
+
+def check_ocr_languages(directory):
+    prefix = "pdfa-ocr-languages-"
+    source = directory / f"{prefix}source.pdf"
+    image_only = directory / f"{prefix}image-only.pdf"
+    count = len(OCR_LANGUAGE_LINES)
+    try:
+        for path in (source, image_only):
+            ocr_language_require(page_text(path) == [""] * count,
+                                 "Expected three source and reference pages with no selectable text")
+        reference = []
+        for number in range(1, count + 1):
+            original = raster(source, number)
+            saved = raster(image_only, number)
+            ocr_language_require(original[:2] == saved[:2] == OCR_LANGUAGE_SIZE,
+                                 f"Reference page {number}: visible dimensions changed")
+            difference = sum(abs(a - b) for a, b in zip(original[2], saved[2]))
+            original_ink, saved_ink = (
+                color_positions(image, lambda r, g, b: max(r, g, b) < 120)
+                for image in (original, saved)
+            )
+            ocr_language_require(
+                difference <= 5 * len(original[2])
+                and 0 < 0.75 * len(original_ink) <= len(saved_ink) <= 1.25 * len(original_ink)
+                and all(abs(a - b) <= 2 for a, b in zip(bounds(original_ink), bounds(saved_ink))),
+                f"Reference page {number}: visible scan changed"
+            )
+            reference.append(saved)
+        for mode, required_rows in OCR_LANGUAGE_ROWS.items():
+            archive = directory / f"{prefix}{mode}.pdf"
+            tree = ET.fromstring(poppler("pdftotext", "-cropbox", "-bbox", archive, "-"))
+            pages = tree.findall(".//{*}page")
+            ocr_language_require(len(pages) == count, f"{mode} PDF/A: page count changed")
+            for number, (page, artwork, phrases, required) in enumerate(
+                zip(pages, reference, OCR_LANGUAGE_LINES, required_rows, strict=True), start=1
+            ):
+                label = f"{mode} PDF/A page {number}"
+                ocr_language_require(raster(archive, number) == artwork,
+                                     f"{label}: OCR changed the visible pixels")
+                expected = [phrase if enabled else None for phrase, enabled in zip(phrases, required)]
+                compare_ocr_language_words(page.findall(".//{*}word"), artwork, expected, label)
+    except OcrLanguagesError:
+        raise
+    except (OSError, ValueError, KeyError, ET.ParseError):
+        # Paths and tool output can appear in filesystem, XML or Poppler errors.
+        raise OcrLanguagesError("Could not read the OCR language fixtures") from None
+    print("Poppler verified English, Swedish and bilingual PDF/A text, word positions and unchanged pixels")
 
 
 def check_office_workflow(directory):
@@ -1166,6 +1292,8 @@ if __name__ == "__main__":
             check_signed_copies(directory)
         elif sys.argv[2] == "--large-ocr-only":
             check_large_searchable_ocr(directory)
+        elif sys.argv[2] == "--ocr-languages-only":
+            check_ocr_languages(directory)
         else:
             for check in (
                 check_office_workflow, check_password_copies, check_direct_objects, check_object_batch, check_unicode_boxes,

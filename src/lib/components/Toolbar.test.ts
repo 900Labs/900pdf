@@ -856,6 +856,25 @@ describe('Toolbar searchable PDF', () => {
     await unmount(component)
   })
 
+  it('uses the selected primary language first in searchable PDF export', async () => {
+    const component = await openDialog()
+    const languages = [
+      ...document.querySelectorAll<HTMLInputElement>('dialog .languages input[type=checkbox]'),
+    ]
+    languages[0].click()
+    languages[1].click()
+    languages[0].click()
+    await tick()
+    expect(document.querySelector('.ocr-selection bdi')?.textContent).toBe('fra + eng')
+    expect(document.querySelector('.ocr-selection bdi')?.getAttribute('dir')).toBe('ltr')
+    findButton('toolbar.ocr.saveCopy').click()
+    await flushPromises()
+    expect(pdfApiMocks.exportOcrSearchablePdf).toHaveBeenCalledWith(
+      expect.objectContaining({ language: 'fra+eng' })
+    )
+    await unmount(component)
+  })
+
   it('keeps mixed-page recognition opt-in, explains its limits and resets after reopening', async () => {
     let finish!: (value: unknown) => void
     pdfApiMocks.exportOcrSearchablePdf.mockReturnValueOnce(
@@ -1198,12 +1217,15 @@ describe('Toolbar PDF/A-2b', () => {
 
   beforeEach(() => {
     Object.assign(documentStoreMock.activeDocument, { filePath: 'source.pdf' })
-    pdfApiMocks.checkPdfa.mockResolvedValue({
+    pdfApiMocks.inspectOcrAvailability
+      .mockReset()
+      .mockResolvedValue({ supported: true, languages: ['eng', 'swe'], reason: '' })
+    pdfApiMocks.checkPdfa.mockReset().mockResolvedValue({
       ...noCopy,
       status: 'nonCompliant',
       findings: ['6.1.3-1'],
     })
-    pdfApiMocks.exportPdfa.mockResolvedValue({
+    pdfApiMocks.exportPdfa.mockReset().mockResolvedValue({
       ...noCopy,
       status: 'compliant',
       outputPath: 'copy.pdf',
@@ -1218,6 +1240,246 @@ describe('Toolbar PDF/A-2b', () => {
     expect(document.querySelector('dialog[open]')).not.toBeNull()
     return component
   }
+
+  async function selectOcr(code = 'eng') {
+    await flushPromises()
+    const input = document.querySelector<HTMLInputElement>(
+      `.language-section input[aria-label="${code}"]`
+    )
+    expect(input).not.toBeNull()
+    input!.click()
+    await tick()
+  }
+
+  it('requires explicit installed languages and renewed consent for each change', async () => {
+    const component = await editor()
+    document.querySelector<HTMLInputElement>('#pdfa-searchable')!.click()
+    await flushPromises()
+    const ack = document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!
+    expect(ack.disabled).toBe(true)
+    expect(findButton('toolbar.pdfa.createSearchable').disabled).toBe(true)
+    await selectOcr('swe')
+    expect(ack.disabled).toBe(false)
+    ack.click()
+    await tick()
+    await selectOcr('eng')
+    expect(ack.checked).toBe(false)
+    expect(document.querySelector('.language-section [role=status] bdi')?.textContent).toBe(
+      'swe + eng'
+    )
+    expect(document.querySelector('.language-section [role=status] bdi')?.getAttribute('dir')).toBe(
+      'ltr'
+    )
+    ack.click()
+    await tick()
+    findButton('toolbar.pdfa.createSearchable').click()
+    await flushPromises()
+    expect(pdfApiMocks.exportPdfa).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      outputPath: 'copy.pdf',
+      searchable: true,
+      language: 'swe+eng',
+    })
+    await unmount(component)
+  })
+
+  it('moves a removed and reselected language to the end and renews consent', async () => {
+    const component = await editor()
+    document.querySelector<HTMLInputElement>('#pdfa-searchable')!.click()
+    await selectOcr('swe')
+    await selectOcr('eng')
+    const ack = document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!
+    ack.click()
+    await tick()
+    await selectOcr('swe')
+    expect(ack.checked).toBe(false)
+    await selectOcr('swe')
+    expect(document.querySelector('.language-section [role=status] bdi')?.textContent).toBe(
+      'eng + swe'
+    )
+    ack.click()
+    await tick()
+    findButton('toolbar.pdfa.createSearchable').click()
+    await flushPromises()
+    expect(pdfApiMocks.exportPdfa).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      outputPath: 'copy.pdf',
+      searchable: true,
+      language: 'eng+swe',
+    })
+    await unmount(component)
+  })
+
+  it('reveals installed languages after loading without moving focus', async () => {
+    let finish!: (value: unknown) => void
+    pdfApiMocks.inspectOcrAvailability.mockReturnValueOnce(
+      new Promise(resolve => (finish = resolve))
+    )
+    const component = await editor()
+    const radio = document.querySelector<HTMLInputElement>('#pdfa-searchable')!
+    radio.focus()
+    radio.click()
+    await tick()
+    const section = document.querySelector<HTMLElement>('.language-section')!
+    const scroll = vi.fn()
+    section.scrollIntoView = scroll
+    finish({ supported: true, languages: ['eng', 'swe'], reason: '' })
+    await flushPromises()
+    expect(scroll).toHaveBeenCalledWith({ block: 'start' })
+    expect(document.activeElement).toBe(radio)
+    await selectOcr('swe')
+    const label = document.querySelector<HTMLElement>('label[for="pdfa-acknowledge"]')!
+    const revealConsent = vi.fn()
+    label.scrollIntoView = revealConsent
+    const consent = document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!
+    consent.focus()
+    expect(revealConsent).toHaveBeenCalledWith({ block: 'nearest' })
+    expect(document.activeElement).toBe(consent)
+    await unmount(component)
+  })
+
+  it('does not silently replace a removed language on refresh', async () => {
+    const component = await editor()
+    document.querySelector<HTMLInputElement>('#pdfa-searchable')!.click()
+    await selectOcr('swe')
+    const ack = document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!
+    ack.click()
+    await tick()
+    let finish!: (value: unknown) => void
+    pdfApiMocks.inspectOcrAvailability.mockReturnValueOnce(
+      new Promise(resolve => (finish = resolve))
+    )
+    findButton('toolbar.pdfa.refreshLanguages').click()
+    await tick()
+    expect(ack.disabled).toBe(true)
+    expect(ack.checked).toBe(false)
+    finish({ supported: true, languages: ['eng'], reason: '' })
+    await flushPromises()
+    expect(document.querySelector('.language-section')?.textContent).toContain(
+      'toolbar.pdfa.languagesChanged'
+    )
+    expect(
+      document.querySelector<HTMLInputElement>('.language-section input[aria-label="eng"]')?.checked
+    ).toBe(false)
+    expect(ack.disabled).toBe(true)
+    expect(pdfApiMocks.exportPdfa).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('requires a new language choice and consent when OCR reports a missing pack', async () => {
+    const component = await editor()
+    document.querySelector<HTMLInputElement>('#pdfa-searchable')!.click()
+    await selectOcr('swe')
+    document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!.click()
+    await tick()
+    pdfApiMocks.exportPdfa.mockResolvedValueOnce({ ...noCopy, status: 'ocrUnavailable' })
+    pdfApiMocks.inspectOcrAvailability.mockResolvedValueOnce({
+      supported: true,
+      languages: ['eng'],
+      reason: '',
+    })
+    findButton('toolbar.pdfa.createSearchable').click()
+    await flushPromises()
+    expect(document.querySelector('.language-section')?.textContent).toContain(
+      'toolbar.pdfa.languagesChanged'
+    )
+    expect(
+      document.querySelector<HTMLInputElement>('.language-section input[aria-label="eng"]')?.checked
+    ).toBe(false)
+    expect(document.querySelector<HTMLInputElement>('#pdfa-acknowledge')?.disabled).toBe(true)
+    expect(findButton('toolbar.pdfa.createSearchable').disabled).toBe(true)
+    expect(pdfApiMocks.exportPdfa).toHaveBeenCalledTimes(1)
+    await unmount(component)
+  })
+
+  it('allows the image option when no OCR languages are installed', async () => {
+    pdfApiMocks.inspectOcrAvailability.mockResolvedValue({
+      supported: true,
+      languages: ['osd'],
+      reason: '',
+    })
+    const component = await editor()
+    document.querySelector<HTMLInputElement>('#pdfa-searchable')!.click()
+    await flushPromises()
+    expect(document.querySelector('.language-section')?.textContent).toContain(
+      'toolbar.ocr.noLanguages'
+    )
+    expect(document.querySelector<HTMLInputElement>('#pdfa-acknowledge')?.disabled).toBe(true)
+    document.querySelector<HTMLInputElement>('#pdfa-image')!.click()
+    await tick()
+    document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!.click()
+    await tick()
+    findButton('toolbar.pdfa.create').click()
+    await flushPromises()
+    expect(pdfApiMocks.exportPdfa).toHaveBeenCalledWith({ docId: 'doc-1', outputPath: 'copy.pdf' })
+    await unmount(component)
+  })
+
+  it('bounds a long language list and prevents case-duplicate selections', async () => {
+    pdfApiMocks.inspectOcrAvailability.mockResolvedValue({
+      supported: true,
+      languages: ['eng', 'ENG', 'OSD', ...Array.from({ length: 120 }, (_, i) => `pack_${i}`)],
+      reason: '',
+    })
+    const component = await editor()
+    document.querySelector<HTMLInputElement>('#pdfa-searchable')!.click()
+    await selectOcr('eng')
+    expect(document.querySelectorAll('.language-section .languages input')).toHaveLength(122)
+    expect(
+      document.querySelector<HTMLInputElement>('.language-section input[aria-label="ENG"]')
+        ?.disabled
+    ).toBe(true)
+    expect(document.querySelector('.language-section input[aria-label="OSD"]')).toBeNull()
+    await unmount(component)
+  })
+
+  it('ignores a language listing after a tab switch', async () => {
+    let notify!: (id: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return () => {}
+    })
+    let finish!: (value: unknown) => void
+    pdfApiMocks.inspectOcrAvailability.mockReturnValueOnce(
+      new Promise(resolve => (finish = resolve))
+    )
+    const component = await editor()
+    document.querySelector<HTMLInputElement>('#pdfa-searchable')!.click()
+    await tick()
+    notify('doc-2')
+    notify('doc-1')
+    finish({ supported: true, languages: ['swe'], reason: '' })
+    await flushPromises()
+    expect(document.querySelector('dialog')).toBeNull()
+    expect(pdfApiMocks.exportPdfa).not.toHaveBeenCalled()
+    expect(toastStoreMock.toastError).toHaveBeenCalledWith('toolbar.pdfa.sourceChanged')
+    await unmount(component)
+  })
+
+  it('warns that a searchable copy may have been saved after a tab switch in flight', async () => {
+    let notify!: (id: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return () => {}
+    })
+    let finish!: (value: unknown) => void
+    pdfApiMocks.exportPdfa.mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+    const component = await editor()
+    document.querySelector<HTMLInputElement>('#pdfa-searchable')!.click()
+    await selectOcr('swe')
+    document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!.click()
+    await tick()
+    findButton('toolbar.pdfa.createSearchable').click()
+    await flushPromises()
+    notify('doc-2')
+    expect(toastStoreMock.toastError).toHaveBeenCalledWith('toolbar.pdfa.copyUnknown')
+    finish({ ...noCopy, status: 'compliant', outputPath: 'copy.pdf' })
+    await flushPromises()
+    expect(document.querySelector('dialog')).toBeNull()
+    await unmount(component)
+  })
 
   it('checks the saved source and requires explicit acknowledgment before exporting', async () => {
     const component = await editor()
@@ -1259,6 +1521,7 @@ describe('Toolbar PDF/A-2b', () => {
       'toolbar.pdfa.warningSearchable'
     )
     expect(findButton('toolbar.pdfa.createSearchable').disabled).toBe(true)
+    await selectOcr()
     acknowledged.click()
     await tick()
     findButton('toolbar.pdfa.createSearchable').click()
@@ -1267,6 +1530,7 @@ describe('Toolbar PDF/A-2b', () => {
       docId: 'doc-1',
       outputPath: 'copy.pdf',
       searchable: true,
+      language: 'eng',
     })
     expect(document.querySelector('dialog')?.textContent).toContain('toolbar.pdfa.saved')
     await unmount(component)
@@ -1289,6 +1553,7 @@ describe('Toolbar PDF/A-2b', () => {
     let acknowledged = document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!
     expect(acknowledged.checked).toBe(false)
     expect(findButton('toolbar.pdfa.createSearchable').disabled).toBe(true)
+    await selectOcr()
     acknowledged.click()
     await tick()
     document.querySelector<HTMLInputElement>('#pdfa-preserve')!.click()
@@ -1300,7 +1565,7 @@ describe('Toolbar PDF/A-2b', () => {
       )
     ).toBe(false)
     searchable.click()
-    await tick()
+    await flushPromises()
     acknowledged = document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!
     expect(acknowledged.checked).toBe(false)
     acknowledged.click()
@@ -1311,6 +1576,7 @@ describe('Toolbar PDF/A-2b', () => {
       docId: 'doc-1',
       outputPath: 'copy.pdf',
       searchable: true,
+      language: 'eng',
     })
     await unmount(component)
   })
@@ -1319,7 +1585,7 @@ describe('Toolbar PDF/A-2b', () => {
     pdfApiMocks.checkPdfa.mockResolvedValue({ ...noCopy, status: 'compliant' })
     const component = await editor()
     document.querySelector<HTMLInputElement>('#pdfa-searchable')!.click()
-    await tick()
+    await selectOcr()
     document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!.click()
     await tick()
     expect(findButton('toolbar.pdfa.createSearchable').disabled).toBe(false)
@@ -1434,7 +1700,7 @@ describe('Toolbar PDF/A-2b', () => {
       const searchable = document.querySelector<HTMLInputElement>('#pdfa-searchable')!
       const acknowledged = document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!
       searchable.click()
-      await tick()
+      await selectOcr()
       acknowledged.click()
       await tick()
       findButton('toolbar.pdfa.createSearchable').click()
@@ -1471,7 +1737,7 @@ describe('Toolbar PDF/A-2b', () => {
     const searchable = document.querySelector<HTMLInputElement>('#pdfa-searchable')!
     const acknowledged = document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!
     searchable.click()
-    await tick()
+    await selectOcr()
     acknowledged.click()
     await tick()
     findButton('toolbar.pdfa.createSearchable').click()
@@ -1486,6 +1752,7 @@ describe('Toolbar PDF/A-2b', () => {
       docId: 'doc-1',
       outputPath: 'copy.pdf',
       searchable: true,
+      language: 'eng',
     })
     await unmount(component)
   })
@@ -1504,7 +1771,7 @@ describe('Toolbar PDF/A-2b', () => {
     })
     const component = await editor()
     document.querySelector<HTMLInputElement>('#pdfa-searchable')!.click()
-    await tick()
+    await selectOcr()
     document.querySelector<HTMLInputElement>('#pdfa-acknowledge')!.click()
     await tick()
     findButton('toolbar.pdfa.createSearchable').click()
