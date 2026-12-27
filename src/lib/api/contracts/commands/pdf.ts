@@ -417,8 +417,8 @@ export interface PdfApiCommandMap {
   }
   export_pdf_to_docx: {
     args: { docId: string; outputPath: string; includeHiddenText?: boolean } & (
-      | { ocrLanguage?: never; jobId?: never }
-      | { ocrLanguage: string; jobId: string }
+      | { ocrLanguage?: never; jobId?: never; recognizeMixedPages?: never }
+      | { ocrLanguage: string; jobId: string; recognizeMixedPages?: boolean }
     )
     result: PdfDocxExportResult
   }

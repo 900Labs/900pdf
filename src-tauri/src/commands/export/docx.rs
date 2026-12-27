@@ -38,7 +38,7 @@ use crate::pdf_engine::{
 use crate::utils::error::{AppError, AppResult};
 use crate::AppState;
 
-use layout::{Block, SourcePage};
+use layout::{Block, OcrInput, SourcePage};
 use package::{DocxPackage, ParagraphStyle};
 use pictures::{CandidatePage, PictureBudget, PreparationBudget};
 
@@ -52,6 +52,7 @@ const MAX_PARAGRAPHS: usize = 100_000;
 pub(super) struct OcrRequest<'a> {
     pub(super) language: &'a str,
     pub(super) job: &'a SearchablePdfJob<'a>,
+    pub(super) recognize_mixed_pages: bool,
 }
 
 pub(super) fn export(
@@ -100,6 +101,7 @@ pub(super) fn export(
         )));
     }
     let pages = source_pages(state, &handle, page_count, job)?;
+    let recognize_mixed_pages = ocr.is_some_and(|request| request.recognize_mixed_pages);
     let recognition = ocr
         .map(|request| {
             request.job.progress(0, page_count)?;
@@ -137,19 +139,36 @@ pub(super) fn export(
         if index != 0 {
             package.write_page_break()?;
         }
-        let layout = layout::extract(&handle, index as u16, page, include_hidden_text)?;
+        let mut layout = layout::extract(
+            &handle,
+            index as u16,
+            page,
+            include_hidden_text,
+            recognize_mixed_pages,
+        )?;
         excluded_hidden_text |= layout.excluded_hidden_text();
-        if layout.is_empty() {
-            let recognized = match &recognition {
-                Some((engine, job)) if layout.can_ocr()? => {
+        let recognized = if let Some((engine, job)) = &recognition {
+            match layout.ocr_input()? {
+                OcrInput::Scan => {
                     let paragraphs = engine.recognize_page(&handle, index as u32, job)?;
                     write_ocr_paragraphs(&mut package, &mut budget, paragraphs)?
                 }
+                OcrInput::Mixed => {
+                    let lines = engine.recognize_mixed_page(&handle, index as u32, job)?;
+                    let recognized = !lines.is_empty();
+                    layout.merge_ocr(lines);
+                    recognized
+                }
                 _ => false,
-            };
-            if recognized {
-                ocr_page_count += 1;
-            } else {
+            }
+        } else {
+            false
+        };
+        if recognized {
+            ocr_page_count += 1;
+        }
+        if layout.is_empty() {
+            if !recognized {
                 pages_without_text += 1;
                 package.write_paragraph("", ParagraphStyle::Body)?;
             }

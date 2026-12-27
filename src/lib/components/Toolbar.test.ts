@@ -2121,6 +2121,7 @@ describe('Toolbar Word export', () => {
     document.querySelector<HTMLInputElement>('#docx-include-hidden')!.click()
     await enableWordOcr()
     document.querySelector<HTMLInputElement>('input[aria-label="swe"]')!.click()
+    document.querySelector<HTMLInputElement>('#docx-mixed-pages')!.click()
     await tick()
     findButton('toolbar.export.docxSave').click()
     await flushPromises()
@@ -2130,6 +2131,7 @@ describe('Toolbar Word export', () => {
     reject({ kind: 'InvalidInput', message: 'Word export canceled.' })
     await flushPromises()
     expect(document.querySelector<HTMLInputElement>('#docx-include-hidden')?.checked).toBe(false)
+    expect(document.querySelector<HTMLInputElement>('#docx-mixed-pages')?.checked).toBe(false)
     expect(document.querySelector<HTMLInputElement>('input[aria-label="swe"]')?.checked).toBe(true)
     expect(document.querySelector('[role=alert]')?.textContent).toBe(
       'toolbar.export.docxOcrCanceled'
@@ -2287,6 +2289,60 @@ describe('Toolbar Word export', () => {
     await flushPromises()
     expect(document.querySelector('dialog')).toBeNull()
     expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('opts into mixed OCR independently of invisible text and resets after a canceled picker', async () => {
+    const component = await editor()
+    expect(document.querySelector('#docx-mixed-pages')).toBeNull()
+    await enableWordOcr()
+    const mixed = document.querySelector<HTMLInputElement>('#docx-mixed-pages')!
+    const hidden = document.querySelector<HTMLInputElement>('#docx-include-hidden')!
+    expect(mixed.checked).toBe(false)
+    document.querySelector<HTMLInputElement>('input[aria-label="eng"]')!.click()
+    mixed.click()
+    await tick()
+    saveDialogMock.mockResolvedValueOnce(null)
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    expect(mixed.checked).toBe(false)
+    expect(hidden.checked).toBe(false)
+    expect(pdfApiMocks.exportPdfToDocx).not.toHaveBeenCalled()
+    mixed.click()
+    await tick()
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    expect(pdfApiMocks.exportPdfToDocx).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      outputPath: 'copy.docx',
+      ocrLanguage: 'eng',
+      jobId: expect.any(String),
+      recognizeMixedPages: true,
+    })
+    await unmount(component)
+  })
+
+  it('clears mixed-page permission on OCR deselection and unsuccessful export', async () => {
+    pdfApiMocks.exportPdfToDocx.mockRejectedValueOnce(new Error('failure'))
+    const component = await editor()
+    await enableWordOcr()
+    document.querySelector<HTMLInputElement>('#docx-mixed-pages')!.click()
+    document.querySelector<HTMLInputElement>('#docx-ocr')!.click()
+    await tick()
+    await enableWordOcr()
+    const mixed = document.querySelector<HTMLInputElement>('#docx-mixed-pages')!
+    expect(mixed.checked).toBe(false)
+    document.querySelector<HTMLInputElement>('input[aria-label="eng"]')!.click()
+    mixed.click()
+    document.querySelector<HTMLInputElement>('#docx-include-hidden')!.click()
+    await tick()
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    expect(pdfApiMocks.exportPdfToDocx).toHaveBeenCalledWith(
+      expect.objectContaining({ includeHiddenText: true, recognizeMixedPages: true })
+    )
+    expect(mixed.checked).toBe(false)
+    expect(document.querySelector<HTMLInputElement>('#docx-include-hidden')?.checked).toBe(false)
     await unmount(component)
   })
 

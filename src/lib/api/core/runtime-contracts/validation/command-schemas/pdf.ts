@@ -703,8 +703,15 @@ export const PDF_COMMAND_SCHEMAS = {
       hasStrictShape(
         value,
         { docId: isString, outputPath: isString },
-        { includeHiddenText: isBoolean, ocrLanguage: isOcrLanguage, jobId: isUuid }
-      ) && (value.ocrLanguage === undefined) === (value.jobId === undefined),
+        {
+          includeHiddenText: isBoolean,
+          ocrLanguage: isOcrLanguage,
+          jobId: isUuid,
+          recognizeMixedPages: isBoolean,
+        }
+      ) &&
+      (value.ocrLanguage === undefined) === (value.jobId === undefined) &&
+      (value.recognizeMixedPages === undefined || value.ocrLanguage !== undefined),
     isPdfDocxExportResult
   ),
   inspect_pdf_signatures: schemaFor<'inspect_pdf_signatures'>(

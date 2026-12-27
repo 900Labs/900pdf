@@ -773,6 +773,46 @@ pub fn export_pdf_to_docx_with_ocr(
     ocr_language: String,
     job: &SearchablePdfJob<'_>,
 ) -> AppResult<DocxExportResult> {
+    export_pdf_to_docx_with_recognition(
+        state,
+        doc_id,
+        output_path,
+        include_hidden_text,
+        ocr_language,
+        job,
+        false,
+    )
+}
+
+/// Save an editable DOCX with offline recognition of scans, including mixed pages.
+pub fn export_pdf_to_docx_with_mixed_ocr(
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    output_path: String,
+    include_hidden_text: bool,
+    ocr_language: String,
+    job: &SearchablePdfJob<'_>,
+) -> AppResult<DocxExportResult> {
+    export_pdf_to_docx_with_recognition(
+        state,
+        doc_id,
+        output_path,
+        include_hidden_text,
+        ocr_language,
+        job,
+        true,
+    )
+}
+
+fn export_pdf_to_docx_with_recognition(
+    state: tauri::State<'_, AppState>,
+    doc_id: String,
+    output_path: String,
+    include_hidden_text: bool,
+    ocr_language: String,
+    job: &SearchablePdfJob<'_>,
+    recognize_mixed_pages: bool,
+) -> AppResult<DocxExportResult> {
     let result = (|| {
         job.check()?;
         validate_docx_ocr_language(&ocr_language)?;
@@ -784,6 +824,7 @@ pub fn export_pdf_to_docx_with_ocr(
             Some(docx::OcrRequest {
                 language: &ocr_language,
                 job,
+                recognize_mixed_pages,
             }),
         )
     })();
@@ -796,9 +837,10 @@ pub fn export_pdf_to_docx_with_ocr(
 fn docx_ocr_options(
     language: Option<String>,
     job_id: Option<String>,
+    recognize_mixed_pages: Option<bool>,
 ) -> AppResult<Option<(String, String)>> {
     match (language, job_id) {
-        (None, None) => Ok(None),
+        (None, None) if recognize_mixed_pages.is_none() => Ok(None),
         (Some(language), Some(job_id)) => {
             validate_docx_ocr_language(&language)?;
             if !uuid::Uuid::parse_str(&job_id)
@@ -876,19 +918,21 @@ pub(crate) mod ipc {
         include_hidden_text: Option<bool>,
         ocr_language: Option<String>,
         job_id: Option<String>,
+        recognize_mixed_pages: Option<bool>,
     ) -> AppResult<DocxExportResult> {
-        let ocr = super::docx_ocr_options(ocr_language, job_id)?;
+        let ocr = super::docx_ocr_options(ocr_language, job_id, recognize_mixed_pages)?;
         tauri::async_runtime::spawn_blocking(move || {
             let include_hidden_text = include_hidden_text.unwrap_or_default();
             if let Some((language, job_id)) = ocr {
                 let job = crate::commands::ocr::new_searchable_pdf_event_job(&app, &job_id)?;
-                super::export_pdf_to_docx_with_ocr(
+                super::export_pdf_to_docx_with_recognition(
                     app.state(),
                     doc_id,
                     output_path,
                     include_hidden_text,
                     language,
                     &job,
+                    recognize_mixed_pages.unwrap_or_default(),
                 )
             } else {
                 super::export_pdf_to_docx_with_options(
@@ -1821,15 +1865,19 @@ mod tests {
         use super::docx_ocr_options;
 
         const JOB: &str = "dbe29943-e83b-4183-be58-451b55c219fa";
-        assert!(docx_ocr_options(None, None).unwrap().is_none());
-        assert_eq!(
-            docx_ocr_options(Some("swe+eng".into()), Some(JOB.into())).unwrap(),
-            Some(("swe+eng".into(), JOB.into()))
-        );
-        assert!(docx_ocr_options(Some("eng".into()), None).is_err());
-        assert!(docx_ocr_options(None, Some(JOB.into())).is_err());
-        assert!(docx_ocr_options(Some("eng".into()), Some("invalid".into())).is_err());
-        assert!(docx_ocr_options(Some("eng++swe".into()), Some(JOB.into())).is_err());
+        assert!(docx_ocr_options(None, None, None).unwrap().is_none());
+        assert!(docx_ocr_options(None, None, Some(false)).is_err());
+        assert!(docx_ocr_options(None, None, Some(true)).is_err());
+        for mixed in [None, Some(false), Some(true)] {
+            assert_eq!(
+                docx_ocr_options(Some("swe+eng".into()), Some(JOB.into()), mixed).unwrap(),
+                Some(("swe+eng".into(), JOB.into()))
+            );
+            assert!(docx_ocr_options(Some("eng".into()), None, mixed).is_err());
+            assert!(docx_ocr_options(None, Some(JOB.into()), mixed).is_err());
+            assert!(docx_ocr_options(Some("eng".into()), Some("invalid".into()), mixed).is_err());
+            assert!(docx_ocr_options(Some("eng++swe".into()), Some(JOB.into()), mixed).is_err());
+        }
     }
 
     #[test]

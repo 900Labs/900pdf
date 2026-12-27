@@ -3,6 +3,9 @@ use crate::pdfa::ocr_languages::{write_print_layout, write_scanned_fixture, DISP
 use ninehundredpdf_lib::commands::ocr::SearchablePdfJob;
 use std::cell::RefCell;
 
+#[path = "scan_ocr/mixed.rs"]
+mod mixed;
+
 const LANGUAGE: &str = "swe+eng";
 const MISSING: &str = "swe+zzzz_900pdf_fixture";
 const VISIBLE: &str = "SEARCHABLE RECORD";
@@ -42,7 +45,7 @@ fn native_docx_recognizes_scans_without_an_intermediate_pdf() {
         check_completed(&state, &id, &dir);
         check_late_redaction(&state, &id, &dir);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        check_writer(&dir);
+        check_writer(&dir, None);
     }
     assert!(fs::read(&source).unwrap() == original);
     file::close_document(state, id).unwrap();
@@ -300,7 +303,7 @@ fn write_source(state: &tauri::State<'_, AppState>, dir: &Path, source: &Path) {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn check_writer(dir: &Path) {
+fn check_writer(dir: &Path, mode: Option<&str>) {
     if std::env::var("NINEHUNDREDPDF_CHECK_OUTPUTS").as_deref() != Ok("1") {
         return;
     }
@@ -310,6 +313,7 @@ fn check_writer(dir: &Path) {
         .arg("-B")
         .arg(checker)
         .arg(dir)
+        .args(mode)
         .output()
         .unwrap();
     assert!(
