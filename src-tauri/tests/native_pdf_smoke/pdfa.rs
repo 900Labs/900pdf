@@ -6,6 +6,8 @@ use ninehundredpdf_lib::commands::pdfa::{check_pdfa, export_pdfa, export_pdfa_wi
 pub(super) mod ocr_languages;
 #[path = "pdfa/preserve.rs"]
 mod preserve;
+#[path = "pdfa/rotated_text.rs"]
+mod rotated_text;
 #[path = "pdfa/standard_fonts.rs"]
 mod standard_fonts;
 

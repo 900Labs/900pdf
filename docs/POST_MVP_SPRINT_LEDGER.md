@@ -1213,6 +1213,9 @@ test command with `TMPDIR="$PWD/.tmp"`.
   consent again if the selection changes. Exercise English, Swedish and
   bilingual scans offline. Missing models must leave no new file.
 
+- With OCR off, exercise upright text on offset crops at all four quarter
+  turns. Compare words, highlight positions and pixels with PDFium and
+  Poppler. Check refusal of clipped, sideways and ambiguous lines.
 - For eligible digital text, verify the visible characters and reconstruct
   their positions over the same page image used for image-only export.
   Require the reopened text check and veraPDF before publication.
