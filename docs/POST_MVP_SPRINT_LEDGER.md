@@ -1153,6 +1153,15 @@ test command with `TMPDIR="$PWD/.tmp"`.
 - The native tests cover review data, output conflicts and TIFF decoding. The
   browser tests exercise the menus and cancellation with simulated file dialogs.
 
+### Text and table exports
+
+- Use visible, invisible and out-of-crop markers in TXT, RTF, HTML, XML
+  and table CSV. Check both choices and confirm search still finds the
+  OCR layer when the export excludes it.
+- Recheck the option after switching tabs, cancelling, adding a new job
+  and loading a preset. Run old CLI plans and test explicit inclusion on
+  one job alongside a default job. Check existing files after failures.
+
 ### Editable Word copies
 
 - Exclude invisible text by default. Offer a separate choice for each

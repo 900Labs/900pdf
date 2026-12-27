@@ -281,6 +281,10 @@
       "docxMissingText": "Páginas sin texto exportado: {count}. Para capas OCR existentes, activa el texto invisible al exportar de nuevo. Si no existen, ejecuta OCR primero y actívalo después.",
       "docxNoText": "No se encontró texto exportable incluso con capas invisibles. Ejecuta OCR, selecciona la opción y vuelve a intentar.",
       "docxIncludeHidden": "Incluir capas de texto invisible existentes (como OCR)",
+      "invisibleTextWarning": "Las capas de texto invisible se omiten de forma predeterminada. El filtrado no es una censura segura. Se puede exportar otro contenido oculto.",
+      "invisibleTextHelp": "El texto invisible puede revelar contenido privado que no se ve en la página. Revisa la exportación antes de compartirla.",
+      "textSourceChanged": "El documento cambió. Abre de nuevo la exportación.",
+      "textExportFailed": "No se pudo exportar. Comprueba el origen y el destino y vuelve a intentar.",
       "docxIncludeHiddenHelp": "Las capas de texto invisible pueden revelar contenido privado que no se ve en la página. Revisa la copia de Word antes de compartirla. También se puede exportar otro contenido oculto.",
       "docxNoTextExcluded": "No se encontró texto exportable sin las capas invisibles. Para incluir una capa OCR invisible existente, selecciona la opción anterior y vuelve a intentar. O ejecuta OCR primero y después selecciona la opción.",
       "docxFailed": "No se pudo guardar la copia de Word.",
@@ -782,6 +786,7 @@
     }
   },
   "batch": {
+    "invisiblePresetReset": "Los ajustes cargados comienzan con el texto invisible desactivado. Revisa cada tarea.",
     "title": "Cola de lotes",
     "ariaLabel": "Cola de lotes",
     "summary": "{succeeded} completadas · {failed} fallidas · {pending} pendientes",

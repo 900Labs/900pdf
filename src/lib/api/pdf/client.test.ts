@@ -72,6 +72,33 @@ describe('pdf API command client', () => {
     })
   })
 
+  it.each([undefined, true, false])(
+    'forwards or omits hidden text in text and table exports: %s',
+    async includeHiddenText => {
+      const runner = vi.fn(async () => null)
+      const client = createPdfApiClient(runner as ApiCommandRunner)
+      const flags = includeHiddenText === undefined ? {} : { includeHiddenText }
+      const text = { docId: 'doc-1', outputPath: 'copy.txt' }
+      const formatted = { docId: 'doc-1', format: 'html', outputPath: 'copy.html' } as const
+      const tables = { docId: 'doc-1', pageIndices: [0, 2], outputPath: 'copy.csv' }
+
+      await client.exportText(text.docId, text.outputPath, includeHiddenText)
+      await client.exportTextAsFormat(
+        formatted.docId,
+        formatted.format,
+        formatted.outputPath,
+        includeHiddenText
+      )
+      await client.exportTablesToCsv({ ...tables, includeHiddenText })
+
+      expect(runner.mock.calls).toStrictEqual([
+        ['export_text', { ...text, ...flags }],
+        ['export_text_as_format', { ...formatted, ...flags }],
+        ['export_tables_to_csv', { ...tables, ...flags }],
+      ])
+    }
+  )
+
   it('inspects signatures with only the requested document ID', async () => {
     const result = {
       status: 'checked',

@@ -3,6 +3,7 @@
   import PageEditor, { type PageEditorMode } from './toolbar/PageEditor.svelte'
   import SearchablePdf from './toolbar/SearchablePdf.svelte'
   import WordExport from './toolbar/WordExport.svelte'
+  import TextExport, { type TextExportMode } from './toolbar/TextExport.svelte'
   import PdfaDialog from './toolbar/PdfaDialog.svelte'
   import SignatureCheck from './toolbar/SignatureCheck.svelte'
   import PasswordCopy, { type PasswordMode } from './toolbar/PasswordCopy.svelte'
@@ -29,8 +30,6 @@
     convertTextLikeFileToPdf as runConvertTextLikeFileToPdf,
     exportCurrentPageAsImage as runExportCurrentPageAsImage,
     exportDocumentImageBatch as runExportDocumentImageBatch,
-    exportDocumentTablesCsv as runExportDocumentTablesCsv,
-    exportDocumentTextFormat as runExportDocumentTextFormat,
     optimizeCurrentPdfLossless as runOptimizeCurrentPdfLossless,
     parsePrintPageRanges,
     printDocument,
@@ -65,7 +64,6 @@
     PdfBatesNumberingOptions,
     PdfHeaderFooterOptions,
     PdfRedactionSearchKind,
-    PdfTextExportFormat,
     PdfTextPdfInputFormat,
   } from '$lib/api/pdf/index.js'
   import {
@@ -168,7 +166,8 @@
   let pendingOverlayPlacements = $state(0)
   let isOcrRunning = $state<boolean>(false)
   let copyDialog = $state.raw<{
-    mode: 'ocr' | 'docx' | 'pdfa' | 'signatureCheck' | PasswordMode | PageEditorMode
+    mode: 'ocr' | 'docx' | 'pdfa' | 'signatureCheck' | 'textExport' | PasswordMode | PageEditorMode
+    textFormat?: TextExportMode
     source: Pick<OpenDocument, 'docId' | 'fileName' | 'filePath' | 'pageCount' | 'currentPage'>
     opener: HTMLButtonElement | null
   } | null>(null)
@@ -237,16 +236,8 @@
     await runExportCurrentPageAsImage(createToolbarActionContext(), imageOutputFormat)
   }
 
-  async function exportDocumentText(format: PdfTextExportFormat): Promise<void> {
-    await runExportDocumentTextFormat(createToolbarActionContext(), format)
-  }
-
   async function exportDocumentImageBatch(): Promise<void> {
     await runExportDocumentImageBatch(createToolbarActionContext(), imageOutputFormat)
-  }
-
-  async function exportDocumentTablesCsv(): Promise<void> {
-    await runExportDocumentTablesCsv(createToolbarActionContext())
   }
 
   async function optimizeCurrentPdfLossless(): Promise<void> {
@@ -1083,7 +1074,7 @@
   }
 
   function isPageEditorMode(
-    mode: 'ocr' | 'docx' | 'pdfa' | 'signatureCheck' | PasswordMode | PageEditorMode
+    mode: 'ocr' | 'docx' | 'pdfa' | 'signatureCheck' | 'textExport' | PasswordMode | PageEditorMode
   ): mode is PageEditorMode {
     return (
       mode === 'add' ||
@@ -1099,14 +1090,16 @@
 
   function openCopyDialog(
     event: MouseEvent,
-    mode: 'ocr' | 'docx' | 'pdfa' | 'signatureCheck' | PasswordMode | PageEditorMode
+    mode: 'ocr' | 'docx' | 'pdfa' | 'signatureCheck' | 'textExport' | PasswordMode | PageEditorMode,
+    textFormat?: TextExportMode
   ): void {
     const active = documentStore.activeDocument
     if (
       !active ||
       isOcrRunning ||
       copyDialog ||
-      ((mode === 'docx' || mode === 'pdfa' || mode === 'signatureCheck') && isExporting)
+      ((mode === 'docx' || mode === 'pdfa' || mode === 'signatureCheck' || mode === 'textExport') &&
+        isExporting)
     )
       return
     if (isPageEditorMode(mode)) {
@@ -1116,6 +1109,7 @@
     const { docId, fileName, filePath } = active
     copyDialog = {
       mode,
+      textFormat,
       source: {
         docId,
         fileName,
@@ -1659,36 +1653,41 @@
           </button>
           <button
             class="menu-action"
-            onclick={() => exportDocumentText('txt')}
-            disabled={!hasDoc || isExporting}
+            aria-haspopup="dialog"
+            onclick={event => openCopyDialog(event, 'textExport', 'txt')}
+            disabled={!hasDoc || isExporting || isOcrRunning || !!copyDialog}
           >
             {t('toolbar.export.txt')}
           </button>
           <button
             class="menu-action"
-            onclick={() => exportDocumentText('rtf')}
-            disabled={!hasDoc || isExporting}
+            aria-haspopup="dialog"
+            onclick={event => openCopyDialog(event, 'textExport', 'rtf')}
+            disabled={!hasDoc || isExporting || isOcrRunning || !!copyDialog}
           >
             {t('toolbar.export.rtf')}
           </button>
           <button
             class="menu-action"
-            onclick={() => exportDocumentText('html')}
-            disabled={!hasDoc || isExporting}
+            aria-haspopup="dialog"
+            onclick={event => openCopyDialog(event, 'textExport', 'html')}
+            disabled={!hasDoc || isExporting || isOcrRunning || !!copyDialog}
           >
             {t('toolbar.export.htmlText')}
           </button>
           <button
             class="menu-action"
-            onclick={() => exportDocumentText('xml')}
-            disabled={!hasDoc || isExporting}
+            aria-haspopup="dialog"
+            onclick={event => openCopyDialog(event, 'textExport', 'xml')}
+            disabled={!hasDoc || isExporting || isOcrRunning || !!copyDialog}
           >
             {t('toolbar.export.xml')}
           </button>
           <button
             class="menu-action"
-            onclick={exportDocumentTablesCsv}
-            disabled={!hasDoc || isExporting}
+            aria-haspopup="dialog"
+            onclick={event => openCopyDialog(event, 'textExport', 'csv')}
+            disabled={!hasDoc || isExporting || isOcrRunning || !!copyDialog}
           >
             {t('toolbar.export.csvTables')}
           </button>
@@ -1921,6 +1920,14 @@
   />
 {:else if copyDialog?.mode === 'pdfa'}
   <PdfaDialog
+    source={copyDialog.source}
+    opener={copyDialog.opener}
+    onclose={() => (copyDialog = null)}
+    onBusyChange={busy => (isExporting = busy)}
+  />
+{:else if copyDialog?.mode === 'textExport' && copyDialog.textFormat}
+  <TextExport
+    mode={copyDialog.textFormat}
     source={copyDialog.source}
     opener={copyDialog.opener}
     onclose={() => (copyDialog = null)}

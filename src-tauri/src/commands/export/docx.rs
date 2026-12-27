@@ -1,5 +1,5 @@
 //! Export selectable PDF text, simple tables, and isolated pictures to Word.
-mod display;
+pub(super) mod display;
 mod layout;
 mod package;
 mod pictures;
@@ -12,6 +12,7 @@ use std::sync::Mutex;
 
 use lopdf::Document;
 
+use super::text_layer::{invalid_geometry, no_text_reason};
 use super::{DocxExportResult, ExportStaging};
 use crate::commands::annotation_export::{page_rotation, visible_page_box};
 use crate::commands::file::get_open_document;
@@ -149,15 +150,10 @@ pub(super) fn export(
         }
     }
     if pages_without_text == page_count {
-        let reason = if excluded_hidden_text {
-            "No selectable text was found with invisible layers excluded. To include an existing layer, select Include existing invisible text layers and try again."
-        } else {
-            "No selectable text was found inside the visible pages."
-        };
         return Ok(DocxExportResult {
             output_path: None,
             supported: false,
-            reason: reason.into(),
+            reason: no_text_reason(excluded_hidden_text).into(),
             page_count,
             pages_without_text,
             picture_count: 0,
@@ -304,10 +300,6 @@ fn encrypted() -> AppError {
 
 fn source_size_error() -> AppError {
     AppError::InvalidInput("Editable DOCX export supports source PDFs up to 256 MiB.".into())
-}
-
-fn invalid_geometry() -> AppError {
-    AppError::PdfEngine("Could not determine which text is inside the visible PDF page.".into())
 }
 
 #[cfg(test)]

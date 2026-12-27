@@ -30,6 +30,14 @@ For a scan with a selectable header or page number, choose **Recognize scans on 
 
 Watch the page counter while the copy is prepared. Choose **Cancel** to stop before the new file is put in place. If cancellation succeeds, an existing destination stays intact. The original PDF still needs to fit in memory. Review the result before relying on it. Recognition can misread words, and no copy is written if OCR finds no new text. Use an unencrypted PDF and apply any pending redactions first.
 
+### Exporting text and tables
+
+TXT, RTF, HTML, XML and table CSV exports skip invisible text layers by default. To export words recognized on a searchable scan, choose to include invisible text for that export. This can include other invisible text too. You can still search the PDF without changing this setting.
+
+When no eligible text remains, the export stops and leaves the destination untouched. This also applies to blank or image-only documents. For a scan without a text layer, [create a searchable PDF](./docs/OCR.md) first. A page with eligible text and no detected tables can still produce a CSV with just a header.
+
+The filter cannot remove sensitive information reliably. For example, text behind a picture or a white rectangle can still appear in the export. [Apply redactions](#redaction-limits) first and check the exported file before sharing it.
+
 ### Exporting an editable Word document
 
 Choose **Export → Word document (.docx)** and save to a new file. 900PDF turns selectable text into editable paragraphs, estimates headings and inserts page breaks. 900PDF uses the displayed page orientation, including quarter-turn rotations and crops. Column and table detection works when the text appears upright and reads left to right in Latin, Greek or Cyrillic script.
@@ -169,6 +177,10 @@ Administrators can restrict file locations and OCR with a local [admin policy](.
 ## Batch processing
 
 Queue merges, splits, lossless optimization, page images, text or CSV exports, OCR and redaction. Select **TIFF** under **Export → Image format** or in the batch queue for a lossless image per page. The command-line `exportImages` job accepts `tiff` and `tif`. Save a preset to repeat a workflow. Later jobs can read earlier outputs. Give each job a distinct output path.
+
+Set the invisible text option separately for each text or table CSV job. Loading a desktop preset or retrying after a failure or stop leaves this option off. Check old workflows that depend on a scan’s existing OCR layer.
+
+In a command-line plan, add `"includeHiddenText": true` inside the `operation` of an `exportText` or `exportTables` job to include the layer. Omitting the option excludes it, including in older plans. A saved plan containing `true` includes the layer each time you run it.
 
 With the desktop executable on your path, run `ninehundredpdf batch --plan plan.json --json`. This example exports selectable text. Replace the sample paths with absolute paths on your computer and use an unused output name.
 

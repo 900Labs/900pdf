@@ -4085,3 +4085,177 @@ describe('Toolbar digital signature inspection', () => {
     await unmount(component)
   })
 })
+
+describe('Toolbar text and table exports', () => {
+  const formats = [
+    { label: 'toolbar.export.txt', mode: 'txt' },
+    { label: 'toolbar.export.rtf', mode: 'rtf' },
+    { label: 'toolbar.export.htmlText', mode: 'html' },
+    { label: 'toolbar.export.xml', mode: 'xml' },
+    { label: 'toolbar.export.csvTables', mode: 'csv' },
+  ] as const
+  beforeEach(() => {
+    Object.assign(documentStoreMock.activeDocument, { filePath: 'source.pdf' })
+    pdfApiMocks.exportText.mockReset().mockImplementation(async (_id: string, path: string) => path)
+    pdfApiMocks.exportTextAsFormat
+      .mockReset()
+      .mockImplementation(async (_id: string, _format: string, path: string) => path)
+    pdfApiMocks.exportTablesToCsv
+      .mockReset()
+      .mockImplementation(async (request: { outputPath: string }) => ({
+        outputPath: request.outputPath,
+      }))
+  })
+  it.each(formats)('exports $mode with fresh per-export permission', async ({ label, mode }) => {
+    saveDialogMock.mockResolvedValue(`copy.${mode}`)
+    const component = mountToolbar()
+    findButton(label).click()
+    await tick()
+    let checkbox = document.querySelector<HTMLInputElement>('#text-export-hidden')!
+    expect(checkbox.checked).toBe(false)
+    expect(checkbox.getAttribute('aria-describedby')).toBe('text-export-hidden-help')
+    expect(document.querySelector('dialog')?.textContent).toContain(
+      'toolbar.export.invisibleTextWarning'
+    )
+    findButton('security.saveCopy').click()
+    await flushPromises()
+    if (mode === 'txt') expect(pdfApiMocks.exportText).toHaveBeenLastCalledWith('doc-1', 'copy.txt')
+    else if (mode === 'csv')
+      expect(pdfApiMocks.exportTablesToCsv).toHaveBeenLastCalledWith({
+        docId: 'doc-1',
+        pageIndices: null,
+        outputPath: 'copy.csv',
+      })
+    else
+      expect(pdfApiMocks.exportTextAsFormat).toHaveBeenLastCalledWith('doc-1', mode, `copy.${mode}`)
+    findButton(label).click()
+    await tick()
+    checkbox = document.querySelector<HTMLInputElement>('#text-export-hidden')!
+    expect(checkbox.checked).toBe(false)
+    checkbox.click()
+    await tick()
+    findButton('security.saveCopy').click()
+    await flushPromises()
+    if (mode === 'txt')
+      expect(pdfApiMocks.exportText).toHaveBeenLastCalledWith('doc-1', 'copy.txt', true)
+    else if (mode === 'csv')
+      expect(pdfApiMocks.exportTablesToCsv).toHaveBeenLastCalledWith({
+        docId: 'doc-1',
+        pageIndices: null,
+        outputPath: 'copy.csv',
+        includeHiddenText: true,
+      })
+    else
+      expect(pdfApiMocks.exportTextAsFormat).toHaveBeenLastCalledWith(
+        'doc-1',
+        mode,
+        `copy.${mode}`,
+        true
+      )
+    await unmount(component)
+  })
+  it('resets the selection after canceled picker and failed attempt', async () => {
+    const component = mountToolbar()
+    findButton('toolbar.export.txt').click()
+    await tick()
+    const checkbox = document.querySelector<HTMLInputElement>('#text-export-hidden')!
+    checkbox.click()
+    saveDialogMock.mockResolvedValueOnce(null)
+    findButton('security.saveCopy').click()
+    await flushPromises()
+    expect(checkbox.checked).toBe(false)
+    expect(pdfApiMocks.exportText).not.toHaveBeenCalled()
+    checkbox.click()
+    saveDialogMock.mockResolvedValueOnce('copy.txt')
+    pdfApiMocks.exportText.mockRejectedValueOnce(new Error('synthetic private detail'))
+    findButton('security.saveCopy').click()
+    await flushPromises()
+    expect(checkbox.checked).toBe(false)
+    expect(document.querySelector('[role=alert]')?.textContent).toBe(
+      'toolbar.export.textExportFailed'
+    )
+    checkbox.click()
+    await tick()
+    expect(document.querySelector('[role=alert]')).toBeNull()
+    await unmount(component)
+  })
+
+  it.each([
+    {
+      include: false,
+      message:
+        'No selectable text was found with invisible layers excluded. To include an existing layer, select Include existing invisible text layers and try again.',
+      expected: 'toolbar.export.docxNoTextExcluded',
+    },
+    {
+      include: true,
+      message: 'No selectable text was found inside the visible pages.',
+      expected: 'toolbar.export.docxNoText',
+    },
+  ])(
+    'shows localized recovery for known empty-text refusal',
+    async ({ include, message, expected }) => {
+      const component = mountToolbar()
+      findButton('toolbar.export.txt').click()
+      await tick()
+      const checkbox = document.querySelector<HTMLInputElement>('#text-export-hidden')!
+      if (include) {
+        checkbox.click()
+        await tick()
+      }
+      saveDialogMock.mockResolvedValueOnce('copy.txt')
+      pdfApiMocks.exportText.mockRejectedValueOnce({ kind: 'InvalidInput', message })
+      findButton('security.saveCopy').click()
+      await flushPromises()
+      expect(document.querySelector('[role=alert]')?.textContent).toBe(expected)
+      expect(checkbox.checked).toBe(false)
+      await unmount(component)
+    }
+  )
+  it('does not export if the tab switches during the picker', async () => {
+    let notify!: (id: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return () => {}
+    })
+    let finish!: (value: string | null) => void
+    saveDialogMock.mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+    const component = mountToolbar()
+    findButton('toolbar.export.txt').click()
+    await tick()
+    document.querySelector<HTMLInputElement>('#text-export-hidden')!.click()
+    findButton('security.saveCopy').click()
+    await flushPromises()
+    notify('doc-2')
+    notify('doc-1')
+    finish('copy.txt')
+    await flushPromises()
+    expect(pdfApiMocks.exportText).not.toHaveBeenCalled()
+    expect(toastStoreMock.toastError).toHaveBeenCalledWith('toolbar.export.textSourceChanged')
+    await unmount(component)
+  })
+  it('warns of uncertain publication if the source changes after export starts', async () => {
+    let notify!: (id: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return () => {}
+    })
+    let finish!: (value: string) => void
+    pdfApiMocks.exportText.mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+    saveDialogMock.mockResolvedValueOnce('copy.txt')
+    const component = mountToolbar()
+    findButton('toolbar.export.txt').click()
+    await tick()
+    document.querySelector<HTMLInputElement>('#text-export-hidden')!.click()
+    findButton('security.saveCopy').click()
+    await flushPromises()
+    notify('doc-2')
+    expect(toastStoreMock.toastError).toHaveBeenCalledWith('toolbar.pdfa.copyUnknown')
+    finish('copy.txt')
+    await flushPromises()
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+})

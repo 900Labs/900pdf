@@ -61,6 +61,8 @@ mod rotated_overlays;
 mod searchable_ocr;
 #[path = "native_pdf_smoke/signature_check.rs"]
 mod signature_check;
+#[path = "native_pdf_smoke/text_exports.rs"]
+mod text_exports;
 #[path = "native_pdf_smoke/unicode_boxes.rs"]
 mod unicode_boxes;
 #[path = "native_pdf_smoke/unicode_direct.rs"]
@@ -996,6 +998,7 @@ fn run_batch_smoke(
                     input_path: path_string(&smoke_pdf_fixture_path()),
                     format: Some("txt".to_string()),
                     output_path: path_string(&text_path),
+                    include_hidden_text: None,
                 },
             },
         ],

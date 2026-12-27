@@ -310,9 +310,9 @@ pub fn run() {
             // Export
             commands::export::export_page_as_image,
             commands::export::export_pages_as_image_batch,
-            commands::export::export_text,
-            commands::export::export_text_as_format,
-            commands::export::export_tables_to_csv,
+            commands::export::ipc::export_text,
+            commands::export::ipc::export_text_as_format,
+            commands::export::ipc::export_tables_to_csv,
             commands::export::convert_images_to_pdf,
             commands::export::convert_text_file_to_pdf,
             commands::export::optimize_pdf_lossless,

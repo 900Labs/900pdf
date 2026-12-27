@@ -39,62 +39,24 @@ impl DisplayedPage {
         size: [f32; 2],
         matrix: PdfMatrix,
     ) -> AppResult<Self> {
-        let [width, height] = size;
-        let axes = [matrix.a(), matrix.b(), matrix.c(), matrix.d()];
-        let expected = match rotation {
-            0 => [width, 0., 0., height],
-            90 => [0., width, -height, 0.],
-            180 => [-width, 0., 0., -height],
-            270 => [0., -width, height, 0.],
-            _ => return Err(invalid_geometry()),
-        };
-        if rotation != renderer_rotation
-            || !size
-                .into_iter()
-                .all(|length| length.is_finite() && length > 0.)
-            || !axes
-                .into_iter()
-                .chain([matrix.e(), matrix.f()])
-                .all(f32::is_finite)
-            || !valid_rect(crop)
-        {
+        if rotation != renderer_rotation || !valid_rect(crop) {
             return Err(invalid_geometry());
         }
-
-        // The intersection below is rectangular only for the expected
-        // quarter-turn basis. A skewed viewport could otherwise admit text
-        // from corners outside the actual visible page.
-        if !axes.into_iter().zip(expected).all(|(actual, expected)| {
-            if expected == 0. {
-                actual == 0.
-            } else {
-                actual != 0. && actual.is_sign_positive() == expected.is_sign_positive()
-            }
-        }) {
-            return Err(invalid_geometry());
-        }
-
-        let renderer_box = PdfRect::new_from_values(0., 0., 1., 1.).transform(matrix);
-        let renderer_raw = [
-            renderer_box.left().value,
-            renderer_box.bottom().value,
-            renderer_box.right().value,
-            renderer_box.top().value,
-        ];
+        let (renderer_raw, matches_size) = renderer_viewport(rotation, size, matrix)?;
         let visible_raw = [
             crop[0].max(renderer_raw[0]),
             crop[1].max(renderer_raw[1]),
             crop[2].min(renderer_raw[2]),
             crop[3].min(renderer_raw[3]),
         ];
-        if !valid_rect(renderer_raw) || !valid_rect(visible_raw) {
+        if !valid_rect(visible_raw) {
             return Err(invalid_geometry());
         }
-        let positioned = crop
-            .into_iter()
-            .zip(renderer_raw)
-            .chain(axes.into_iter().zip(expected))
-            .all(|(source, renderer)| (source - renderer).abs() <= GEOMETRY_TOLERANCE);
+        let positioned = matches_size
+            && crop
+                .into_iter()
+                .zip(renderer_raw)
+                .all(|(source, renderer)| (source - renderer).abs() <= GEOMETRY_TOLERANCE);
         Ok(Self {
             visible_raw,
             renderer_raw,
@@ -151,6 +113,68 @@ impl DisplayedPage {
         let [x, y] = self.raw_to_display_vector([cos, -sin]);
         y.atan2(x)
     }
+}
+
+/// A raw-axis crop for filtering PDFium glyphs in the displayed viewport.
+pub(in crate::commands::export) fn renderer_crop(geometry: PageGeometry) -> AppResult<[f32; 4]> {
+    renderer_viewport(
+        geometry.rotation,
+        [geometry.width, geometry.height],
+        geometry.image_matrix,
+    )
+    .map(|(crop, _)| crop)
+}
+
+fn renderer_viewport(
+    rotation: u16,
+    size: [f32; 2],
+    matrix: PdfMatrix,
+) -> AppResult<([f32; 4], bool)> {
+    let [width, height] = size;
+    let axes = [matrix.a(), matrix.b(), matrix.c(), matrix.d()];
+    let expected = match rotation {
+        0 => [width, 0., 0., height],
+        90 => [0., width, -height, 0.],
+        180 => [-width, 0., 0., -height],
+        270 => [0., -width, height, 0.],
+        _ => return Err(invalid_geometry()),
+    };
+    if !size
+        .into_iter()
+        .all(|length| length.is_finite() && length > 0.)
+        || !axes
+            .into_iter()
+            .chain([matrix.e(), matrix.f()])
+            .all(f32::is_finite)
+    {
+        return Err(invalid_geometry());
+    }
+    // A skewed viewport cannot be safely represented by its bounding box:
+    // doing so would admit text outside the visible page at the corners.
+    if !axes.into_iter().zip(expected).all(|(actual, expected)| {
+        if expected == 0. {
+            actual == 0.
+        } else {
+            actual != 0. && actual.is_sign_positive() == expected.is_sign_positive()
+        }
+    }) {
+        return Err(invalid_geometry());
+    }
+    let rect = PdfRect::new_from_values(0., 0., 1., 1.).transform(matrix);
+    let bounds = [
+        rect.left().value,
+        rect.bottom().value,
+        rect.right().value,
+        rect.top().value,
+    ];
+    if !valid_rect(bounds) {
+        return Err(invalid_geometry());
+    }
+    let matches_size = axes
+        .into_iter()
+        .zip(expected)
+        .all(|(actual, expected)| (actual - expected).abs() <= GEOMETRY_TOLERANCE);
+    Ok((bounds, matches_size))
 }
 
 fn valid_rect([left, bottom, right, top]: [f32; 4]) -> bool {

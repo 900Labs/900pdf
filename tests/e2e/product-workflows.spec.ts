@@ -38,6 +38,9 @@ async function openSample(
       const docxOutcomes = Array.isArray(results.workflowDocxOutcomes)
         ? [...results.workflowDocxOutcomes]
         : null
+      const textOutcomes = Array.isArray(results.workflowTextOutcomes)
+        ? [...results.workflowTextOutcomes]
+        : null
       const signatureOutcomes = Array.isArray(results.workflowSignatureOutcomes)
         ? [...results.workflowSignatureOutcomes]
         : null
@@ -140,6 +143,19 @@ async function openSample(
               if (outcome === 'reject') throw new Error('Synthetic export failure')
               return outcome
             }
+            if (command === 'run_batch_job' && results.workflowBatchFailure) {
+              throw new Error('Synthetic batch failure')
+            }
+            if (command === 'export_text' && textOutcomes) {
+              const outcome = textOutcomes.shift()
+              if (outcome === 'empty')
+                throw {
+                  kind: 'InvalidInput',
+                  message:
+                    'No selectable text was found with invisible layers excluded. To include an existing layer, select Include existing invisible text layers and try again.',
+                }
+              return outcome
+            }
             if (command === 'inspect_pdf_signatures' && results.workflowPendingSignatureCheck) {
               return new Promise(resolve => {
                 finishSignatureCheck = resolve
@@ -185,8 +201,8 @@ async function openSample(
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 15,
-                  pdfContractVersion: 16,
+                  commandContractVersion: 16,
+                  pdfContractVersion: 17,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
@@ -455,6 +471,49 @@ test('exports all pages as TIFF through the batch menu', async ({ page }) => {
       },
     ])
   await expect(page.getByText('Exported 1 page image.', { exact: true })).toBeVisible()
+})
+
+test('compact batch queue keeps invisible-text consent per job and retry', async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 450 })
+  await openSample(page, null, {
+    workflowSavePaths: ['first.txt', 'second.csv'],
+    workflowBatchFailure: true,
+  })
+  await page.getByRole('button', { name: 'Pages', exact: true }).hover()
+  await page.getByRole('button', { name: 'Batch Queue', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Batch queue' })
+  await dialog.getByRole('button', { name: 'Text', exact: true }).click()
+  const first = dialog.getByRole('checkbox', {
+    name: /Include existing invisible text layers.*first\.txt/,
+  })
+  await expect(first).not.toBeChecked()
+  await first.check()
+  await dialog.getByRole('button', { name: 'Tables', exact: true }).click()
+  const second = dialog.getByRole('checkbox', {
+    name: /Include existing invisible text layers.*second\.csv/,
+  })
+  await expect(second).not.toBeChecked()
+  await expect(first).toBeChecked()
+  await dialog.getByRole('button', { name: 'Run Queue' }).click()
+  await expect.poll(() => calls(page, 'run_batch_job')).toHaveLength(2)
+  const initial = await calls(page, 'run_batch_job')
+  expect(initial?.[0]).toMatchObject({
+    job: { operation: { kind: 'exportText', includeHiddenText: true } },
+  })
+  expect((initial?.[1].job as { operation: object }).operation).not.toHaveProperty(
+    'includeHiddenText'
+  )
+  await expect(first).not.toBeChecked()
+  await expect(second).not.toBeChecked()
+  await dialog.getByRole('button', { name: 'Run Queue' }).click()
+  await expect.poll(() => calls(page, 'run_batch_job')).toHaveLength(4)
+  const retry = await calls(page, 'run_batch_job')
+  expect((retry?.[2].job as { operation: object }).operation).not.toHaveProperty(
+    'includeHiddenText'
+  )
+  expect((retry?.[3].job as { operation: object }).operation).not.toHaveProperty(
+    'includeHiddenText'
+  )
 })
 
 test.afterEach(async ({ page }) => {
@@ -2436,4 +2495,124 @@ test('queues visible-coordinate object edits across cropped pages at all four ro
       },
     ])
   await expect(dialog).toHaveCount(0)
+})
+
+for (const { label, mode, command } of [
+  { label: 'TXT', mode: 'txt', command: 'export_text' },
+  { label: 'RTF', mode: 'rtf', command: 'export_text_as_format' },
+  { label: 'HTML text', mode: 'html', command: 'export_text_as_format' },
+  { label: 'XML', mode: 'xml', command: 'export_text_as_format' },
+  { label: 'CSV tables (best effort)', mode: 'csv', command: 'export_tables_to_csv' },
+]) {
+  test(`${mode} export requires fresh permission for invisible text`, async ({ page }) => {
+    const outputPath = `copy.${mode}`
+    const result =
+      mode === 'csv'
+        ? {
+            outputPath,
+            pageCount: 1,
+            tableCount: 1,
+            rowCount: 1,
+            bestEffort: true,
+            heuristic: 'synthetic',
+          }
+        : outputPath
+    await openSample(page, outputPath, { [command]: result })
+    const open = async () => {
+      await page.getByRole('button', { name: 'Export', exact: true }).hover()
+      await page.getByRole('button', { name: label, exact: true }).click()
+      return page.getByRole('dialog', { name: label })
+    }
+    let dialog = await open()
+    await expect(dialog).toContainText('Filtering is not redaction.')
+    const option = dialog.getByRole('checkbox', {
+      name: 'Include existing invisible text layers (such as OCR)',
+    })
+    await expect(option).not.toBeChecked()
+    await dialog.getByRole('button', { name: 'Save copy' }).click()
+    await expect(dialog).toHaveCount(0)
+    const base =
+      mode === 'csv'
+        ? { docId: id, pageIndices: null, outputPath }
+        : mode === 'txt'
+          ? { docId: id, outputPath }
+          : { docId: id, format: mode, outputPath }
+    await expect.poll(() => calls(page, command)).toEqual([base])
+    dialog = await open()
+    await expect(
+      dialog.getByRole('checkbox', { name: 'Include existing invisible text layers (such as OCR)' })
+    ).not.toBeChecked()
+    await dialog
+      .getByRole('checkbox', { name: 'Include existing invisible text layers (such as OCR)' })
+      .check()
+    await dialog.getByRole('button', { name: 'Save copy' }).click()
+    await expect
+      .poll(() => calls(page, command))
+      .toEqual([base, { ...base, includeHiddenText: true }])
+  })
+}
+
+test('canceling text export resets invisible-text permission', async ({ page }) => {
+  await openSample(page, null)
+  await page.getByRole('button', { name: 'Export', exact: true }).hover()
+  await page.getByRole('button', { name: 'TXT', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'TXT' })
+  const option = dialog.getByRole('checkbox', {
+    name: 'Include existing invisible text layers (such as OCR)',
+  })
+  await option.check()
+  await dialog.getByRole('button', { name: 'Save copy' }).click()
+  await expect.poll(() => calls(page, 'plugin:dialog|save')).toHaveLength(1)
+  await expect(option).not.toBeChecked()
+  expect(await calls(page, 'export_text')).toEqual([])
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toHaveCount(0)
+})
+
+test('text export does not proceed after a tab switch during the picker', async ({ page }) => {
+  await openSample(page, null, { workflowPendingSave: true })
+  await page.getByRole('button', { name: 'Export', exact: true }).hover()
+  await page.getByRole('button', { name: 'TXT', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'TXT' })
+  await dialog
+    .getByRole('checkbox', { name: 'Include existing invisible text layers (such as OCR)' })
+    .check()
+  await dialog.getByRole('button', { name: 'Save copy' }).click()
+  await expect.poll(() => calls(page, 'plugin:dialog|save')).toHaveLength(1)
+  await page.evaluate(() => {
+    ;(
+      window as Window & { workflowNativeEvent: (event: string, payload: string[]) => void }
+    ).workflowNativeEvent('desktop-open-paths', ['Second.pdf'])
+  })
+  await expect(dialog).toHaveCount(0)
+  await page.evaluate(() => {
+    ;(window as Window & { workflowFinishSave: (path: string) => void }).workflowFinishSave(
+      'stale.txt'
+    )
+  })
+  expect(await calls(page, 'export_text')).toEqual([])
+  await expect(page.getByText('The document changed. Open the export again.')).toBeVisible()
+})
+
+test('offers explicit invisible OCR retry after empty text export', async ({ page }) => {
+  await openSample(page, 'copy.txt', { workflowTextOutcomes: ['empty', 'copy.txt'] })
+  await page.getByRole('button', { name: 'Export', exact: true }).hover()
+  await page.getByRole('button', { name: 'TXT', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'TXT' })
+  const option = dialog.getByRole('checkbox', {
+    name: 'Include existing invisible text layers (such as OCR)',
+  })
+  await dialog.getByRole('button', { name: 'Save copy' }).click()
+  await expect(dialog.getByRole('alert')).toContainText(
+    'To include an existing invisible OCR layer'
+  )
+  await expect(option).not.toBeChecked()
+  await option.check()
+  await dialog.getByRole('button', { name: 'Save copy' }).click()
+  await expect
+    .poll(() => calls(page, 'export_text'))
+    .toEqual([
+      { docId: id, outputPath: 'copy.txt' },
+      { docId: id, outputPath: 'copy.txt', includeHiddenText: true },
+    ])
 })
