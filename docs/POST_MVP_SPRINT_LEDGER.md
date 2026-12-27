@@ -1270,8 +1270,10 @@ test command with `TMPDIR="$PWD/.tmp"`.
 - Choose a local static TrueType font with embedding permission to add a line
   of Unicode text. The full font travels with the copy. Missing glyphs and
   unsupported combinations of writing systems are refused.
-- The language picker now includes Portuguese (Brazil), Amharic and Bengali.
-  All nine catalogs load locally. Browser tests switch from Arabic to each
-  added language and check the saved selection after reloading.
+- The language picker includes Portuguese (Brazil), Amharic, Bengali and
+  Swedish. All ten catalogs load locally. Switch from Arabic and check
+  direction and the saved language after reloading. Check the Swedish
+  Word export warnings in a compact window and choose OCR languages
+  independently. Native-speaker review remains a separate check.
 - Native and independent reader tests cover changed object placement, page
   content, text extraction and refusal cases using generated PDFs.

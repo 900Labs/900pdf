@@ -684,7 +684,8 @@
       "hi": "Hindi",
       "pt-BR": "Portugais (Brésil)",
       "am": "Amharique",
-      "bn": "Bengali"
+      "bn": "Bengali",
+      "sv": "Suédois"
     },
     "languageNative": {
       "en": "English",
@@ -695,7 +696,8 @@
       "hi": "हिन्दी",
       "pt-BR": "Português (Brasil)",
       "am": "አማርኛ",
-      "bn": "বাংলা"
+      "bn": "বাংলা",
+      "sv": "Svenska"
     },
     "defaultZoom": "Zoom par défaut",
     "sidebarDefault": "Panneau latéral par défaut",

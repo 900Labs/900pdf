@@ -46,21 +46,15 @@ export function createI18nRuntimeServices(
   return { boundary, runtime: createI18nRuntime(boundary.context) }
 }
 
-let defaultContext: I18nContext | null = null
+// Create the state before any template reads a translation. Creating it inside
+// the first render effect can leave that first label on the key fallback.
+const defaultContext = createI18nContext()
 let defaultBoundary: I18nLocaleBoundary | null = null
 let defaultRuntimeServices: I18nRuntimeServices | null = null
 
-function getDefaultContext(): I18nContext {
-  if (defaultContext == null) {
-    defaultContext = createI18nContext()
-  }
-
-  return defaultContext
-}
-
 export function getDefaultI18nBoundary(): I18nLocaleBoundary {
   if (defaultBoundary == null) {
-    defaultBoundary = createI18nBoundary(getDefaultContext())
+    defaultBoundary = createI18nBoundary(defaultContext)
   }
 
   return defaultBoundary

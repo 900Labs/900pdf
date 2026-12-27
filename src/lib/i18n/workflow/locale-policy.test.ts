@@ -12,6 +12,12 @@ describe('i18n locale policy', () => {
     expect(detectInitialLocale()).toBe('es')
   })
 
+  it('resolves a Swedish regional browser language to the UI locale', () => {
+    vi.stubGlobal('navigator', { languages: ['sv-SE', 'en-GB'] })
+    expect(detectInitialLocale()).toBe('sv')
+    expect(resolveLocaleRequest('sv')).toEqual({ resolvedCode: 'sv', warning: null })
+  })
+
   it('falls back to English when browser locales are unsupported', () => {
     vi.stubGlobal('navigator', { languages: ['xx-YY'] })
 

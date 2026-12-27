@@ -68,6 +68,12 @@ export const LOCALE_INFOS = Object.freeze([
     nativeNameKey: 'settings.languageNative.bn',
     direction: 'ltr',
   }),
+  defineLocaleInfo({
+    code: 'sv',
+    nameKey: 'settings.languageOption.sv',
+    nativeNameKey: 'settings.languageNative.sv',
+    direction: 'ltr',
+  }),
 ] as const)
 
 export type RegisteredLocaleCode = (typeof LOCALE_INFOS)[number]['code']

@@ -8,8 +8,8 @@ describe('i18n catalog loaders', () => {
     expect(getLocaleCatalogImporter('en')).toBe(getLocaleCatalogImporter('en'))
   })
 
-  it('loads locale modules through the importer map', async () => {
-    const importer = getLocaleCatalogImporter('en')
+  it.each(['en', 'sv'] as const)('loads %s through the importer map', async code => {
+    const importer = getLocaleCatalogImporter(code)
     const module = (await importer()) as {
       default: {
         toolbar: {

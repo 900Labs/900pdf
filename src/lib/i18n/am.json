@@ -684,7 +684,8 @@
       "hi": "ሂንዲ",
       "pt-BR": "ፖርቱጋልኛ (ብራዚል)",
       "am": "አማርኛ",
-      "bn": "ቤንጋሊ"
+      "bn": "ቤንጋሊ",
+      "sv": "ስዊድንኛ"
     },
     "languageNative": {
       "en": "English",
@@ -695,7 +696,8 @@
       "hi": "हिन्दी",
       "pt-BR": "Português (Brasil)",
       "am": "አማርኛ",
-      "bn": "বাংলা"
+      "bn": "বাংলা",
+      "sv": "Svenska"
     },
     "defaultZoom": "ነባሪ የማጉሊያ ደረጃ",
     "sidebarDefault": "ነባሪ የጎን አሞሌ ክፍል",
