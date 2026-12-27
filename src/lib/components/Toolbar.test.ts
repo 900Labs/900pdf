@@ -2030,6 +2030,11 @@ describe('Toolbar Word export', () => {
   beforeEach(() => {
     Object.assign(documentStoreMock.activeDocument, { filePath: 'source.pdf' })
     saveDialogMock.mockResolvedValue('copy.docx')
+    pdfApiMocks.inspectOcrAvailability.mockResolvedValue({
+      supported: true,
+      languages: ['eng', 'swe'],
+    })
+    pdfApiMocks.cancelOcrSearchablePdf.mockResolvedValue(true)
     pdfApiMocks.exportPdfToDocx.mockResolvedValue({
       supported: true,
       outputPath: 'copy.docx',
@@ -2037,6 +2042,7 @@ describe('Toolbar Word export', () => {
       pageCount: 3,
       pagesWithoutText: 0,
       pictureCount: 0,
+      ocrPageCount: 0,
     })
   })
 
@@ -2050,6 +2056,239 @@ describe('Toolbar Word export', () => {
     )
     return component
   }
+
+  async function enableWordOcr() {
+    document.querySelector<HTMLInputElement>('#docx-ocr')!.click()
+    await flushPromises()
+  }
+
+  it('requires explicit installed languages and preserves click order in OCR export', async () => {
+    const component = await editor()
+    await enableWordOcr()
+    const saveCopy = findButton('toolbar.export.docxSave')
+    expect(saveCopy.disabled).toBe(true)
+    const eng = document.querySelector<HTMLInputElement>('input[aria-label="eng"]')!
+    const swe = document.querySelector<HTMLInputElement>('input[aria-label="swe"]')!
+    swe.click()
+    eng.click()
+    await tick()
+    expect(document.querySelector('bdi[dir=ltr]')?.textContent).toBe('swe + eng')
+    pdfApiMocks.exportPdfToDocx.mockResolvedValueOnce({
+      supported: true,
+      outputPath: 'copy.docx',
+      reason: '',
+      pageCount: 3,
+      pagesWithoutText: 0,
+      pictureCount: 0,
+      ocrPageCount: 2,
+    })
+    saveCopy.click()
+    await flushPromises()
+    expect(pdfApiMocks.exportPdfToDocx).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      outputPath: 'copy.docx',
+      ocrLanguage: 'swe+eng',
+      jobId: expect.any(String),
+    })
+    expect(document.body.textContent).toContain('toolbar.export.docxOcrPages')
+    expect(document.body.textContent).toContain('toolbar.export.docxOcrAccuracy')
+    await unmount(component)
+  })
+
+  it('does not start an export when canceled while registering progress', async () => {
+    let finish!: (value: () => void) => void
+    const cleanup = vi.fn()
+    vi.mocked(listen).mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+    const component = await editor()
+    await enableWordOcr()
+    document.querySelector<HTMLInputElement>('input[aria-label="eng"]')!.click()
+    await tick()
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    findButton('dialog.cancel').click()
+    await flushPromises()
+    expect(pdfApiMocks.exportPdfToDocx).not.toHaveBeenCalled()
+    finish(cleanup)
+    await flushPromises()
+    expect(cleanup).toHaveBeenCalledOnce()
+    await unmount(component)
+  })
+
+  it('resets hidden consent after cancellation and retains selected languages for retry', async () => {
+    let reject!: (reason: unknown) => void
+    pdfApiMocks.exportPdfToDocx.mockReturnValueOnce(new Promise((_, fail) => (reject = fail)))
+    const component = await editor()
+    document.querySelector<HTMLInputElement>('#docx-include-hidden')!.click()
+    await enableWordOcr()
+    document.querySelector<HTMLInputElement>('input[aria-label="swe"]')!.click()
+    await tick()
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    findButton('dialog.cancel').click()
+    await flushPromises()
+    expect(pdfApiMocks.cancelOcrSearchablePdf).toHaveBeenCalledOnce()
+    reject({ kind: 'InvalidInput', message: 'Word export canceled.' })
+    await flushPromises()
+    expect(document.querySelector<HTMLInputElement>('#docx-include-hidden')?.checked).toBe(false)
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="swe"]')?.checked).toBe(true)
+    expect(document.querySelector('[role=alert]')?.textContent).toBe(
+      'toolbar.export.docxOcrCanceled'
+    )
+    await unmount(component)
+  })
+
+  it('never falls back to English when no language packs are installed', async () => {
+    pdfApiMocks.inspectOcrAvailability.mockResolvedValueOnce({ supported: true, languages: [] })
+    const component = await editor()
+    await enableWordOcr()
+    expect(findButton('toolbar.export.docxSave').disabled).toBe(true)
+    expect(document.body.textContent).toContain('toolbar.ocr.noLanguages')
+    expect(pdfApiMocks.exportPdfToDocx).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+
+  it('reports a late cancellation without remaining stuck and ignores unrelated progress', async () => {
+    let reject!: (reason: unknown) => void
+    pdfApiMocks.exportPdfToDocx.mockReturnValueOnce(new Promise((_, fail) => (reject = fail)))
+    pdfApiMocks.cancelOcrSearchablePdf.mockResolvedValueOnce(false)
+    const component = await editor()
+    await enableWordOcr()
+    document.querySelector<HTMLInputElement>('input[aria-label="eng"]')!.click()
+    await tick()
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    const request = pdfApiMocks.exportPdfToDocx.mock.calls.at(-1)![0]
+    ocrEvents.handler?.({ payload: { jobId: 'other', completedPages: 3, totalPages: 3 } })
+    await tick()
+    expect(document.body.textContent).not.toContain('3 / 3')
+    ocrEvents.handler?.({ payload: { jobId: request.jobId, completedPages: 1, totalPages: 3 } })
+    await tick()
+    expect(document.body.textContent).toContain('1 / 3')
+    findButton('dialog.cancel').click()
+    await flushPromises()
+    expect(document.body.textContent).toContain('toolbar.ocr.cancelFailed')
+    expect(findButton('dialog.cancel').disabled).toBe(false)
+    reject({ kind: 'InvalidInput', message: 'Word export canceled.' })
+    await flushPromises()
+    await unmount(component)
+  })
+
+  it('clears a rejected cancel warning when the export later succeeds and focuses the result', async () => {
+    let finish!: (value: unknown) => void
+    pdfApiMocks.exportPdfToDocx.mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+    pdfApiMocks.cancelOcrSearchablePdf.mockResolvedValueOnce(false)
+    const component = await editor()
+    await enableWordOcr()
+    document.querySelector<HTMLInputElement>('input[aria-label="eng"]')!.click()
+    await tick()
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    expect(document.activeElement?.getAttribute('role')).toBe('status')
+    findButton('dialog.cancel').click()
+    await flushPromises()
+    expect(document.body.textContent).toContain('toolbar.ocr.cancelFailed')
+    finish({
+      supported: true,
+      outputPath: 'copy.docx',
+      reason: '',
+      pageCount: 3,
+      pagesWithoutText: 0,
+      pictureCount: 0,
+      ocrPageCount: 1,
+    })
+    await flushPromises()
+    expect(document.body.textContent).not.toContain('toolbar.ocr.cancelFailed')
+    expect(document.activeElement?.id).toBe('word-export-summary')
+    await unmount(component)
+  })
+
+  it('reports an invalid runtime response as an uncertain copy', async () => {
+    pdfApiMocks.exportPdfToDocx.mockRejectedValueOnce({
+      kind: 'InvalidInput',
+      message: 'invalid response',
+      details: { kind: 'response_payload_invalid', command: 'export_pdf_to_docx' },
+    })
+    const component = await editor()
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.pdfa.copyUnknown')
+    await unmount(component)
+  })
+
+  it('reports an invalid response as uncertain even while cancellation is pending', async () => {
+    let reject!: (reason: unknown) => void
+    pdfApiMocks.exportPdfToDocx.mockReturnValueOnce(new Promise((_, fail) => (reject = fail)))
+    pdfApiMocks.cancelOcrSearchablePdf.mockReturnValueOnce(new Promise(() => {}))
+    const component = await editor()
+    await enableWordOcr()
+    document.querySelector<HTMLInputElement>('input[aria-label="eng"]')!.click()
+    await tick()
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    findButton('dialog.cancel').click()
+    reject({
+      kind: 'InvalidInput',
+      message: 'invalid response',
+      details: { kind: 'response_payload_invalid', command: 'export_pdf_to_docx' },
+    })
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.pdfa.copyUnknown')
+    await unmount(component)
+  })
+
+  it('clears consent and language choice when selected OCR packs disappear', async () => {
+    pdfApiMocks.exportPdfToDocx.mockRejectedValueOnce({
+      kind: 'InvalidInput',
+      message: 'Word OCR language unavailable.',
+    })
+    const component = await editor()
+    document.querySelector<HTMLInputElement>('#docx-include-hidden')!.click()
+    await enableWordOcr()
+    document.querySelector<HTMLInputElement>('input[aria-label="eng"]')!.click()
+    await tick()
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    expect(document.querySelector<HTMLInputElement>('#docx-include-hidden')?.checked).toBe(false)
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="eng"]')?.checked).toBe(false)
+    expect(document.body.textContent).toContain('toolbar.export.docxOcrUnavailable')
+    expect(findButton('toolbar.export.docxSave').disabled).toBe(true)
+    await unmount(component)
+  })
+
+  it('cancels the OCR job on a tab switch and ignores its late result', async () => {
+    let notify!: (id: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return () => {}
+    })
+    let finish!: (value: unknown) => void
+    pdfApiMocks.exportPdfToDocx.mockReturnValueOnce(new Promise(resolve => (finish = resolve)))
+    const component = await editor()
+    await enableWordOcr()
+    document.querySelector<HTMLInputElement>('input[aria-label="eng"]')!.click()
+    await tick()
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    const jobId = pdfApiMocks.exportPdfToDocx.mock.calls.at(-1)![0].jobId
+    notify('doc-2')
+    await flushPromises()
+    expect(pdfApiMocks.cancelOcrSearchablePdf).toHaveBeenCalledWith(jobId)
+    expect(toastStoreMock.toastError).toHaveBeenCalledWith('toolbar.pdfa.copyUnknown')
+    finish({
+      supported: true,
+      outputPath: 'copy.docx',
+      reason: '',
+      pageCount: 3,
+      pagesWithoutText: 0,
+      pictureCount: 0,
+      ocrPageCount: 1,
+    })
+    await flushPromises()
+    expect(document.querySelector('dialog')).toBeNull()
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    await unmount(component)
+  })
 
   it('saves a new Word file and reports success only for the chosen output', async () => {
     const component = await editor()
@@ -2085,6 +2324,7 @@ describe('Toolbar Word export', () => {
       pageCount: 3,
       pagesWithoutText: 1,
       pictureCount: 2,
+      ocrPageCount: 0,
     })
     const component = await editor()
     findButton('toolbar.export.docxSave').click()
@@ -2146,10 +2386,13 @@ describe('Toolbar Word export', () => {
       pageCount: 3,
       pagesWithoutText: 3,
       pictureCount: 0,
+      ocrPageCount: 0,
     })
     findButton('toolbar.export.docxSave').click()
     await flushPromises()
-    expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.export.docxNoText')
+    expect(document.querySelector('[role=alert]')?.textContent).toBe(
+      'toolbar.export.docxWordNoTextIncluded'
+    )
     expect(checkbox.checked).toBe(false)
     checkbox.click()
     await tick()
@@ -2189,11 +2432,12 @@ describe('Toolbar Word export', () => {
         pageCount: 3,
         pagesWithoutText: 0,
         pictureCount,
+        ocrPageCount: 0,
       })
       const component = await editor()
       findButton('toolbar.export.docxSave').click()
       await flushPromises()
-      expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.export.docxFailed')
+      expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.pdfa.copyUnknown')
       expect(document.querySelector('[role=status]')).toBeNull()
       await unmount(component)
     }
@@ -2207,13 +2451,14 @@ describe('Toolbar Word export', () => {
       supported: false,
       outputPath: null,
       reason: '',
+      ocrPageCount: 0,
       ...result,
     })
     const component = await editor()
     findButton('toolbar.export.docxSave').click()
     await flushPromises()
     const alert = document.querySelector<HTMLElement>('[role=alert]')!
-    expect(alert.textContent).toBe('toolbar.export.docxFailed')
+    expect(alert.textContent).toBe('toolbar.pdfa.copyUnknown')
     expect(document.activeElement).toBe(alert)
     await unmount(component)
   })
@@ -2236,11 +2481,12 @@ describe('Toolbar Word export', () => {
       pageCount: 3,
       pagesWithoutText: 3,
       pictureCount: 0,
+      ocrPageCount: 0,
     })
     saveCopy.click()
     await flushPromises()
     expect(document.querySelector('[role=alert]')?.textContent).toBe(
-      'toolbar.export.docxNoTextExcluded'
+      'toolbar.export.docxWordNoTextExcluded'
     )
     pdfApiMocks.exportPdfToDocx.mockResolvedValueOnce({
       supported: true,
@@ -2249,10 +2495,11 @@ describe('Toolbar Word export', () => {
       pageCount: 3,
       pagesWithoutText: 0,
       pictureCount: 0,
+      ocrPageCount: 0,
     })
     saveCopy.click()
     await flushPromises()
-    expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.export.docxFailed')
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.pdfa.copyUnknown')
     expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
     await unmount(component)
   })
@@ -2288,6 +2535,7 @@ describe('Toolbar Word export', () => {
       pageCount: 3,
       pagesWithoutText: 0,
       pictureCount: 0,
+      ocrPageCount: 0,
     })
     await flushPromises()
     expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()

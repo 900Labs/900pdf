@@ -59,17 +59,39 @@ describe('pdf API command client', () => {
       pageCount: 1,
       pagesWithoutText: 0,
       pictureCount: 0,
+      ocrPageCount: 0,
     }
     const runner = vi.fn(async () => result)
     const client = createPdfApiClient(runner as ApiCommandRunner)
     const request = { docId: 'doc-1', outputPath: 'copy.docx' }
     await client.exportPdfToDocx(request)
     await client.exportPdfToDocx({ ...request, includeHiddenText: true })
-    expect(runner).toHaveBeenNthCalledWith(1, 'export_pdf_to_docx', request)
-    expect(runner).toHaveBeenNthCalledWith(2, 'export_pdf_to_docx', {
-      ...request,
-      includeHiddenText: true,
-    })
+    expect(runner.mock.calls).toStrictEqual([
+      ['export_pdf_to_docx', request],
+      ['export_pdf_to_docx', { ...request, includeHiddenText: true }],
+    ])
+  })
+
+  it('passes the Word OCR language order and job UUID through the existing command', async () => {
+    const result = {
+      supported: true,
+      outputPath: 'copy.docx',
+      reason: '',
+      pageCount: 3,
+      pagesWithoutText: 1,
+      pictureCount: 0,
+      ocrPageCount: 1,
+    }
+    const runner = vi.fn(async () => result)
+    const client = createPdfApiClient(runner as ApiCommandRunner)
+    const request = {
+      docId: 'doc-1',
+      outputPath: 'copy.docx',
+      ocrLanguage: 'swe+eng',
+      jobId: '12345678-9abc-4def-8123-456789abcdef',
+    }
+    await expect(client.exportPdfToDocx(request)).resolves.toEqual(result)
+    expect(runner).toHaveBeenCalledExactlyOnceWith('export_pdf_to_docx', request)
   })
 
   it.each([undefined, true, false])(

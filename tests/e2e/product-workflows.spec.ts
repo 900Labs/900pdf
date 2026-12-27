@@ -19,6 +19,8 @@ async function openSample(
       const listeners = new Map<string, number>()
       let progress: ((event: unknown) => void) | undefined
       let finishOcr: ((value: unknown) => void) | undefined
+      let cancelDocx: ((reason: unknown) => void) | undefined
+      let pendingDocxJob: unknown
       let finishSave: ((path: string | null) => void) | undefined
       let finishPdfaCheck: ((result: unknown) => void) | undefined
       let finishSignatureCheck: ((result: unknown) => void) | undefined
@@ -53,6 +55,9 @@ async function openSample(
       Object.assign(window, {
         isTauri: true,
         workflowCalls: calls,
+        workflowEmitOcrProgress(payload: unknown) {
+          progress?.({ payload })
+        },
         workflowFinishSave(path: string | null) {
           if (!finishSave) throw new Error('No save dialog is pending')
           finishSave(path)
@@ -120,6 +125,10 @@ async function openSample(
               })
             }
             if (command === 'cancel_ocr_searchable_pdf') {
+              if (args.jobId === pendingDocxJob) {
+                cancelDocx?.({ kind: 'InvalidInput', message: 'Word export canceled.' })
+                cancelDocx = undefined
+              }
               finishOcr?.({
                 supported: true,
                 canceled: true,
@@ -141,6 +150,14 @@ async function openSample(
             if (command === 'export_pdf_to_docx' && docxOutcomes) {
               const outcome = docxOutcomes.shift()
               if (outcome === 'reject') throw new Error('Synthetic export failure')
+              if (outcome === 'unavailable')
+                throw { kind: 'InvalidInput', message: 'Word OCR language unavailable.' }
+              if (outcome === 'pending') {
+                pendingDocxJob = args.jobId
+                return new Promise((_resolve, reject) => {
+                  cancelDocx = reject
+                })
+              }
               return outcome
             }
             if (command === 'run_batch_job' && typeof results.workflowBatchMessage === 'string') {
@@ -220,8 +237,8 @@ async function openSample(
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 17,
-                  pdfContractVersion: 18,
+                  commandContractVersion: 18,
+                  pdfContractVersion: 19,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
@@ -1294,7 +1311,7 @@ async function openWordExport(page: Page) {
     'Sideways text and uncertain layouts use paragraphs. Some pictures are skipped. Layouts may change.'
   )
   await expect(dialog).toContainText(
-    'Invisible text layers are skipped by default. Run OCR on scans first. Review the result.'
+    'Invisible text layers are skipped by default. Optional OCR can recognize scan pages. Review the result.'
   )
   return dialog
 }
@@ -1310,6 +1327,7 @@ test('exports a selectable-text PDF to a Word copy', async ({ page }) => {
       pageCount: 2,
       pagesWithoutText: 0,
       pictureCount: 2,
+      ocrPageCount: 0,
     },
   })
   const dialog = await openWordExport(page)
@@ -1327,6 +1345,152 @@ test('exports a selectable-text PDF to a Word copy', async ({ page }) => {
     .toMatchObject([{ options: { filters: [{ extensions: ['docx'] }] } }])
 })
 
+test('compact scan-to-Word preserves language priority and resets consent after cancel', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 450 })
+  await openSample(page, null, {
+    workflowPageCount: 2,
+    workflowSavePaths: ['canceled.docx', 'recognized.docx'],
+    inspect_ocr_availability: { ...engine, languages: ['eng', 'swe'] },
+    workflowDocxOutcomes: [
+      'pending',
+      {
+        supported: true,
+        outputPath: 'recognized.docx',
+        reason: '',
+        pageCount: 2,
+        pagesWithoutText: 0,
+        pictureCount: 0,
+        ocrPageCount: 2,
+      },
+    ],
+  })
+  const dialog = await openWordExport(page)
+  const hidden = dialog.getByRole('checkbox', {
+    name: 'Include existing invisible text layers (such as OCR)',
+  })
+  const ocr = dialog.getByRole('checkbox', { name: 'Recognize scan pages with OCR' })
+  await expect(ocr).not.toBeChecked()
+  await hidden.check()
+  await ocr.check()
+  await dialog.getByRole('checkbox', { name: 'swe', exact: true }).check()
+  await dialog.getByRole('checkbox', { name: 'eng', exact: true }).check()
+  await expect(dialog.getByText('swe + eng', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Save Word copy' }).click()
+  await expect.poll(() => calls(page, 'export_pdf_to_docx')).toHaveLength(1)
+  const first = (await calls(page, 'export_pdf_to_docx'))![0]
+  expect(first).toMatchObject({
+    docId: id,
+    outputPath: 'canceled.docx',
+    includeHiddenText: true,
+    ocrLanguage: 'swe+eng',
+  })
+  expect(first.jobId).toMatch(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i)
+  await page.evaluate(jobId => {
+    const emit = (window as Window & { workflowEmitOcrProgress: (payload: unknown) => void })
+      .workflowEmitOcrProgress
+    emit({ jobId, completedPages: 1, totalPages: 2 })
+    emit({ jobId: 'stale', completedPages: 2, totalPages: 2 })
+  }, first.jobId)
+  const progressRegion = dialog.getByRole('status').filter({ hasText: 'Processing pages.' })
+  await expect(progressRegion).toContainText('1 / 2')
+  await expect(progressRegion).toBeFocused()
+  await expect
+    .poll(() =>
+      progressRegion.evaluate(node => {
+        const region = node.getBoundingClientRect()
+        const body = node.closest('.modal-body')!.getBoundingClientRect()
+        return (
+          region.top >= Math.max(0, body.top) && region.bottom <= Math.min(innerHeight, body.bottom)
+        )
+      })
+    )
+    .toBe(true)
+  await expect(dialog.getByText('2 / 2', { exact: true })).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect
+    .poll(() => calls(page, 'cancel_ocr_searchable_pdf'))
+    .toEqual([{ jobId: first.jobId }])
+  await expect(dialog.getByRole('alert')).toContainText('Word export canceled. No copy was saved.')
+  await expect(hidden).not.toBeChecked()
+  await expect(dialog.getByText('swe + eng', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Save Word copy' }).click()
+  await expect.poll(() => calls(page, 'export_pdf_to_docx')).toHaveLength(2)
+  const retry = (await calls(page, 'export_pdf_to_docx'))![1]
+  expect(retry).toMatchObject({ docId: id, outputPath: 'recognized.docx', ocrLanguage: 'swe+eng' })
+  expect(retry).not.toHaveProperty('includeHiddenText')
+  expect(retry.jobId).not.toBe(first.jobId)
+  const completion = dialog.getByRole('status').filter({ hasText: 'Word copy saved.' })
+  await expect(completion).toContainText('Pages with newly recognized text: 2.')
+  await expect(completion).toBeFocused()
+  await expect
+    .poll(() =>
+      completion.evaluate(node => {
+        const region = node.getBoundingClientRect()
+        const body = node.closest('.modal-body')!.getBoundingClientRect()
+        return (
+          region.top >= Math.max(0, body.top) && region.bottom <= Math.min(innerHeight, body.bottom)
+        )
+      })
+    )
+    .toBe(true)
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  const reopened = await openWordExport(page)
+  await expect(
+    reopened.getByRole('checkbox', { name: 'Recognize scan pages with OCR' })
+  ).not.toBeChecked()
+  await expect(
+    reopened.getByRole('checkbox', { name: 'Include existing invisible text layers (such as OCR)' })
+  ).not.toBeChecked()
+})
+
+test('Word OCR requires a fresh installed language after an unavailable error', async ({
+  page,
+}) => {
+  await openSample(page, 'unavailable.docx', {
+    inspect_ocr_availability: { ...engine, languages: ['eng', 'swe'] },
+    workflowDocxOutcomes: ['unavailable'],
+  })
+  const dialog = await openWordExport(page)
+  const save = dialog.getByRole('button', { name: 'Save Word copy' })
+  await dialog.getByRole('checkbox', { name: 'Recognize scan pages with OCR' }).check()
+  await expect(save).toBeDisabled()
+  await dialog.getByRole('checkbox', { name: 'swe', exact: true }).check()
+  await save.click()
+  await expect(
+    dialog.getByRole('alert').filter({ hasText: 'The selected OCR languages are unavailable.' })
+  ).toContainText('Check installed languages and try again.')
+  await expect(save).toBeDisabled()
+  await expect(dialog.getByRole('checkbox', { name: 'swe', exact: true })).not.toBeChecked()
+  expect(await calls(page, 'export_pdf_to_docx')).toHaveLength(1)
+  await expect(dialog.getByText('Word copy saved.')).toHaveCount(0)
+})
+
+test('Word OCR reports when no eligible scan text is recognized', async ({ page }) => {
+  await openSample(page, 'empty.docx', {
+    workflowPageCount: 2,
+    inspect_ocr_availability: engine,
+    export_pdf_to_docx: {
+      supported: false,
+      outputPath: null,
+      reason: 'No selectable text.',
+      pageCount: 2,
+      pagesWithoutText: 2,
+      pictureCount: 0,
+      ocrPageCount: 0,
+    },
+  })
+  const dialog = await openWordExport(page)
+  await dialog.getByRole('checkbox', { name: 'Recognize scan pages with OCR' }).check()
+  await dialog.getByRole('checkbox', { name: 'eng', exact: true }).check()
+  await dialog.getByRole('button', { name: 'Save Word copy' }).click()
+  await expect(dialog.getByRole('alert')).toContainText(
+    'No exportable text was found. OCR found no text on eligible scan pages. Pages with invisible text were not re-recognized.'
+  )
+  await expect(dialog.getByText('Word copy saved.')).toHaveCount(0)
+})
+
 test('warns when a Word copy omits textless pages', async ({ page }) => {
   const outputPath = 'mixed.docx'
   await openSample(page, outputPath, {
@@ -1338,6 +1502,7 @@ test('warns when a Word copy omits textless pages', async ({ page }) => {
       pageCount: 3,
       pagesWithoutText: 1,
       pictureCount: 0,
+      ocrPageCount: 0,
     },
   })
   const dialog = await openWordExport(page)
@@ -1345,7 +1510,7 @@ test('warns when a Word copy omits textless pages', async ({ page }) => {
   await expect(dialog.getByRole('status')).toContainText('Word copy saved.')
   await expect(dialog).toContainText('Pictures included: 0.')
   await expect(dialog.getByRole('alert')).toContainText('Pages without exported text: 1.')
-  await expect(dialog.getByRole('alert')).toContainText(/run OCR/i)
+  await expect(dialog.getByRole('alert')).toContainText('Some pages may need OCR')
   await expect(dialog.getByRole('button', { name: 'Save Word copy' })).toHaveCount(0)
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(dialog).toHaveCount(0)
@@ -1363,6 +1528,7 @@ test('only includes existing hidden text after explicit opt-in and resets on reo
       pageCount: 1,
       pagesWithoutText: 0,
       pictureCount: 0,
+      ocrPageCount: 0,
     },
   })
   const dialog = await openWordExport(page)
@@ -1398,6 +1564,7 @@ test('resets the hidden-text opt-in after cancel and a failed Word export', asyn
         pageCount: 1,
         pagesWithoutText: 0,
         pictureCount: 0,
+        ocrPageCount: 0,
       },
     ],
   })
@@ -1433,6 +1600,7 @@ test('explains no visible text and offers an explicit hidden-layer retry', async
     pageCount: 2,
     pagesWithoutText: 2,
     pictureCount: 0,
+    ocrPageCount: 0,
   }
   await openSample(page, null, {
     workflowPageCount: 2,
@@ -1446,14 +1614,13 @@ test('explains no visible text and offers an explicit hidden-layer retry', async
   })
   await save.click()
   await expect(dialog.getByRole('alert')).toContainText(
-    'No exportable text was found with invisible text layers excluded.'
+    'No exportable text was found. Include an existing invisible text layer or select OCR for scan pages and try again.'
   )
-  await expect(dialog.getByRole('alert')).toContainText('select the option above and try again')
   await option.check()
   await expect(dialog.getByRole('alert')).toHaveCount(0)
   await save.click()
   await expect(dialog.getByRole('alert')).toContainText(
-    'No exportable text was found even with invisible text layers included.'
+    'No exportable text was found. Select OCR for scan pages and try again.'
   )
   await expect(option).not.toBeChecked()
   expect(await calls(page, 'export_pdf_to_docx')).toEqual([
@@ -1473,6 +1640,7 @@ test('reports a scanned PDF as unsupported without claiming a saved copy', async
       pageCount: 2,
       pagesWithoutText: 2,
       pictureCount: 0,
+      ocrPageCount: 0,
     },
   })
   const dialog = await openWordExport(page)
@@ -1497,6 +1665,7 @@ test('a canceled, invalid or failed Word save does not claim success and can be 
         pageCount: 1,
         pagesWithoutText: 0,
         pictureCount: -1,
+        ocrPageCount: 0,
       },
       {
         supported: true,
@@ -1505,6 +1674,7 @@ test('a canceled, invalid or failed Word save does not claim success and can be 
         pageCount: 1,
         pagesWithoutText: 0,
         pictureCount: 0,
+        ocrPageCount: 0,
       },
     ],
   })
@@ -1530,7 +1700,11 @@ test('a canceled, invalid or failed Word save does not claim success and can be 
     .toBe(true)
   await expect(page.getByText('Word copy saved.', { exact: true })).toHaveCount(0)
   await save.click()
-  await expect(dialog.getByRole('alert')).toContainText('Could not save the Word copy.')
+  await expect(dialog.getByRole('alert')).toContainText(
+    'Could not confirm whether a copy was saved. Check the destination before trying again.'
+  )
+  await expect(dialog.getByRole('alert')).toBeFocused()
+  await expect(dialog.getByRole('status')).toHaveCount(0)
   await save.click()
   await expect
     .poll(() => calls(page, 'export_pdf_to_docx'))

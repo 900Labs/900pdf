@@ -416,7 +416,10 @@ export interface PdfApiCommandMap {
     result: PdfOptimizationResult
   }
   export_pdf_to_docx: {
-    args: { docId: string; outputPath: string; includeHiddenText?: boolean }
+    args: { docId: string; outputPath: string; includeHiddenText?: boolean } & (
+      | { ocrLanguage?: never; jobId?: never }
+      | { ocrLanguage: string; jobId: string }
+    )
     result: PdfDocxExportResult
   }
   inspect_pdf_signatures: {

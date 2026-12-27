@@ -270,6 +270,7 @@ describe('PDF command schemas', () => {
         pageCount: 2,
         pagesWithoutText: 2,
         pictureCount: 0,
+        ocrPageCount: 0,
       })
     ).toBe(true)
   })
@@ -932,6 +933,31 @@ it('validates hidden text per job in a batch request or plan', () => {
     for (const includeHiddenText of [undefined, null, 'true', 1, [], {}])
       check({ ...operation, includeHiddenText }, false)
   }
+})
+
+it('requires a valid ordered OCR language and UUID together for Word export', () => {
+  const { args } = PDF_COMMAND_SCHEMAS.export_pdf_to_docx
+  const base = { docId: 'document', outputPath: 'copy.docx' }
+  const jobId = '12345678-9abc-4def-8123-456789abcdef'
+  expect(args(base)).toBe(true)
+  expect(args({ ...base, jobId })).toBe(false)
+  expect(args({ ...base, ocrLanguage: 'swe' })).toBe(false)
+  for (const ocrLanguage of ['swe', 'swe+eng', 'eng+swe'])
+    expect(args({ ...base, includeHiddenText: true, ocrLanguage, jobId })).toBe(true)
+  for (const ocrLanguage of [
+    undefined,
+    null,
+    '',
+    'eng++swe',
+    'eng\n+swe',
+    'eng+ENG',
+    'eng+osd',
+    '@eng',
+    'a'.repeat(97),
+  ])
+    expect(args({ ...base, ocrLanguage, jobId })).toBe(false)
+  for (const badId of [undefined, null, 123, 'job-1', jobId.replaceAll('-', ''), jobId + '\n'])
+    expect(args({ ...base, ocrLanguage: 'eng', jobId: badId })).toBe(false)
 })
 
 it('validates bounded signature inspection results without private metadata', () => {

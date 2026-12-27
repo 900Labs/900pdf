@@ -241,6 +241,7 @@ describe('pdf split API modules', () => {
         pageCount: 1,
         pagesWithoutText: 0,
         pictureCount: 0,
+        ocrPageCount: 0,
       })
       .mockResolvedValueOnce('/tmp/doc.txt')
       .mockResolvedValueOnce('/tmp/ocr.txt')

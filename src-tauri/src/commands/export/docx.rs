@@ -12,19 +12,27 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use lopdf::Document;
+use sha2::{Digest, Sha256};
 
 use super::text_layer::{invalid_geometry, no_text_reason};
 use super::{DocxExportResult, ExportStaging};
 use crate::commands::annotation_export::{page_rotation, visible_page_box};
-use crate::commands::file::get_open_document;
-use crate::commands::output_safety::{guard_outputs, publish_no_clobber};
+use crate::commands::file::{
+    get_open_document, lock_document_file_operation_cancelable, lock_file_operation_cancelable,
+};
+use crate::commands::ocr::{prepare_docx_ocr, SearchablePdfJob};
+use crate::commands::output_safety::{
+    guard_outputs, guard_outputs_with_lock, publish_no_clobber, OutputGuard,
+};
 use crate::commands::pdf_write::{
     guard_against_pending_redactions, has_pdf_encryption, reject_pending_redactions,
 };
-use crate::commands::policy::{enforce_path_allowed, enforce_resolved_path_allowed};
+use crate::commands::policy::{
+    enforce_ocr_allowed, enforce_path_allowed, enforce_resolved_path_allowed,
+};
 use crate::pdf_engine::{
     metadata,
-    renderer::{document_id_from_bytes, document_id_from_file},
+    renderer::{content_uuid, document_id_from_bytes},
     DocumentHandle,
 };
 use crate::utils::error::{AppError, AppResult};
@@ -40,12 +48,23 @@ const MAX_PAGES: u32 = 1_000;
 const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PARAGRAPHS: usize = 100_000;
 
+#[derive(Clone, Copy)]
+pub(super) struct OcrRequest<'a> {
+    pub(super) language: &'a str,
+    pub(super) job: &'a SearchablePdfJob<'a>,
+}
+
 pub(super) fn export(
     state: &tauri::State<'_, AppState>,
     doc_id: &str,
     output_path: String,
     include_hidden_text: bool,
+    ocr: Option<OcrRequest<'_>>,
 ) -> AppResult<DocxExportResult> {
+    let job = ocr.map(|request| request.job);
+    if job.is_some() {
+        enforce_ocr_allowed(&state.app_data_dir)?;
+    }
     let requested = PathBuf::from(&output_path);
     if !requested
         .extension()
@@ -55,16 +74,16 @@ pub(super) fn export(
             "Choose a new .docx file for the export.".into(),
         ));
     }
-    let _job = DOCX_EXPORT_LOCK
-        .lock()
-        .map_err(|_| AppError::PdfEngine("Could not start DOCX export.".into()))?;
+    let _export_lock = if let Some(job) = job {
+        lock_file_operation_cancelable(&DOCX_EXPORT_LOCK, || job.check())?
+    } else {
+        DOCX_EXPORT_LOCK
+            .lock()
+            .map_err(|_| AppError::PdfEngine("Could not start DOCX export.".into()))?
+    };
     let handle = get_open_document(state, doc_id)?;
     let source = PathBuf::from(&handle.path);
-    let guard = guard_outputs(
-        Some(state),
-        std::slice::from_ref(&requested),
-        std::slice::from_ref(&source),
-    )?;
+    let guard = guard_export_output(state, &requested, &source, job)?;
     let destination = guard.output(0).to_owned();
     require_new_destination(&destination)?;
     check_paths(state, &handle, &destination)?;
@@ -80,7 +99,15 @@ pub(super) fn export(
             "DOCX export supports PDFs of up to {MAX_PAGES} pages."
         )));
     }
-    let pages = source_pages(state, &handle, page_count)?;
+    let pages = source_pages(state, &handle, page_count, job)?;
+    let recognition = ocr
+        .map(|request| {
+            request.job.progress(0, page_count)?;
+            prepare_docx_ocr(state, request.language, request.job)
+                .map(|engine| (engine, request.job))
+        })
+        .transpose()?;
+    check_job(job)?;
 
     let directory = destination.parent().ok_or_else(|| {
         AppError::InvalidInput("Choose a destination for the DOCX export.".into())
@@ -99,55 +126,72 @@ pub(super) fn export(
     let mut pages_without_text = 0;
     let mut excluded_hidden_text = false;
     let mut picture_count = 0;
+    let mut ocr_page_count = 0;
     let mut picture_budget = PictureBudget::default();
     let mut budget = TextBudget {
         bytes: MAX_TEXT_BYTES,
         paragraphs: MAX_PARAGRAPHS,
     };
     for (index, (page, candidates)) in pages.into_iter().enumerate() {
+        check_job(job)?;
         if index != 0 {
             package.write_page_break()?;
         }
         let layout = layout::extract(&handle, index as u16, page, include_hidden_text)?;
         excluded_hidden_text |= layout.excluded_hidden_text();
         if layout.is_empty() {
-            pages_without_text += 1;
-            package.write_paragraph("", ParagraphStyle::Body)?;
-            continue;
-        }
-        let pictures = candidates.map_or_else(Vec::new, |candidates| {
-            pictures::extract(
-                &handle,
-                index as u16,
-                candidates,
-                &mut picture_budget,
-                &layout.picture_gaps(),
-            )
-        });
-        for block in layout.with_pictures(pictures) {
-            budget.record(&block)?;
-            match block {
-                Block::Paragraph(paragraph) => package.write_paragraph(
-                    &paragraph.text,
-                    if paragraph.heading {
-                        ParagraphStyle::Heading
-                    } else {
-                        ParagraphStyle::Body
-                    },
-                )?,
-                Block::Table(rows) => package.write_table(&rows)?,
-                Block::Picture(picture) => {
-                    let [left, bottom, right, top] = picture.bounds;
-                    package.write_picture(
-                        picture.png,
-                        picture.width,
-                        picture.height,
-                        right - left,
-                        top - bottom,
-                    )?;
-                    picture_count += 1;
+            let recognized = match &recognition {
+                Some((engine, job)) if layout.can_ocr()? => {
+                    let paragraphs = engine.recognize_page(&handle, index as u32, job)?;
+                    write_ocr_paragraphs(&mut package, &mut budget, paragraphs)?
+                }
+                _ => false,
+            };
+            if recognized {
+                ocr_page_count += 1;
+            } else {
+                pages_without_text += 1;
+                package.write_paragraph("", ParagraphStyle::Body)?;
+            }
+        } else {
+            let pictures = candidates.map_or_else(Vec::new, |candidates| {
+                pictures::extract(
+                    &handle,
+                    index as u16,
+                    candidates,
+                    &mut picture_budget,
+                    &layout.picture_gaps(),
+                )
+            });
+            for block in layout.with_pictures(pictures) {
+                check_job(job)?;
+                budget.record(&block)?;
+                match block {
+                    Block::Paragraph(paragraph) => package.write_paragraph(
+                        &paragraph.text,
+                        if paragraph.heading {
+                            ParagraphStyle::Heading
+                        } else {
+                            ParagraphStyle::Body
+                        },
+                    )?,
+                    Block::Table(rows) => package.write_table(&rows)?,
+                    Block::Picture(picture) => {
+                        let [left, bottom, right, top] = picture.bounds;
+                        package.write_picture(
+                            picture.png,
+                            picture.width,
+                            picture.height,
+                            right - left,
+                            top - bottom,
+                        )?;
+                        picture_count += 1;
+                    }
                 }
             }
+        }
+        if let Some(job) = job {
+            job.progress(index as u32 + 1, page_count)?;
         }
     }
     if pages_without_text == page_count {
@@ -158,23 +202,21 @@ pub(super) fn export(
             page_count,
             pages_without_text,
             picture_count: 0,
+            ocr_page_count: 0,
         });
     }
+    check_job(job)?;
     package.finish()?;
     OpenOptions::new().write(true).open(&staged)?.sync_all()?;
 
-    let guard = guard_outputs(
-        Some(state),
-        std::slice::from_ref(&requested),
-        std::slice::from_ref(&source),
-    )?;
+    let guard = guard_export_output(state, &requested, &source, job)?;
     if guard.output(0) != destination {
         return Err(AppError::FileSystem(
             "The DOCX destination changed during export.".into(),
         ));
     }
     require_new_destination(&destination)?;
-    if document_id_from_file(&source).ok() != Some(handle.content_id)
+    if source_id(&source, job)? != handle.content_id
         || get_open_document(state, doc_id)
             .ok()
             .is_none_or(|current| current.content_id != handle.content_id)
@@ -182,7 +224,13 @@ pub(super) fn export(
         return Err(source_changed());
     }
     check_paths(state, &handle, &destination)?;
+    if job.is_some() {
+        enforce_ocr_allowed(&state.app_data_dir)?;
+    }
     let _local_annotations = guard_against_pending_redactions(&state.db, handle.content_id)?;
+    if let Some(job) = job {
+        job.begin_publication()?;
+    }
     publish_no_clobber(&staged, &destination)?;
 
     Ok(DocxExportResult {
@@ -192,7 +240,44 @@ pub(super) fn export(
         page_count,
         pages_without_text,
         picture_count,
+        ocr_page_count,
     })
+}
+
+fn check_job(job: Option<&SearchablePdfJob<'_>>) -> AppResult<()> {
+    job.map_or(Ok(()), SearchablePdfJob::check)
+}
+
+fn guard_export_output(
+    state: &AppState,
+    requested: &Path,
+    source: &Path,
+    job: Option<&SearchablePdfJob<'_>>,
+) -> AppResult<OutputGuard> {
+    let outputs = [requested.to_path_buf()];
+    let inputs = [source.to_path_buf()];
+    if let Some(job) = job {
+        let lock = lock_document_file_operation_cancelable(|| job.check())?;
+        guard_outputs_with_lock(Some(state), &outputs, &inputs, lock)
+    } else {
+        guard_outputs(Some(state), &outputs, &inputs)
+    }
+}
+
+fn write_ocr_paragraphs(
+    package: &mut DocxPackage<File>,
+    budget: &mut TextBudget,
+    paragraphs: Vec<String>,
+) -> AppResult<bool> {
+    let mut has_text = false;
+    for text in paragraphs {
+        if !text.trim().is_empty() {
+            budget.record_counts(text.len(), 1)?;
+            package.write_paragraph(&text, ParagraphStyle::Body)?;
+            has_text = true;
+        }
+    }
+    Ok(has_text)
 }
 
 struct TextBudget {
@@ -210,6 +295,10 @@ impl TextBudget {
             ),
             Block::Picture(_) => return Ok(()),
         };
+        self.record_counts(bytes, paragraphs)
+    }
+
+    fn record_counts(&mut self, bytes: usize, paragraphs: usize) -> AppResult<()> {
         if bytes > self.bytes || paragraphs > self.paragraphs {
             return Err(AppError::InvalidInput("This PDF contains too much text for one editable DOCX. Split it into smaller PDFs and try again.".into()));
         }
@@ -223,7 +312,9 @@ fn source_pages(
     state: &AppState,
     handle: &DocumentHandle,
     page_count: u32,
+    job: Option<&SearchablePdfJob<'_>>,
 ) -> AppResult<Vec<(SourcePage, Option<CandidatePage>)>> {
+    check_job(job)?;
     let path = Path::new(&handle.path);
     let metadata = fs::symlink_metadata(path).map_err(|_| source_changed())?;
     if !metadata.is_file() {
@@ -238,6 +329,7 @@ fn source_pages(
         .take(MAX_SOURCE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| source_changed())?;
+    check_job(job)?;
     if bytes.len() as u64 > MAX_SOURCE_BYTES {
         return Err(source_size_error());
     }
@@ -248,6 +340,7 @@ fn source_pages(
         AppError::PdfEngine("Could not read the PDF structure for DOCX export.".into())
     })?;
     drop(bytes);
+    check_job(job)?;
     if has_pdf_encryption(&document) || document.trailer.has(b"Encrypt") {
         return Err(encrypted());
     }
@@ -263,6 +356,7 @@ fn source_pages(
     let mut preparation_budget = PreparationBudget::default();
     ids.into_values()
         .map(|id| {
+            check_job(job)?;
             let crop = visible_page_box(&document, id).map_err(|_| invalid_geometry())?;
             let rotation = page_rotation(&document, id).map_err(|_| invalid_geometry())? as u16;
             let candidates =
@@ -270,6 +364,36 @@ fn source_pages(
             Ok((SourcePage { crop, rotation }, candidates))
         })
         .collect()
+}
+
+fn source_id(path: &Path, job: Option<&SearchablePdfJob<'_>>) -> AppResult<uuid::Uuid> {
+    if !path
+        .symlink_metadata()
+        .map_err(|_| source_changed())?
+        .is_file()
+    {
+        return Err(source_changed());
+    }
+    let mut file = File::open(path).map_err(|_| source_changed())?;
+    let metadata = file.metadata().map_err(|_| source_changed())?;
+    if !metadata.is_file() || metadata.len() > MAX_SOURCE_BYTES {
+        return Err(source_changed());
+    }
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 64 * 1024];
+    let mut remaining = MAX_SOURCE_BYTES;
+    loop {
+        check_job(job)?;
+        let count = file.read(&mut buffer).map_err(|_| source_changed())?;
+        if count == 0 {
+            break;
+        }
+        remaining = remaining
+            .checked_sub(count as u64)
+            .ok_or_else(source_changed)?;
+        digest.update(&buffer[..count]);
+    }
+    Ok(content_uuid(&digest.finalize()))
 }
 
 fn require_new_destination(destination: &Path) -> AppResult<()> {

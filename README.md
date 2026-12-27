@@ -19,7 +19,7 @@ A school may need to print one page of a workbook. A small business may need to 
 | Organize | Merge or split files. Reorder, rotate, crop, duplicate, extract or delete pages. Insert blank pages or insert and replace pages from another PDF. |
 | Fill and mark | Fill supported PDF forms. Add visible signatures, initials, stamps and watermarks. Inspect signature fields. |
 | Edit | Add text boxes, images, shapes and links over existing pages. Move, resize or delete supported objects and replace simple text. Inspect page boundaries, tags and document metadata. Measure distances and areas. Edit or scrub metadata in a copy. |
-| Export | Save one page or a batch as PNG, JPEG or TIFF. Export editable DOCX with supported pictures, or save text as TXT, RTF, HTML or XML. Try CSV extraction for simple tables. Save an optimized copy without downsampling images. |
+| Export | Save one page or a batch as PNG, JPEG or TIFF. Export editable DOCX from text or scanned pages, or save text as TXT, RTF, HTML or XML. Try CSV extraction for simple tables. Save an optimized copy without downsampling images. |
 | Create | Turn PNG or JPEG files into a PDF, one image per page. Convert TXT, Markdown or HTML to a simple text PDF. |
 | Protect | Set or change PDF passwords and choose whether readers may print, copy or modify a document. Save a protected or unprotected copy. [Check digital PDF signatures offline](./docs/SIGNATURES.md). |
 | Print | Choose page ranges and scaling, then print through your system dialog. Cancel while pages are being prepared. |
@@ -52,11 +52,13 @@ Choose **Export → Word document (.docx)** and save to a new file. 900PDF turns
 
 Check the picture count after saving. The export can include up to 128 pictures, with a limit of 8 MiB per picture and 32 MiB in total. Large or complex pages can reach the processing limits earlier. Compare the reading order, picture placement and cell values with the original. Word may reflow the text. Sideways text, right-to-left text and OCR-only pages use the simpler paragraph export. Uneven rows, merged cells and complex layouts can become ordinary paragraphs. Complex artwork may be omitted.
 
-900PDF skips invisible text layers by default. For a searchable scan, choose **Include existing invisible text layers (such as OCR)** to use the recognized words. If the scan has no text layer, use **OCR → Save searchable PDF** first and open that copy.
+For scanned pages, turn on **Recognize scan pages with OCR** and [select the installed languages](./docs/OCR.md#editable-word-copies) in order, starting with the main language. The app recognizes text offline and adds it to the Word copy as editable paragraphs. You can follow the page counter and cancel before the new file is saved.
 
-Even with the option off, text covered by other artwork or hidden by a clipping path may appear in Word. Apply redactions to the PDF first and review the Word file before sharing it.
+Word OCR skips pages that already have a text layer, even a page number or an invisible layer. For an existing searchable scan, choose **Include existing invisible text layers (such as OCR)** to use those words. This is a separate choice and starts off. If a scan also has a selectable header, use [mixed-page recognition](./docs/OCR.md#scans-with-existing-text) first, open the searchable copy and include its invisible text when exporting to Word.
 
-Use an unencrypted PDF with at most 1,000 pages and a file size of up to 256 MiB. Pages without eligible text stay blank. If no pages have eligible text, 900PDF saves no Word file.
+Even with invisible layers excluded, text covered by other artwork or hidden by a clipping path may appear in Word. Apply redactions to the PDF first and review the Word file before sharing it.
+
+Use an unencrypted PDF with at most 1,000 pages and a file size of up to 256 MiB. Pages without exported text stay blank. If every page is blank after extraction and any requested OCR, 900PDF saves no Word file. Check recognized names, accents and amounts against the scan.
 
 ### Checking an archival PDF
 

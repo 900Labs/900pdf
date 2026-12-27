@@ -1169,6 +1169,12 @@ test command with `TMPDIR="$PWD/.tmp"`.
 
 ### Editable Word copies
 
+- [Recognize scanned pages](OCR.md#editable-word-copies) in Word export.
+  Check Swedish and English text after reopening in LibreOffice. Check
+  that existing text stays single and invisible layers require consent.
+  Stop during recognition and test missing languages. Check the original
+  and confirm no partial copy remains.
+
 - Exclude invisible text by default. Offer a separate choice for each
   export to include an existing hidden layer, including OCR. Test the
   entire package and the text reopened in LibreOffice.

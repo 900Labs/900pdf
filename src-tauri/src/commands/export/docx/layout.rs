@@ -70,11 +70,26 @@ struct PictureSlot {
 
 pub(super) struct Layout {
     blocks: Vec<Block>,
+    ocr_input: OcrInput,
     picture_slots: Vec<PictureSlot>,
     excluded_hidden_text: bool,
 }
 
+enum OcrInput {
+    TextLayer,
+    Scan,
+    AmbiguousCrop,
+}
+
 impl Layout {
+    pub(super) fn can_ocr(&self) -> AppResult<bool> {
+        match self.ocr_input {
+            OcrInput::TextLayer => Ok(false),
+            OcrInput::Scan => Ok(true),
+            OcrInput::AmbiguousCrop => Err(super::invalid_geometry()),
+        }
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.blocks.is_empty()
     }
@@ -170,7 +185,7 @@ pub(super) fn extract(
     source: SourcePage,
     include_hidden_text: bool,
 ) -> AppResult<Layout> {
-    let (lines, positioned, size, omitted) = handle.with_document(move |document| {
+    let (lines, positioned, size, omitted, ocr_input) = handle.with_document(move |document| {
         let page = document.pages().get(index)?;
         let geometry = PageGeometry::from_page(&page)?;
         let displayed = DisplayedPage::from_geometry(source.crop, source.rotation, geometry)?;
@@ -189,6 +204,17 @@ pub(super) fn extract(
                 "A PDF page contains too much text for editable DOCX export.".into(),
             ));
         }
+        // Preserve the user's hidden-text choice. Even text that was
+        // filtered out counts as an existing selectable layer.
+        let ocr_input = if count > 0 {
+            OcrInput::TextLayer
+        } else if page.boundaries().bounding().is_ok_and(|bounds| {
+            displayed.allows_full_page_ocr(source.crop, bounds_as_edges(bounds.bounds))
+        }) {
+            OcrInput::Scan
+        } else {
+            OcrInput::AmbiguousCrop
+        };
         let mut lines = PageLines::default();
         let mut excluded_hidden_text = false;
         let mut positioned = (displayed.allows_positioning() && count <= positioned::MAX_GLYPHS)
@@ -240,7 +266,13 @@ pub(super) fn extract(
                 }
             }
         }
-        Ok((lines.finish(), positioned, size, excluded_hidden_text))
+        Ok((
+            lines.finish(),
+            positioned,
+            size,
+            excluded_hidden_text,
+            ocr_input,
+        ))
     })?;
 
     let positioned = positioned.and_then(|candidate| candidate.rows(false));
@@ -272,6 +304,7 @@ pub(super) fn extract(
     };
     Ok(Layout {
         blocks: located.into_iter().map(|item| item.block).collect(),
+        ocr_input,
         picture_slots,
         excluded_hidden_text: omitted,
     })
@@ -821,6 +854,7 @@ mod tests {
         ];
         let display_height = 200.;
         let layout = Layout {
+            ocr_input: OcrInput::TextLayer,
             picture_slots: find_picture_slots(&blocks, display_height),
             blocks: blocks.into_iter().map(|item| item.block).collect(),
             excluded_hidden_text: false,
