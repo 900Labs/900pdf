@@ -222,20 +222,20 @@ def validate_standard_font_listing(report, expected):
     standard_require(sorted(names) == sorted(expected), "Source font families changed")
 
 
-def validate_archival_font_listing(report):
+def validate_archival_font_listing(report, count=3):
     lines = report.decode("utf-8").splitlines()
     fonts = lines[2:]
-    standard_require(len(fonts) == 3 and all(
+    standard_require(len(fonts) == count and all(
         re.search(r"\bType 3\s+\S+\s+yes\s+\S+\s+yes\b", line) for line in fonts
     ), "PDF/A selectable fonts or embedded Unicode mappings changed")
     object_ids = [re.search(r"\s(\d+)\s+(\d+)\s*$", line) for line in fonts]
-    standard_require(all(object_ids) and len({match.groups() for match in object_ids}) == 3,
+    standard_require(all(object_ids) and len({match.groups() for match in object_ids}) == count,
                      "PDF/A selectable font objects are not distinct")
 
 
-def standard_font_raster(path, page):
+def standard_font_raster(path, page, dpi=72):
     ppm = standard_font_poppler("pdftoppm", "-f", str(page), "-l", str(page),
-                                "-singlefile", "-r", "72", "-cropbox", path)
+                                "-singlefile", "-r", str(dpi), "-cropbox", path)
     header = re.match(rb"P6\n(\d+) (\d+)\n255\n", ppm)
     standard_require(header is not None, "Unexpected standard-font raster")
     width, height = map(int, header.groups())
@@ -244,7 +244,7 @@ def standard_font_raster(path, page):
     return width, height, rgb
 
 
-def compare_standard_font_page(before, after, original, saved, image_only, expected):
+def compare_standard_font_page(before, after, original, saved, image_only, expected, *, appearance=None):
     words = " ".join(expected).split()
     standard_require([word.text for word in before] == [word.text for word in after] == words,
             "Standard-font selectable words or order changed")
@@ -265,8 +265,9 @@ def compare_standard_font_page(before, after, original, saved, image_only, expec
         standard_require(ink_width >= max(1, (x1 - x0) * 0.45 - 2)
                          and len(word_ink) >= max(1, int((x1 - x0) * 0.25)),
                          "Standard-font visible word ink is incomplete")
-    difference = sum(abs(a - b) for a, b in zip(original[2], saved[2]))
-    standard_require(difference <= 5 * len(original[2]), "Standard-font page appearance changed")
+    source_pixels, archive_pixels = appearance if appearance is not None else (original[2], saved[2])
+    difference = sum(abs(a - b) for a, b in zip(source_pixels, archive_pixels))
+    standard_require(difference <= 5 * len(source_pixels), "Standard-font page appearance changed")
 
 
 def check_standard_fonts(directory):
@@ -295,6 +296,14 @@ ROTATED_SELECTABLE_LINES = [
     "Totalt / Total 1 234,50",
 ]
 ROTATED_SELECTABLE_STARTS = ((34, 52), (43, 99), (38, 147), (47, 197))
+BOLD_SELECTABLE_LINES = [
+    "Faktura / Årsöversikt 00042",
+    "Résumé Ångström",
+    "Antal / Qty 007",
+    "Totalt / Total 1 234,50",
+    "Referens REF-0042",
+]
+BOLD_SELECTABLE_STARTS = (*ROTATED_SELECTABLE_STARTS, (53, 239))
 
 
 def check_rotated_source_geometry(info):
@@ -309,9 +318,9 @@ def check_rotated_source_geometry(info):
                          "Rotated source crop or rotation changed")
 
 
-def check_rotated_source_positions(words):
+def check_rotated_source_positions(words, lines, starts):
     index = 0
-    for line, (x, baseline) in zip(ROTATED_SELECTABLE_LINES, ROTATED_SELECTABLE_STARTS):
+    for line, (x, baseline) in zip(lines, starts):
         first = words[index]
         left = float(first.attrib["xMin"])
         top = float(first.attrib["yMin"])
@@ -321,10 +330,38 @@ def check_rotated_source_positions(words):
         index += len(line.split())
 
 
-def check_rotated_selectable(directory):
-    source = directory / "pdfa-rotated-text-source.pdf"
-    image_only = directory / "pdfa-rotated-text-image-only.pdf"
-    archive = directory / "pdfa-rotated-text-selectable.pdf"
+def check_bold_word_ends(before, after, original, saved):
+    probes = {"Faktura", "Årsöversikt", "Résumé"}
+    source_ink = color_positions(original, lambda r, g, b: max(r, g, b) < 150)
+    archive_ink = color_positions(saved, lambda r, g, b: max(r, g, b) < 150)
+    checked = set()
+    for old, new in zip(before, after):
+        if old.text not in probes:
+            continue
+        x0, y0, x1, y1 = (float(old.attrib[key]) for key in ("xMin", "yMin", "xMax", "yMax"))
+        visible = [x + 0.5 for x, y in source_ink
+                   if x0 - 1 <= x + 0.5 <= x1 + 1 and y0 - 1 <= y + 0.5 <= y1 + 1]
+        standard_require(bool(visible), "A bold heading word is missing its source ink")
+        rightmost = max(visible)
+        left, top, right, bottom = (float(new.attrib[key]) for key in ("xMin", "yMin", "xMax", "yMax"))
+        standard_require(rightmost <= right + 1 and any(
+            max(left, rightmost - 1.5) <= x + 0.5 <= right + 1
+            and top <= y + 0.5 <= bottom for x, y in archive_ink
+        ), "A selectable bold word misses the final printed letter before a space")
+        checked.add(old.text)
+    standard_require(checked == probes, "Bold heading word-end probes are incomplete")
+
+
+def check_rotated_selectable(directory, *, bold=False):
+    prefix = "pdfa-bold-text" if bold else "pdfa-rotated-text"
+    source = directory / f"{prefix}-source.pdf"
+    image_only = directory / f"{prefix}-image-only.pdf"
+    archive = directory / f"{prefix}-selectable.pdf"
+    expected = BOLD_SELECTABLE_LINES if bold else ROTATED_SELECTABLE_LINES
+    starts = BOLD_SELECTABLE_STARTS if bold else ROTATED_SELECTABLE_STARTS
+    families = ("Helvetica", "Times-Roman", "Courier")
+    if bold:
+        families += ("Helvetica-Bold", "Times-Bold")
 
     def lines(path):
         result = standard_font_poppler("pdftotext", "-cropbox", "-raw", "-enc", "UTF-8", path, "-").decode("utf-8").split("\f")
@@ -338,21 +375,40 @@ def check_rotated_selectable(directory):
         return [page.findall(".//{*}word") for page in pages]
 
     check_rotated_source_geometry(standard_font_poppler("pdfinfo", "-box", "-f", "1", "-l", "4", source).decode("utf-8"))
-    standard_require(lines(source) == [ROTATED_SELECTABLE_LINES] * 4, "Rotated source text or order changed")
-    standard_require(lines(archive) == [ROTATED_SELECTABLE_LINES] * 4, "Rotated selectable text or order changed")
+    standard_require(lines(source) == [expected] * 4, "Rotated source text or order changed")
+    standard_require(lines(archive) == [expected] * 4, "Rotated selectable text or order changed")
     standard_require(lines(image_only) == [[]] * 4, "Rotated image-only reference contains text")
     for number in range(1, 5):
-        validate_standard_font_listing(standard_font_poppler("pdffonts", "-f", str(number), "-l", str(number), source),
-                                       ("Helvetica", "Times-Roman", "Courier"))
-    validate_archival_font_listing(standard_font_poppler("pdffonts", archive))
+        validate_standard_font_listing(
+            standard_font_poppler("pdffonts", "-f", str(number), "-l", str(number), source), families
+        )
+    validate_archival_font_listing(standard_font_poppler("pdffonts", archive), len(families))
     standard_require(len(standard_font_poppler("pdffonts", image_only).decode("utf-8").splitlines()) == 2,
                      "Rotated image-only reference unexpectedly contains fonts")
     for number, (before, after) in enumerate(zip(words(source), words(archive)), 1):
-        check_rotated_source_positions(before)
-        compare_standard_font_page(before, after, standard_font_raster(source, number),
-                                   standard_font_raster(archive, number), standard_font_raster(image_only, number),
-                                   ROTATED_SELECTABLE_LINES)
-    print("Poppler verified rotated PDF/A text, word positions, font mappings and pixels")
+        check_rotated_source_positions(before, expected, starts)
+        original = standard_font_raster(source, number)
+        saved = standard_font_raster(archive, number)
+        appearance = None
+        if bold:
+            # At 72 dpi, Poppler hints the original vector headings and downsamples the
+            # 150 dpi archive image differently. Compare appearance at the export resolution.
+            source_150 = standard_font_raster(source, number, dpi=150)
+            archive_150 = standard_font_raster(archive, number, dpi=150)
+            reference_150 = standard_font_raster(image_only, number, dpi=150)
+            standard_require(source_150[:2] == archive_150[:2] == reference_150[:2] == (896, 584),
+                             "Bold archive raster dimensions changed at export resolution")
+            standard_require(archive_150 == reference_150,
+                             "Bold selection changed archival pixels at export resolution")
+            appearance = (source_150[2], archive_150[2])
+        compare_standard_font_page(before, after, original, saved,
+                                   standard_font_raster(image_only, number), expected, appearance=appearance)
+        if bold:
+            check_bold_word_ends(before, after, original, saved)
+    if bold:
+        print("Poppler verified rotated bold headings, word endings, font mappings and unchanged archival pixels")
+    else:
+        print("Poppler verified rotated PDF/A text, word positions, font mappings and pixels")
 
 
 def check_searchable_pdfa(directory):
@@ -1355,6 +1411,8 @@ if __name__ == "__main__":
         directory = Path(sys.argv[1])
         if sys.argv[2] == "--rotated-selectable-only":
             check_rotated_selectable(directory)
+        elif sys.argv[2] == "--bold-selectable-only":
+            check_rotated_selectable(directory, bold=True)
         elif sys.argv[2] == "--standard-fonts-only":
             check_standard_fonts(directory)
         elif sys.argv[2] == "--signed-copies-only":
@@ -1376,6 +1434,9 @@ if __name__ == "__main__":
         if len(sys.argv) > 2 and sys.argv[2] == "--rotated-selectable-only":
             detail = str(error) if isinstance(error, StandardFontError) else "verification failed"
             sys.exit(f"Rotated selectable outputs: {detail}")
+        if len(sys.argv) > 2 and sys.argv[2] == "--bold-selectable-only":
+            detail = str(error) if isinstance(error, StandardFontError) else "verification failed"
+            sys.exit(f"Bold selectable outputs: {detail}")
         if len(sys.argv) > 2 and sys.argv[2] == "--standard-fonts-only":
             detail = str(error) if isinstance(error, StandardFontError) else "verification failed"
             sys.exit(f"Standard-font outputs: {detail}")

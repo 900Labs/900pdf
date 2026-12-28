@@ -45,7 +45,9 @@ Acknowledge the changes, choose a new PDF filename and wait for conversion. You 
 
 Look for text-only pages with clearly separated lines of dark text that read upright on screen. Pages rotated by 90°, 180° or 270° can qualify when the text orientation compensates for that rotation. A crop can start away from the original page corner. All characters must fit inside the displayed crop. Sideways lines and skewed text are unsupported.
 
-The supported fonts are regular **Helvetica**, **Courier** and **Times-Roman** using standard Type 1 definitions with explicit WinAnsi encoding. Different lines can use different supported fonts. A line that switches fonts partway through is unsupported. Embedded fonts, bold or italic variants, custom encodings and images are outside this method. Unusual spacing or very dense text may also require another method.
+Use regular **Helvetica**, **Courier** or **Times-Roman** for the body. A page can start with one or more **Helvetica-Bold** or **Times-Bold** headings on separate lines above the regular text. For example, an invoice can have a bold title followed by a regular invoice number and amount. Use font sizes from 8 to 120 points and standard Type 1 definitions with explicit WinAnsi encoding.
+
+Keep each line in one font. This method cannot preserve a bold label and regular amount on the same line, bold text after the body starts, or pages with only bold text. Embedded fonts, other font variants, custom encodings and images are unsupported. Unusual spacing or very dense text may also require another method.
 
 900PDF checks the source characters, positions and visible ink. It then reopens the proposed copy and compares the text and placement before validation. Search for an identifier, an accented word and a number with punctuation in your PDF reader. Check that the highlights sit over the visible letters and digits, especially near cropped edges.
 

@@ -584,10 +584,12 @@ output checks above. Use synthetic invoices and confirm that the exported
 sheets open, a single cell can be edited and the other values stay intact
 after saving and reopening. Include leading zeros and formula-like text.
 
-The selectable PDF/A fixture uses regular Helvetica, Courier and
-Times-Roman with explicit WinAnsi encoding. With OCR off, check accented
-words, exact amounts and selection positions after reopening. Compare
-the selectable copy against the image-only rendering and require veraPDF
+The selectable PDF/A fixtures use regular Helvetica, Courier and
+Times-Roman, plus separate Helvetica-Bold and Times-Bold headings above
+regular text. Use standard Type 1 fonts with explicit WinAnsi encoding.
+With OCR off, check accented words, exact amounts and selection positions
+after reopening at all four rotations. Compare the selectable copy with
+the image-only rendering in PDFium and Poppler and require veraPDF
 validation before saving.
 
 The desktop CI matrix also requires a JDK (17 or newer), [veraPDF](docs/PDFA.md) and the [signature checker libraries](docs/SIGNATURES.md). Set `JAVA_HOME` to the JDK and use a disposable directory outside the checkout. The helpers also accept `--from-file` for veraPDF and `--from-dir` for the signature checker. On Linux or macOS run these commands from the project root.

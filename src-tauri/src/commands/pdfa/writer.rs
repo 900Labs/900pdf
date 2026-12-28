@@ -522,11 +522,13 @@ mod tests {
             page(vec![line(StandardFont::Helvetica, 110., 6.)], "É"),
             page(
                 vec![
-                    line(StandardFont::TimesRoman, 110., 5.),
-                    line(StandardFont::Courier, 90., 7.),
-                    line(StandardFont::Helvetica, 70., 6.),
+                    line(StandardFont::HelveticaBold, 130., 6.5),
+                    line(StandardFont::TimesBold, 110., 5.5),
+                    line(StandardFont::TimesRoman, 90., 5.),
+                    line(StandardFont::Courier, 70., 7.),
+                    line(StandardFont::Helvetica, 50., 6.),
                 ],
-                "É\nÉ\nÉ",
+                "É\nÉ\nÉ\nÉ\nÉ",
             ),
         ];
         let font = selection::Font::new(&pages).unwrap();
@@ -559,12 +561,14 @@ mod tests {
             .unwrap()
             .as_dict()
             .unwrap();
-        assert_eq!(resources.len(), 3);
+        assert_eq!(resources.len(), 5);
         let mut ids = Vec::new();
         for (resource, name, width) in [
             (b"SEL".as_slice(), b"ArchiveSelection".as_slice(), 600.),
             (b"SELC", b"ArchiveCourierSelection", 700.),
             (b"SELT", b"ArchiveTimesSelection", 500.),
+            (b"SELHB", b"ArchiveHelveticaBoldSelection", 650.),
+            (b"SELTB", b"ArchiveTimesBoldSelection", 550.),
         ] {
             let id = resources.get(resource).unwrap().as_reference().unwrap();
             assert!(!ids.contains(&id));
@@ -591,7 +595,10 @@ mod tests {
             .filter(|op| op.operator == "Tf")
             .map(|op| op.operands[0].as_name().unwrap())
             .collect();
-        assert_eq!(fonts, [b"SELT".as_slice(), b"SELC", b"SEL"]);
+        assert_eq!(
+            fonts,
+            [b"SELHB".as_slice(), b"SELTB", b"SELT", b"SELC", b"SEL"]
+        );
     }
 
     fn sample_recognition(x: f32, digit: u8) -> Document {

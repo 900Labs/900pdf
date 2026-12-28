@@ -1237,6 +1237,10 @@ test command with `TMPDIR="$PWD/.tmp"`.
 - For eligible digital text, verify the visible characters and reconstruct
   their positions over the same page image used for image-only export.
   Require the reopened text check and veraPDF before publication.
+- Check standalone Helvetica-Bold and Times-Bold headings above regular
+  text on cropped pages at all four rotations. Verify the last letter
+  in each highlighted word. Refuse mixed styles on one line, hidden text
+  and clipped headings without writing a copy.
 - Keep character widths separate across regular Helvetica, Courier and
   Times-Roman with explicit WinAnsi encoding. Check a mixed-font page
   alongside pages using each new face alone.

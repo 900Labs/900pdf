@@ -2822,14 +2822,15 @@ test('preserves original text only after explicit selection and consent on a com
   const preserve = dialog.getByRole('radio', { name: 'Preserve original selectable text' })
   await expect(preserve).not.toBeChecked()
   await expect(dialog).toContainText('upright visible text, including quarter-turn rotations')
-  await expect(dialog).toContainText(
-    'regular Helvetica, Courier or Times-Roman with explicit WinAnsi'
-  )
+  await expect(dialog).toContainText('Helvetica, Courier or Times-Roman')
+  await expect(dialog).toContainText('Helvetica-Bold or Times-Bold')
   await expect(dialog.getByRole('button', { name: 'Create image-only copy' })).toHaveCount(0)
   await preserve.check()
   await expect(
     dialog.getByText('upright visible text, including quarter-turn rotations', { exact: false })
   ).toHaveCount(1)
+  await expect(dialog).toContainText('Helvetica-Bold or Times-Bold headings above regular text')
+  await expect(dialog).toContainText('Type 1 with explicit WinAnsi encoding')
   await expect(dialog).toContainText('The app checks visible text and ink.')
   await expect(dialog).toContainText('150 dpi page images and a new text layer.')
   await expect(dialog).toContainText('No OCR is used.')

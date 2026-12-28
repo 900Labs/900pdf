@@ -2,6 +2,9 @@ use super::*;
 use lopdf::content::{Content, Operation};
 use ninehundredpdf_lib::commands::pdfa::{export_pdfa_preserving_text, PdfaResult};
 
+#[path = "bold_text.rs"]
+mod bold_text;
+
 const ANGLES: [i32; 4] = [0, 90, 180, 270];
 const DISPLAY: (u32, u32) = (430, 280);
 const EXPECTED: [&str; 4] = [
@@ -70,7 +73,7 @@ fn native_pdfa_preserves_upright_text_across_rotations() {
             assert_eq!(checked.page_count, 4);
             assert!(checked.output_path.is_none() && checked.findings.is_empty());
         }
-        check_selection(&state, &id, &archive, &image);
+        check_selection(&state, &id, &archive, &image, &EXPECTED, 2.);
 
         let saved = fs::read(&selectable).unwrap();
         assert!(
@@ -115,8 +118,10 @@ fn check_selection(
     source: &str,
     archive: &str,
     image_only: &str,
+    expected: &[&str],
+    end_tolerance: f32,
 ) {
-    let canonical = EXPECTED.join("\n");
+    let canonical = expected.join("\n");
     let without_line_breaks = |text: &str| {
         text.chars()
             .filter(|ch| !matches!(ch, '\r' | '\n'))
@@ -151,11 +156,12 @@ fn check_selection(
             "Selection changed the archived pixels at {angle} degrees"
         );
     }
-    for phrase in EXPECTED
-        .into_iter()
-        .chain(EXPECTED.iter().flat_map(|line| line.split_whitespace()))
+    for phrase in expected
+        .iter()
+        .copied()
+        .chain(expected.iter().flat_map(|line| line.split_whitespace()))
     {
-        let occurrences: usize = EXPECTED
+        let occurrences: usize = expected
             .iter()
             .map(|line| line.matches(phrase).count())
             .sum();
@@ -181,7 +187,7 @@ fn check_selection(
                 assert!(
                     (old.x - new.x).abs() <= 2.
                         && (old.y - new.y).abs() <= 4.
-                        && (old.x + old.width - new.x - new.width).abs() <= 2.
+                        && (old.x + old.width - new.x - new.width).abs() <= end_tolerance
                         && (old.y + old.height - new.y - new.height).abs() <= 4.,
                     "Misplaced search term {phrase:?} on page {}: {old:?} to {new:?}",
                     page + 1
