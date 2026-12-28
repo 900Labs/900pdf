@@ -10,6 +10,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Save reviewed tables as an Excel workbook. Each sheet identifies the
+  source page and table. Text cells preserve identifiers and keep
+  formula-like values literal. Yellow cells need review.
+
 - Preview table rows beside the source page before saving CSV. Optional
   offline OCR can find scanned rows directly and flag uncertain cells.
 

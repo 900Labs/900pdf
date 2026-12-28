@@ -29,6 +29,7 @@
   let dialog: HTMLDialogElement
   let closed = false
   let phase = $state<'ready' | 'previewing' | 'choosing' | 'saving' | 'canceling' | 'done'>('ready')
+  let savedFormat = $state<'csv' | 'xlsx'>('csv')
   let includeHiddenText = $state(false)
   let useOcr = $state(false)
   let recognizeMixedPages = $state(false)
@@ -61,6 +62,7 @@
   )
   const pageRows = $derived(preview?.rows.filter(row => row.page === page) ?? [])
   const shownRows = $derived(pageRows.slice(rowOffset, rowOffset + 50))
+  const excelOverLimit = $derived((preview?.rows.filter(row => row.row === 1).length ?? 0) > 256)
 
   function newJobId(): string {
     if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
@@ -248,12 +250,13 @@
         }
       })
   }
-  async function run(kind: 'preview' | 'save'): Promise<void> {
+  async function run(kind: 'preview' | 'save', format: 'csv' | 'xlsx' = 'csv'): Promise<void> {
     if (
       !current() ||
       phase !== 'ready' ||
       (kind === 'preview' && !canPreview) ||
-      (kind === 'save' && (!preview || preview.rows.length === 0))
+      (kind === 'save' &&
+        (!preview || preview.rows.length === 0 || (format === 'xlsx' && excelOverLimit)))
     )
       return
     const expected = preview
@@ -272,13 +275,22 @@
       if (kind === 'save') {
         phase = 'choosing'
         outputPath = await save({
-          title: t('toolbar.tableReview.save'),
-          filters: [{ name: 'CSV', extensions: ['csv'] }],
-          defaultPath: source.fileName.replace(/\.pdf$/i, '') + '.csv',
+          title: t(
+            format === 'xlsx' ? 'toolbar.tableReview.excelSave' : 'toolbar.tableReview.save'
+          ),
+          filters: [{ name: format === 'xlsx' ? 'Excel' : 'CSV', extensions: [format] }],
+          defaultPath: source.fileName.replace(/\.pdf$/i, '') + `.${format}`,
         })
         if (!current() || !outputPath) return
-        if (!/\.csv$/i.test(outputPath) || outputPath === source.filePath) {
-          await showError(t('toolbar.tableReview.newFile'))
+        if (
+          !(format === 'xlsx' ? /\.xlsx$/i : /\.csv$/i).test(outputPath) ||
+          outputPath === source.filePath
+        ) {
+          await showError(
+            t(
+              format === 'xlsx' ? 'toolbar.tableReview.excelNewFile' : 'toolbar.tableReview.newFile'
+            )
+          )
           return
         }
       }
@@ -350,10 +362,16 @@
           resultRegion?.scrollIntoView?.({ block: 'nearest' })
         }
       } else if (expected && outputPath) {
-        await saveReviewedTables({ ...options, expected, outputPath })
+        await saveReviewedTables({
+          ...options,
+          expected,
+          outputPath,
+          ...(format === 'xlsx' ? { format: 'xlsx' as const } : {}),
+        })
         if (!current()) return
         error = ''
         completed = true
+        savedFormat = format
         phase = 'done'
         await tick()
         if (!closed) {
@@ -381,7 +399,9 @@
                   ? apiError.code === 'Unknown' ||
                     apiError.details?.kind === 'response_payload_invalid'
                     ? 'toolbar.pdfa.copyUnknown'
-                    : 'toolbar.tableReview.saveRefused'
+                    : format === 'xlsx'
+                      ? 'toolbar.tableReview.excelSaveRefused'
+                      : 'toolbar.tableReview.saveRefused'
                   : 'toolbar.tableReview.failed'
           )
         )
@@ -417,7 +437,9 @@
   </div>
   <div class="modal-body">
     {#if phase === 'done'}
-      <p role="status" tabindex="-1" bind:this={resultRegion}>{t('toolbar.tableReview.saved')}</p>
+      <p role="status" tabindex="-1" bind:this={resultRegion}>
+        {t(savedFormat === 'xlsx' ? 'toolbar.tableReview.excelSaved' : 'toolbar.tableReview.saved')}
+      </p>
     {:else}
       <p>{t('toolbar.tableReview.summary')}</p>
       <p>{t('toolbar.export.invisibleTextWarning')}</p>
@@ -487,6 +509,7 @@
       >
       {#if preview}
         <p class="hint">{t('toolbar.tableReview.importAsText')}</p>
+        <p id="review-excel-help" class="hint">{t('toolbar.tableReview.excelHelp')}</p>
         <div class="review" tabindex="-1" bind:this={resultRegion}>
           {#if preview.pagesWithoutTables.length}
             <p>
@@ -623,6 +646,11 @@
         class="toolbar-btn primary"
         disabled={phase !== 'ready' || !preview || preview.rows.length === 0}
         onclick={() => void run('save')}>{t('toolbar.tableReview.save')}</button
+      ><button
+        class="toolbar-btn primary"
+        disabled={phase !== 'ready' || !preview || preview.rows.length === 0 || excelOverLimit}
+        aria-describedby="review-excel-help"
+        onclick={() => void run('save', 'xlsx')}>{t('toolbar.tableReview.excelSave')}</button
       >{/if}
   </div>
 </dialog>

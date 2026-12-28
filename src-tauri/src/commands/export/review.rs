@@ -1,4 +1,6 @@
 //! Prepare an offline table preview and publish only freshly verified rows.
+mod workbook;
+
 use std::collections::HashSet;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{BufWriter, ErrorKind, Read, Write};
@@ -34,6 +36,49 @@ const MAX_ROWS: usize = 5_000;
 const MAX_COLUMNS: usize = 128;
 const MAX_CELL_BYTES: usize = 4_096;
 const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReviewFormat {
+    Csv,
+    Xlsx,
+}
+
+impl ReviewFormat {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Csv => "csv",
+            Self::Xlsx => "xlsx",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Csv => "CSV",
+            Self::Xlsx => "XLSX",
+        }
+    }
+
+    fn policy_purpose(self) -> &'static str {
+        match self {
+            Self::Csv => "table CSV",
+            Self::Xlsx => "table XLSX",
+        }
+    }
+
+    fn check_extension(self, destination: &Path) -> AppResult<()> {
+        if destination
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(self.extension()))
+        {
+            Ok(())
+        } else {
+            Err(AppError::InvalidInput(format!(
+                "Choose a new .{} file for the table review.",
+                self.extension()
+            )))
+        }
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 pub struct TableReviewOptions<'a> {
@@ -112,6 +157,46 @@ pub fn save_reviewed_tables(
     options: TableReviewOptions<'_>,
     job: &SearchablePdfJob<'_>,
 ) -> AppResult<()> {
+    save_reviewed_tables_as(
+        state,
+        doc_id,
+        output_path,
+        expected,
+        options,
+        job,
+        ReviewFormat::Csv,
+    )
+}
+
+/// Save a new workbook using freshly extracted cells matching the exact preview.
+pub fn save_reviewed_workbook(
+    state: State<'_, AppState>,
+    doc_id: String,
+    output_path: String,
+    expected: &TableReviewPreview,
+    options: TableReviewOptions<'_>,
+    job: &SearchablePdfJob<'_>,
+) -> AppResult<()> {
+    save_reviewed_tables_as(
+        state,
+        doc_id,
+        output_path,
+        expected,
+        options,
+        job,
+        ReviewFormat::Xlsx,
+    )
+}
+
+pub(super) fn save_reviewed_tables_as(
+    state: State<'_, AppState>,
+    doc_id: String,
+    output_path: String,
+    expected: &TableReviewPreview,
+    options: TableReviewOptions<'_>,
+    job: &SearchablePdfJob<'_>,
+    format: ReviewFormat,
+) -> AppResult<()> {
     run_review(job, || {
         options.validate()?;
         validate_expected(expected)?;
@@ -121,15 +206,8 @@ pub fn save_reviewed_tables(
         }
         let source = Path::new(&handle.path);
         let requested = PathBuf::from(output_path);
-        if !requested
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
-        {
-            return Err(AppError::InvalidInput(
-                "Choose a new .csv file for the table review.".into(),
-            ));
-        }
-        let guard = guard_destination(&state, &requested, source, job)?;
+        format.check_extension(&requested)?;
+        let guard = guard_destination(&state, &requested, source, job, format)?;
         let destination = guard.output(0).to_owned();
         drop(guard);
 
@@ -141,17 +219,26 @@ pub fn save_reviewed_tables(
             AppError::InvalidInput("Choose a destination for the reviewed tables.".into())
         })?;
         let staging = ExportStaging::new(parent, "table-review")?;
-        let staged = staging.0.join("tables.csv");
-        write_staged_csv(&staged, &fresh.rows, job)?;
+        let staged = staging.0.join(format!("tables.{}", format.extension()));
+        let staged_file = create_staged_file(&staged)?;
+        match format {
+            ReviewFormat::Csv => write_csv_file(staged_file, &fresh.rows, job)?,
+            ReviewFormat::Xlsx => workbook::write_workbook(staged_file, &fresh.rows, job)?,
+        }
 
-        let guard = guard_destination(&state, &requested, source, job)?;
+        let guard = guard_destination(&state, &requested, source, job, format)?;
         if guard.output(0) != destination {
-            return Err(AppError::FileSystem(
-                "The CSV destination changed during table review.".into(),
-            ));
+            return Err(AppError::FileSystem(format!(
+                "The {} destination changed during table review.",
+                format.label()
+            )));
         }
         with_verified_revision(&state, &handle, &source_file, options, job, || {
-            enforce_resolved_path_allowed(&state.app_data_dir, &destination, "table CSV")?;
+            enforce_resolved_path_allowed(
+                &state.app_data_dir,
+                &destination,
+                format.policy_purpose(),
+            )?;
             job.begin_publication()?;
             publish_no_clobber(&staged, &destination)?;
             Ok(())
@@ -437,6 +524,7 @@ fn guard_destination(
     requested: &Path,
     source: &Path,
     job: &SearchablePdfJob<'_>,
+    format: ReviewFormat,
 ) -> AppResult<OutputGuard> {
     let lock = lock_document_file_operation_cancelable(|| job.check())?;
     let guard = guard_outputs_with_lock(
@@ -448,22 +536,19 @@ fn guard_destination(
     let destination = guard.output(0);
     match destination.symlink_metadata() {
         Ok(_) => {
-            return Err(AppError::InvalidInput(
-                "The CSV destination already exists. Choose a new file.".into(),
-            ));
+            return Err(AppError::InvalidInput(format!(
+                "The {} destination already exists. Choose a new file.",
+                format.label()
+            )));
         }
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    enforce_resolved_path_allowed(&state.app_data_dir, destination, "table CSV")?;
+    enforce_resolved_path_allowed(&state.app_data_dir, destination, format.policy_purpose())?;
     Ok(guard)
 }
 
-fn write_staged_csv(
-    path: &Path,
-    rows: &[TableReviewRow],
-    job: &SearchablePdfJob<'_>,
-) -> AppResult<()> {
+fn create_staged_file(path: &Path) -> AppResult<File> {
     let mut options = OpenOptions::new();
     options.create_new(true).write(true);
     #[cfg(unix)]
@@ -471,7 +556,15 @@ fn write_staged_csv(
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut writer = BufWriter::new(options.open(path)?);
+    Ok(options.open(path)?)
+}
+
+fn write_csv_file(
+    file: File,
+    rows: &[TableReviewRow],
+    job: &SearchablePdfJob<'_>,
+) -> AppResult<()> {
+    let mut writer = BufWriter::new(file);
     write_csv(&mut writer, rows, || job.check())?;
     writer.flush()?;
     writer.get_ref().sync_all()?;
@@ -536,6 +629,18 @@ fn invalid_rows() -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requires_a_filename_extension_matching_the_review_format() {
+        for (format, correct, wrong) in [
+            (ReviewFormat::Csv, "tables.CSV", "tables.xlsx"),
+            (ReviewFormat::Xlsx, "tables.XLSX", "tables.csv"),
+        ] {
+            assert!(format.check_extension(Path::new(correct)).is_ok());
+            assert!(format.check_extension(Path::new(wrong)).is_err());
+            assert!(format.check_extension(Path::new("tables")).is_err());
+        }
+    }
 
     #[test]
     fn reviewed_csv_keeps_source_text_and_uses_existing_csv_quoting() {

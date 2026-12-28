@@ -414,7 +414,11 @@ export interface PdfApiCommandMap {
     result: PdfTablePreview
   }
   save_reviewed_tables: {
-    args: PdfTableReviewOptions & { expected: PdfTablePreview; outputPath: string }
+    args: PdfTableReviewOptions & {
+      expected: PdfTablePreview
+      outputPath: string
+      format?: 'csv' | 'xlsx'
+    }
     result: void
   }
   convert_images_to_pdf: {

@@ -1,16 +1,20 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createPdfApiClient, type ApplyDirectObjectEditsRequest } from './index.js'
+import {
+  createPdfApiClient,
+  type ApplyDirectObjectEditsRequest,
+  type SaveReviewedTablesRequest,
+} from './index.js'
 import type { ApiCommandRunner } from '../protocol/client.js'
 
 describe('pdf API command client', () => {
-  it('sends the reviewed rows and a new job ID when saving CSV', async () => {
+  it('sends the reviewed rows, a new job ID and any requested save format', async () => {
     const preview = {
       sourceRevision: '00000000-0000-4000-8000-000000000003',
       pageCount: 1,
       rows: [{ page: 1, table: 1, row: 1, cells: ['Item', '4'], uncertain: [false, true] }],
       pagesWithoutTables: [],
     }
-    const runner = vi.fn().mockResolvedValueOnce(preview).mockResolvedValueOnce(undefined)
+    const runner = vi.fn().mockResolvedValue(undefined).mockResolvedValueOnce(preview)
     const client = createPdfApiClient(runner as ApiCommandRunner)
     const request = {
       docId: 'doc-1',
@@ -25,11 +29,26 @@ describe('pdf API command client', () => {
       expected: preview,
       outputPath: 'reviewed.csv',
     }
+    const csv: SaveReviewedTablesRequest = {
+      ...save,
+      jobId: '00000000-0000-4000-8000-000000000004',
+      format: 'csv',
+    }
+    const workbook: SaveReviewedTablesRequest = {
+      ...save,
+      jobId: '00000000-0000-4000-8000-000000000005',
+      outputPath: 'reviewed.xlsx',
+      format: 'xlsx',
+    }
     await expect(client.previewPdfTables(request)).resolves.toEqual(preview)
     await expect(client.saveReviewedTables(save)).resolves.toBeUndefined()
-    expect(runner.mock.calls).toEqual([
+    await expect(client.saveReviewedTables(csv)).resolves.toBeUndefined()
+    await expect(client.saveReviewedTables(workbook)).resolves.toBeUndefined()
+    expect(runner.mock.calls).toStrictEqual([
       ['preview_pdf_tables', request],
       ['save_reviewed_tables', save],
+      ['save_reviewed_tables', csv],
+      ['save_reviewed_tables', workbook],
     ])
   })
 

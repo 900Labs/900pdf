@@ -36,7 +36,7 @@ grant that permission. Check both choices again after cancelling.
 
 ## Reviewing tables
 
-Open **Export → Review tables (CSV)**. To include scanned pages, choose
+Open **Export → Review tables (CSV or Excel)**. To include scanned pages, choose
 **Recognize scan pages with OCR** and select the installed languages.
 Enable **Recognize scans on pages with text** for scans with selectable
 headings. Including an existing invisible layer is a separate choice.
@@ -49,6 +49,12 @@ and any pages where the app found no tables.
 Review supports unencrypted PDFs up to 256 MiB and 1,000 pages. The
 preview holds up to 5,000 rows, 128 columns and 2 MiB of text, with at
 most 4,096 bytes per cell. Split larger documents before reviewing.
+
+Choose **Save reviewed CSV** or **Save Excel workbook**. In the workbook,
+each table has a sheet named for the source page and table number.
+Yellow cells mark uncertain recognition. Check these values and convert
+any amounts needed for calculations from text to numbers. Split documents
+with more than 256 tables before saving a workbook.
 
 Save to a new file. The app extracts the rows again, including a second
 OCR pass if enabled. If the results differ, preview again. An empty

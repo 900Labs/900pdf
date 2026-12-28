@@ -10,8 +10,8 @@
 //!   PNG/JPEG/TIFF file set in a caller-selected directory.
 //! - [`export_tables_to_csv`] — Extracts conservative delimiter-based table
 //!   candidates from selectable text into CSV.
-//! - [`preview_pdf_tables`] and [`save_reviewed_tables`] — Review offline table
-//!   extraction and save a verified CSV.
+//! - [`preview_pdf_tables`], [`save_reviewed_tables`] and [`save_reviewed_workbook`]
+//!   — Review offline table extraction and save a verified CSV or workbook.
 //! - [`convert_images_to_pdf`] and [`convert_text_file_to_pdf`] — Build simple
 //!   local PDFs from image or text-like sources.
 //! - [`optimize_pdf_lossless`] — Rewrites a PDF with object pruning and stream
@@ -72,8 +72,8 @@ mod review;
 mod text_layer;
 
 pub use review::{
-    preview_pdf_tables, save_reviewed_tables, TableReviewOptions, TableReviewPreview,
-    TableReviewRow,
+    preview_pdf_tables, save_reviewed_tables, save_reviewed_workbook, TableReviewOptions,
+    TableReviewPreview, TableReviewRow,
 };
 
 const DEFAULT_IMAGE_BATCH_PREFIX: &str = "page";
@@ -870,7 +870,10 @@ fn validate_ocr_job_id(job_id: &str) -> AppResult<()> {
 }
 
 pub(crate) mod ipc {
+    use tauri::ipc::{InvokeBody, Request};
     use tauri::{Manager, State};
+
+    use super::review::{save_reviewed_tables_as, ReviewFormat};
 
     use super::{
         AppResult, AppState, DocxExportResult, TableCsvExportResult, TableReviewOptions,
@@ -961,7 +964,9 @@ pub(crate) mod ipc {
         include_hidden_text: Option<bool>,
         output_path: String,
         expected: TableReviewPreview,
+        request: Request<'_>,
     ) -> AppResult<()> {
+        let format = review_output_format(request.body())?;
         super::validate_ocr_job_id(&job_id)?;
         tauri::async_runtime::spawn_blocking(move || {
             let job = new_searchable_pdf_event_job(&app, &job_id)?;
@@ -970,10 +975,61 @@ pub(crate) mod ipc {
                 recognize_mixed_pages,
                 include_hidden_text: include_hidden_text.unwrap_or_default(),
             };
-            super::save_reviewed_tables(app.state(), doc_id, output_path, &expected, options, &job)
+            save_reviewed_tables_as(
+                app.state(),
+                doc_id,
+                output_path,
+                &expected,
+                options,
+                &job,
+                format,
+            )
         })
         .await
         .map_err(|_| super::AppError::PdfEngine("Table review worker stopped.".into()))?
+    }
+
+    fn review_output_format(body: &InvokeBody) -> AppResult<ReviewFormat> {
+        // Option<String> would conflate an explicit null with an omitted field.
+        let format = match body {
+            InvokeBody::Json(serde_json::Value::Object(args)) => args
+                .get("format")
+                .map_or(Some("csv"), serde_json::Value::as_str),
+            _ => None,
+        };
+        match format {
+            Some("csv") => Ok(ReviewFormat::Csv),
+            Some("xlsx") => Ok(ReviewFormat::Xlsx),
+            _ => Err(super::AppError::InvalidInput(
+                "Table export format must be csv or xlsx.".into(),
+            )),
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn validates_optional_table_export_format() {
+        use serde_json::json;
+
+        for (body, expected) in [
+            (json!({}), ReviewFormat::Csv),
+            (json!({"format": "csv"}), ReviewFormat::Csv),
+            (json!({"format": "xlsx"}), ReviewFormat::Xlsx),
+        ] {
+            assert_eq!(
+                review_output_format(&InvokeBody::Json(body)).unwrap(),
+                expected
+            );
+        }
+        for value in [
+            json!(null),
+            json!("pdf"),
+            json!("XLSX"),
+            json!(1),
+            json!([]),
+        ] {
+            assert!(review_output_format(&InvokeBody::Json(json!({"format": value}))).is_err());
+        }
     }
 
     #[tauri::command]

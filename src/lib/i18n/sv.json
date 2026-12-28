@@ -339,7 +339,7 @@
     },
     "disabledFeature": "{label} kräver en extra modul för konvertering eller bearbetning i den resurssnåla versionen.",
     "tableReview": {
-      "title": "Granska tabeller (CSV)",
+      "title": "Granska tabeller (CSV eller Excel)",
       "summary": "Granska de hämtade raderna bredvid varje källsida innan du sparar. OCR kan läsa text och belopp fel.",
       "preview": "Sök efter tabeller",
       "save": "Spara granskad CSV",
@@ -349,7 +349,7 @@
       "progress": "Bearbetar sidor. Sparandet kan fortsätta när bearbetningen är klar.",
       "failed": "Det gick inte att granska tabellerna. Kontrollera källfilen och försök igen.",
       "saved": "Den granskade CSV-filen har sparats.",
-      "empty": "Inga tabeller hittades. Ingen CSV-fil sparades.",
+      "empty": "Inga tabeller hittades. Ingen fil sparades.",
       "changed": "Förhandsvisningen har ändrats. Sök efter tabellerna igen innan du sparar.",
       "source": "Källsida",
       "imageFailed": "Det gick inte att visa sidan.",
@@ -362,7 +362,12 @@
       "importAsText": "Ange kolumntypen Text när du importerar CSV-filen i ett kalkylprogram. Då bevaras identifierare och värden tolkas inte som formler.",
       "tableRow": "Tabell {table}, rad {row}",
       "saveRefused": "Det gick inte att spara CSV-filen. Kontrollera källfilen och förhandsvisningen och försök sedan igen.",
-      "extractedRows": "Hämtade tabellrader"
+      "extractedRows": "Hämtade tabellrader",
+      "excelSave": "Spara Excel-arbetsbok",
+      "excelSaved": "Excel-arbetsboken har sparats.",
+      "excelNewFile": "Välj en ny Excel-arbetsbok.",
+      "excelHelp": "Excel sparar varje tabell på ett eget blad och alla värden som text. Granska de gula cellerna. Högst 256 blad.",
+      "excelSaveRefused": "Det gick inte att spara arbetsboken. Kontrollera källfilen och förhandsvisningen och försök sedan igen."
     },
     "signatureCheck": {
       "title": "Kontrollera digitala PDF-signaturer",

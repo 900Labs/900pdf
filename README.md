@@ -19,7 +19,7 @@ A school may need to print one page of a workbook. A small business may need to 
 | Organize | Merge or split files. Reorder, rotate, crop, duplicate, extract or delete pages. Insert blank pages or insert and replace pages from another PDF. |
 | Fill and mark | Fill supported PDF forms. Add visible signatures, initials, stamps and watermarks. Inspect signature fields. |
 | Edit | Add text boxes, images, shapes and links over existing pages. Move, resize or delete supported objects and replace simple text. Inspect page boundaries, tags and document metadata. Measure distances and areas. Edit or scrub metadata in a copy. |
-| Export | Save one page or a batch as PNG, JPEG or TIFF. Export editable DOCX from text or scanned pages, or save text as TXT, RTF, HTML or XML. Try CSV extraction for simple tables. Save an optimized copy without downsampling images. |
+| Export | Save one page or a batch as PNG, JPEG or TIFF. Export editable DOCX from text or scanned pages, or save text as TXT, RTF, HTML or XML. Review simple tables and export them as CSV or Excel workbooks. Save an optimized copy without downsampling images. |
 | Create | Turn PNG or JPEG files into a PDF, one image per page. Convert TXT, Markdown or HTML to a simple text PDF. |
 | Protect | Set or change PDF passwords and choose whether readers may print, copy or modify a document. Save a protected or unprotected copy. [Check digital PDF signatures offline](./docs/SIGNATURES.md). |
 | Print | Choose page ranges and scaling, then print through your system dialog. Cancel while pages are being prepared. |
@@ -34,7 +34,9 @@ Watch the page counter while the copy is prepared. Choose **Cancel** to stop bef
 
 TXT, RTF, HTML, XML and table CSV exports skip invisible text layers by default. To export words recognized on a searchable scan, choose to include invisible text for that export. This can include other invisible text too. You can still search the PDF without changing this setting.
 
-Choose **Export → Review tables (CSV)** to compare detected rows with the original pages before saving. For scanned invoices, enable [offline OCR](./docs/OCR.md#reviewing-tables) and select the installed languages. Check flagged cells, identifiers, totals and pages without tables. Review can miss errors. Saving checks the rows again and requires a new file.
+Choose **Export → Review tables (CSV or Excel)** to compare detected rows with the original pages before saving. For scanned invoices, enable [offline OCR](./docs/OCR.md#reviewing-tables) and select the installed languages. Check flagged cells, identifiers, totals and pages without tables. Review can miss errors. Saving checks the rows again and requires a new file.
+
+Choose **Save Excel workbook** for an editable `.xlsx` file. Each table goes on a separate sheet named for its page and table number. Yellow cells mark uncertain recognition. All values are text, including amounts, leading zeros and entries starting with `=`. Check amounts and convert them to numbers in your spreadsheet before calculating totals. The workbook supports up to 256 tables.
 
 The quick CSV and batch commands use existing text. For an image-only document, [create a searchable PDF](./docs/OCR.md) before using those commands. With no eligible text, they stop and leave the destination untouched. A quick CSV export can still contain only a header when there is text but no table.
 
@@ -236,7 +238,7 @@ The 2.0 roadmap includes sharing annotations over a local network and a scriptin
 
 The desktop app uses Tauri 2 and Rust, with a SvelteKit and TypeScript interface. PDFium renders pages, `lopdf` handles structural edits and SQLite stores local working data. See the [architecture guide](CONTRIBUTING.md#architecture-guide) and [performance budget](PERFORMANCE_BUDGET.md).
 
-The direct Rust dependency limit increased from 18 to 19 to package editable Word documents locally with `zip`. Default features are disabled. LibreOffice is used only for testing.
+The direct Rust dependency limit increased from 18 to 19 to package editable Word documents locally with `zip`. Excel export uses the same package. Default features are disabled. LibreOffice is used only for testing.
 
 After [setup](#quick-start), run the core checks from the repository root.
 

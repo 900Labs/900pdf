@@ -577,6 +577,13 @@ Set `NINEHUNDREDPDF_REQUIRE_DOCX_READER=1` with the
 native command above to require this locally. The check looks for
 `libreoffice` or `soffice` on the executable search path.
 
+Ubuntu CI also installs LibreOffice Calc and sets
+`NINEHUNDREDPDF_REQUIRE_CALC_READER=1` for the native tests. To repeat the
+workbook check locally, enable this flag alongside the English OCR and
+output checks above. Use synthetic invoices and confirm that the exported
+sheets open, a single cell can be edited and the other values stay intact
+after saving and reopening. Include leading zeros and formula-like text.
+
 The selectable PDF/A fixture uses regular Helvetica, Courier and
 Times-Roman with explicit WinAnsi encoding. With OCR off, check accented
 words, exact amounts and selection positions after reopening. Compare

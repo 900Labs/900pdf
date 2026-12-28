@@ -1155,6 +1155,11 @@ test command with `TMPDIR="$PWD/.tmp"`.
 
 ### Text and table exports
 
+- Save multiple reviewed tables as an Excel workbook and open it in
+  LibreOffice Calc. Check sheet names, literal text, leading zeros and
+  formula-like strings. Edit a cell, save and reopen the workbook to
+  confirm the other values stay intact.
+
 - Compare the reviewed CSV with the preview, including cells flagged by OCR.
   Check missing tables, retries, stale results and redactions. Cancel both
   steps and confirm that no existing destination changes.

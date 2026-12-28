@@ -339,7 +339,7 @@
     },
     "disabledFeature": "Para usar {label} na versão leve, é necessário um módulo opcional de conversão ou processamento.",
     "tableReview": {
-      "title": "Revisar tabelas (CSV)",
+      "title": "Revisar tabelas (CSV ou Excel)",
       "summary": "Antes de salvar, revise as linhas extraídas ao lado de cada página de origem. O OCR pode ler textos e valores incorretamente.",
       "preview": "Buscar tabelas",
       "save": "Salvar CSV revisado",
@@ -349,7 +349,7 @@
       "progress": "Processando páginas. O salvamento pode continuar após o processamento.",
       "failed": "Não foi possível revisar as tabelas. Confira o arquivo de origem e tente novamente.",
       "saved": "CSV revisado salvo.",
-      "empty": "Nenhuma tabela encontrada. Nenhum arquivo CSV foi salvo.",
+      "empty": "Nenhuma tabela encontrada. Nenhum arquivo foi salvo.",
       "changed": "A prévia das tabelas mudou. Busque as tabelas novamente antes de salvar.",
       "source": "Página de origem",
       "imageFailed": "Não foi possível exibir esta página.",
@@ -362,7 +362,12 @@
       "importAsText": "Ao importar o CSV para uma planilha, defina o tipo das colunas como Texto para preservar os identificadores e evitar que valores sejam interpretados como fórmulas.",
       "tableRow": "Tabela {table}, linha {row}",
       "saveRefused": "Não foi possível salvar o CSV. Confira o arquivo de origem e a prévia e tente novamente.",
-      "extractedRows": "Linhas extraídas da tabela"
+      "extractedRows": "Linhas extraídas da tabela",
+      "excelSave": "Salvar pasta de trabalho do Excel",
+      "excelSaved": "Pasta de trabalho do Excel salva.",
+      "excelNewFile": "Escolha uma nova pasta de trabalho do Excel.",
+      "excelHelp": "O Excel salva uma planilha por tabela e todos os valores como texto. Revise as células amarelas. Até 256 planilhas.",
+      "excelSaveRefused": "Não foi possível salvar a pasta de trabalho. Confira o arquivo de origem e a prévia e tente novamente."
     },
     "signatureCheck": {
       "title": "Verificar assinaturas digitais do PDF",
