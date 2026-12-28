@@ -40,6 +40,8 @@ pub(super) enum StandardFont {
     Helvetica,
     Courier,
     TimesRoman,
+    HelveticaBold,
+    TimesBold,
 }
 
 /// Coordinates are points in the new visible page, from its bottom-left corner.
@@ -217,6 +219,8 @@ fn standard_win_ansi_font(font: &Dictionary) -> Option<StandardFont> {
         b"Helvetica" => Some(StandardFont::Helvetica),
         b"Courier" => Some(StandardFont::Courier),
         b"Times-Roman" => Some(StandardFont::TimesRoman),
+        b"Helvetica-Bold" => Some(StandardFont::HelveticaBold),
+        b"Times-Bold" => Some(StandardFont::TimesBold),
         _ => None,
     }
 }
@@ -237,6 +241,7 @@ fn parse_text(
     let mut depth = 0;
     let mut state = None;
     let mut glyphs = 0;
+    let mut has_regular_body = false;
     let mut lines: Vec<SourceLine> = Vec::new();
     for operation in operations {
         let args = operation.operands.as_slice();
@@ -299,6 +304,11 @@ fn parse_text(
                     return None;
                 }
                 let (font, font_size) = current.font?;
+                let bold = matches!(font, StandardFont::HelveticaBold | StandardFont::TimesBold);
+                if bold && has_regular_body {
+                    return None;
+                }
+                has_regular_body |= !bold;
                 lines.push(SourceLine {
                     bytes: bytes.clone(),
                     origin,
@@ -310,7 +320,9 @@ fn parse_text(
             _ => return None,
         }
     }
-    (state.is_none() && depth == 0).then_some(lines)
+    // Bold lines qualify only as a standalone heading block above a regular
+    // body on the same page. Blank and regular-only pages remain eligible.
+    (state.is_none() && depth == 0 && (lines.is_empty() || has_regular_body)).then_some(lines)
 }
 
 impl TextState {
@@ -855,6 +867,62 @@ mod tests {
     }
 
     #[test]
+    fn accepts_whole_leading_bold_lines_above_regular_text_at_each_rotation() {
+        let pdf = Document::new();
+        let fonts = dictionary! {
+            "F0" => font("Helvetica"),
+            "FH" => font("Helvetica-Bold"),
+            "FT" => font("Times-Bold"),
+        };
+        for (rotation, matrix) in [
+            (0, "1 0 0 1"),
+            (90, "0 1 -1 0"),
+            (180, "-1 0 0 -1"),
+            (270, "0 -1 1 0"),
+        ] {
+            let program = format!(
+                "BT /FH 20 Tf {matrix} 150 150 Tm (Heading A) Tj 0 -27 Td /FT 18 Tf (Heading B) Tj 0 -22 Td /F0 12 Tf (Body) Tj ET"
+            );
+            let lines = parse_text(&pdf, Some(&fonts), program.as_bytes(), rotation).unwrap();
+            assert_eq!(lines.len(), 3);
+            assert_eq!(
+                (lines[0].font, lines[0].font_size),
+                (StandardFont::HelveticaBold, 20.)
+            );
+            assert_eq!(
+                (lines[1].font, lines[1].font_size),
+                (StandardFont::TimesBold, 18.)
+            );
+            assert_eq!(
+                (lines[2].font, lines[2].font_size),
+                (StandardFont::Helvetica, 12.)
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_bold_only_pages_bold_body_and_mixed_heading_runs() {
+        let pdf = Document::new();
+        let fonts = dictionary! {
+            "F0" => font("Helvetica"),
+            "FH" => font("Helvetica-Bold"),
+            "FT" => font("Times-Bold"),
+        };
+        for program in [
+            b"BT /FH 20 Tf 40 170 Td (Only a heading) Tj ET".as_slice(),
+            b"BT /FT 20 Tf 40 170 Td (Heading) Tj 0 -25 Td (Also bold) Tj ET",
+            b"BT /F0 12 Tf 40 170 Td (Regular) Tj 0 -25 Td /FT 20 Tf (Late bold line) Tj ET",
+            b"BT /FH 20 Tf 40 170 Td (Heading) Tj 0 -25 Td /F0 12 Tf (Regular) Tj 0 -25 Td /FT 20 Tf (Late bold line) Tj ET",
+            b"BT /FH 18 Tf 40 170 Td (Mixed) Tj /F0 18 Tf (Run) Tj 0 -25 Td (Regular) Tj ET",
+            b"BT /FH 18 Tf 40 170 Td (Mixed) Tj /FT 18 Tf 1 0 0 1 150 170 Tm (Run) Tj 0 -25 Td /F0 12 Tf (Regular) Tj ET",
+            b"BT /FH 18 Tf 40 170 Td 3 Tr (Hidden) Tj 0 -25 Td /F0 12 Tf 0 Tr (Regular) Tj ET",
+            b"q 0 0 100 200 re W n BT /FH 18 Tf 40 170 Td (Clipped heading) Tj 0 -25 Td /F0 12 Tf (Regular) Tj ET Q",
+        ] {
+            assert!(parse_text(&pdf, Some(&fonts), program, 0).is_none());
+        }
+    }
+
+    #[test]
     fn refuses_multiple_font_runs_on_the_same_baseline() {
         let fonts = dictionary! { "F0" => font("Courier"), "F1" => font("Times-Roman") };
         let program =
@@ -871,12 +939,24 @@ mod tests {
             "TimesRoman",
             "TimesNewRoman",
             "Times-Italic",
-            "Times-Bold",
+            "Times-BoldItalic",
+            "Helvetica-Oblique",
+            "Helvetica-BoldOblique",
+            "Arial-Bold",
+            "HelveticaBold",
+            "ABCDEF+Helvetica-Bold",
+            "ABCDEF+Times-Bold",
             "ABCDEF+Times-Roman",
         ] {
             assert!(standard_win_ansi_font(&font(name)).is_none());
         }
-        for name in ["Helvetica", "Courier", "Times-Roman"] {
+        for name in [
+            "Helvetica",
+            "Courier",
+            "Times-Roman",
+            "Helvetica-Bold",
+            "Times-Bold",
+        ] {
             for key in [
                 "ToUnicode",
                 "FontDescriptor",
@@ -887,8 +967,7 @@ mod tests {
             ] {
                 let mut font = font(name);
                 font.set(key, Object::Reference((20, 0)));
-                let fonts = dictionary! { "F0" => font };
-                assert!(parse_text(&Document::new(), Some(&fonts), EXAMPLE, 0).is_none());
+                assert!(standard_win_ansi_font(&font).is_none());
             }
             for encoding in ["StandardEncoding", "MacRomanEncoding"] {
                 let mut font = font(name);

@@ -129,6 +129,8 @@ fn archive_names(source: StandardFont) -> (&'static str, &'static str) {
         StandardFont::Helvetica => ("SEL", "ArchiveSelection"),
         StandardFont::Courier => ("SELC", "ArchiveCourierSelection"),
         StandardFont::TimesRoman => ("SELT", "ArchiveTimesSelection"),
+        StandardFont::HelveticaBold => ("SELHB", "ArchiveHelveticaBoldSelection"),
+        StandardFont::TimesBold => ("SELTB", "ArchiveTimesBoldSelection"),
     }
 }
 

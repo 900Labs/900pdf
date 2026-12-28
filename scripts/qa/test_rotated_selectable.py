@@ -4,6 +4,9 @@ import unittest
 import xml.etree.ElementTree as ET
 
 from check_native_outputs import (
+    BOLD_SELECTABLE_LINES,
+    BOLD_SELECTABLE_STARTS,
+    check_bold_word_ends,
     ROTATED_SELECTABLE_LINES,
     ROTATED_SELECTABLE_STARTS,
     check_rotated_source_geometry,
@@ -12,11 +15,11 @@ from check_native_outputs import (
 )
 
 
-def fixture():
+def fixture(lines=ROTATED_SELECTABLE_LINES, starts=ROTATED_SELECTABLE_STARTS):
     width, height = 430, 280
     rgb = bytearray([255] * (width * height * 3))
     words = []
-    for line, (x, baseline) in zip(ROTATED_SELECTABLE_LINES, ROTATED_SELECTABLE_STARTS):
+    for line, (x, baseline) in zip(lines, starts):
         for text in line.split():
             right = x + max(8, len(text) * 6)
             top = baseline - 12
@@ -47,6 +50,18 @@ class RotatedSelectableTests(unittest.TestCase):
         words, image = fixture()
         check_rotated_source_positions(words)
         compare_standard_font_page(words, words, image, image, image, ROTATED_SELECTABLE_LINES)
+
+    def test_bold_highlights_must_reach_the_last_printed_letter(self):
+        words, image = fixture(BOLD_SELECTABLE_LINES, BOLD_SELECTABLE_STARTS)
+        check_rotated_source_positions(words, BOLD_SELECTABLE_LINES, BOLD_SELECTABLE_STARTS)
+        check_bold_word_ends(words, words, image, image)
+        for text in ("Faktura", "Årsöversikt", "Résumé"):
+            with self.subTest(word=text):
+                changed = [ET.fromstring(ET.tostring(word)) for word in words]
+                target = next(word for word in changed if word.text == text)
+                target.set("xMax", str(int(target.get("xMax")) - 5))
+                with self.assertRaisesRegex(ValueError, "final printed letter"):
+                    check_bold_word_ends(words, changed, image, image)
 
     def test_rejects_rotated_position_accent_order_and_visual_mutations(self):
         words, image = fixture()
