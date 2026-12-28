@@ -5,6 +5,7 @@ import {
   type PdfDirectObjectEdit,
   type PdfaResult,
   type PdfaCheckResult,
+  type PdfTablePreview,
 } from '../../../../contracts/pdf/types.js'
 import {
   PDF_IMAGE_EXPORT_FORMATS,
@@ -24,6 +25,7 @@ import {
   isNumber,
   isString,
   isUndefined,
+  isUuid,
   isOneOf,
 } from '../../guards.js'
 import { schemaFor, type DomainCommandSchemas } from '../shared/command-schema-builder.js'
@@ -80,6 +82,7 @@ import {
   isPdfSecurityOperationResult,
   isPdfTagTreeInspection,
   isPdfTableCsvExportResult,
+  isPdfTablePreview,
   isPdfDocxExportResult,
   isPdfSignatureInspectionResult,
 } from '../shared/domain-validators.js'
@@ -94,12 +97,10 @@ function isOcrLanguage(value: unknown): value is string {
   return new Set(codes.map(code => code.toLowerCase())).size === codes.length
 }
 
-function isUuid(value: unknown): value is string {
-  return (
-    isString(value) &&
-    value.length === 36 &&
-    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)
-  )
+const TABLE_REVIEW_OPTIONS = {
+  ocrLanguage: isOcrLanguage,
+  recognizeMixedPages: isBoolean,
+  includeHiddenText: isBoolean,
 }
 
 function isPdfaResult(value: unknown): value is PdfaResult {
@@ -675,6 +676,28 @@ export const PDF_COMMAND_SCHEMAS = {
         { includeHiddenText: isBoolean }
       ),
     isPdfTableCsvExportResult
+  ),
+  preview_pdf_tables: schemaFor<'preview_pdf_tables'>(
+    (value): value is ApiCommandArgs<'preview_pdf_tables'> =>
+      hasStrictShape(value, { docId: isString, jobId: isUuid }, TABLE_REVIEW_OPTIONS) &&
+      (value.recognizeMixedPages === undefined || value.ocrLanguage !== undefined),
+    isPdfTablePreview
+  ),
+  save_reviewed_tables: schemaFor<'save_reviewed_tables'>(
+    (value): value is ApiCommandArgs<'save_reviewed_tables'> =>
+      hasStrictShape(
+        value,
+        {
+          docId: isString,
+          jobId: isUuid,
+          outputPath: isString,
+          expected: (candidate): candidate is PdfTablePreview =>
+            isPdfTablePreview(candidate) && candidate.rows.length > 0,
+        },
+        TABLE_REVIEW_OPTIONS
+      ) &&
+      (value.recognizeMixedPages === undefined || value.ocrLanguage !== undefined),
+    isUndefined
   ),
   convert_images_to_pdf: schemaFor<'convert_images_to_pdf'>(
     (value): value is ApiCommandArgs<'convert_images_to_pdf'> =>

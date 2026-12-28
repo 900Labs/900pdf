@@ -4,6 +4,8 @@ mod layout;
 pub(super) use layout::extract_csv_tables;
 mod package;
 mod pictures;
+mod preview;
+pub(super) use preview::extract_preview_tables;
 
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};

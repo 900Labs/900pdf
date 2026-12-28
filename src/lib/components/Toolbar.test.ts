@@ -67,6 +67,9 @@ const { pdfApiMocks, openDialogMock, saveDialogMock, shellStoreMock, toastStoreM
       checkPdfa: vi.fn(),
       exportPdfa: vi.fn(),
       exportTablesToCsv: vi.fn(),
+      previewPdfTables: vi.fn(),
+      saveReviewedTables: vi.fn(),
+      renderThumbnail: vi.fn(),
       exportText: vi.fn(),
       exportTextAsFormat: vi.fn(),
       flattenPdf: vi.fn(),
@@ -2022,6 +2025,265 @@ describe('Toolbar PDF/A-2b', () => {
     await flushPromises()
     expect(pdfApiMocks.exportPdfa).not.toHaveBeenCalled()
     expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    await unmount(component)
+  })
+})
+
+describe('Toolbar table review', () => {
+  const preview = {
+    sourceRevision: '12345678-9abc-4def-8123-456789abcdef',
+    pageCount: 3,
+    rows: [{ page: 1, table: 1, row: 1, cells: ['A', '12,50'], uncertain: [false, true] }],
+    pagesWithoutTables: [2, 3],
+  }
+  beforeEach(() => {
+    Object.assign(documentStoreMock.activeDocument, { filePath: 'source.pdf' })
+    pdfApiMocks.previewPdfTables.mockResolvedValue(preview)
+    pdfApiMocks.saveReviewedTables.mockResolvedValue(undefined)
+    pdfApiMocks.renderThumbnail.mockResolvedValue('image')
+    pdfApiMocks.inspectOcrAvailability.mockResolvedValue({
+      supported: true,
+      languages: ['eng', 'swe'],
+    })
+    pdfApiMocks.cancelOcrSearchablePdf.mockResolvedValue(true)
+    saveDialogMock.mockResolvedValue('copy.csv')
+  })
+  async function editor() {
+    const component = mountToolbar()
+    findButton('toolbar.tableReview.title').click()
+    await flushPromises()
+    return component
+  }
+  it('reviews a page next to its source, flags uncertainty, and saves the exact preview', async () => {
+    const component = await editor()
+    expect(findButton('toolbar.tableReview.save').disabled).toBe(true)
+    findButton('toolbar.tableReview.preview').click()
+    await flushPromises()
+    expect(pdfApiMocks.previewPdfTables).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      jobId: expect.any(String),
+    })
+    expect(document.querySelector('img')?.getAttribute('alt')).toBe('toolbar.tableReview.source')
+    expect(document.body.textContent).toContain('12,50')
+    expect(document.body.textContent).toContain('toolbar.tableReview.uncertain')
+    document.querySelector<HTMLButtonElement>('[aria-label="toolbar.nextPage"]')!.click()
+    await flushPromises()
+    expect(document.body.textContent).toContain('toolbar.tableReview.noTables')
+    expect(pdfApiMocks.renderThumbnail).toHaveBeenLastCalledWith('doc-1', 1, 1024)
+    const pageInput = document.querySelector<HTMLInputElement>('#review-page')!
+    pageInput.value = '3'
+    pageInput.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushPromises()
+    expect(pdfApiMocks.renderThumbnail).toHaveBeenLastCalledWith('doc-1', 2, 1024)
+    pageInput.value = '9'
+    pageInput.dispatchEvent(new Event('change', { bubbles: true }))
+    expect(pageInput.value).toBe('3')
+    findButton('toolbar.zoomIn').click()
+    await tick()
+    expect(document.querySelector('img')?.classList.contains('zoomed')).toBe(true)
+    findButton('toolbar.tableReview.save').click()
+    await flushPromises()
+    expect(pdfApiMocks.saveReviewedTables).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      jobId: expect.any(String),
+      expected: preview,
+      outputPath: 'copy.csv',
+    })
+    expect(document.body.textContent).toContain('toolbar.tableReview.saved')
+    await unmount(component)
+  })
+  it('bounds tall page previews and refuses unsafe dimensions', async () => {
+    pdfApiMocks.getPageDimensions.mockResolvedValueOnce({ width: 100, height: 4000 })
+    const component = await editor()
+    findButton('toolbar.tableReview.preview').click()
+    await flushPromises()
+    expect(pdfApiMocks.renderThumbnail).toHaveBeenLastCalledWith('doc-1', 0, 51)
+    pdfApiMocks.getPageDimensions.mockResolvedValueOnce({ width: 100, height: 6401 })
+    document.querySelector<HTMLButtonElement>('[aria-label="toolbar.nextPage"]')!.click()
+    await flushPromises()
+    expect(pdfApiMocks.renderThumbnail).toHaveBeenLastCalledWith('doc-1', 1, 32)
+    pdfApiMocks.getPageDimensions.mockResolvedValueOnce({ width: 1, height: 10000 })
+    document.querySelector<HTMLButtonElement>('[aria-label="toolbar.nextPage"]')!.click()
+    await flushPromises()
+    expect(pdfApiMocks.renderThumbnail).toHaveBeenCalledTimes(2)
+    expect(document.body.textContent).toContain('toolbar.tableReview.imageFailed')
+    await unmount(component)
+  })
+  it('requires explicit languages and keeps mixed OCR independent of hidden inclusion', async () => {
+    const component = await editor()
+    const boxes = document.querySelectorAll<HTMLInputElement>('dialog input[type=checkbox]')
+    boxes[1].click()
+    await flushPromises()
+    expect(findButton('toolbar.tableReview.preview').disabled).toBe(true)
+    document.querySelector<HTMLInputElement>('input[aria-label="swe"]')!.click()
+    document.querySelector<HTMLInputElement>('input[aria-label="eng"]')!.click()
+    document.querySelectorAll<HTMLInputElement>('dialog input[type=checkbox]')[2].click()
+    await tick()
+    findButton('toolbar.tableReview.preview').click()
+    await flushPromises()
+    expect(pdfApiMocks.previewPdfTables).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      jobId: expect.any(String),
+      ocrLanguage: 'swe+eng',
+      recognizeMixedPages: true,
+    })
+    await unmount(component)
+  })
+  it('requires a new language choice when refresh loses a selected pack', async () => {
+    const component = await editor()
+    document.querySelectorAll<HTMLInputElement>('dialog input[type=checkbox]')[1].click()
+    await flushPromises()
+    document.querySelector<HTMLInputElement>('input[aria-label="swe"]')!.click()
+    document.querySelector<HTMLInputElement>('input[aria-label="eng"]')!.click()
+    await tick()
+    pdfApiMocks.inspectOcrAvailability.mockResolvedValueOnce({
+      supported: true,
+      languages: ['eng'],
+    })
+    findButton('toolbar.pdfa.refreshLanguages').click()
+    await flushPromises()
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="eng"]')?.checked).toBe(false)
+    expect(findButton('toolbar.tableReview.preview').disabled).toBe(true)
+    await unmount(component)
+  })
+  it('keeps review panes keyboard reachable and resets row scroll across pages', async () => {
+    const rows = Array.from({ length: 51 }, (_, index) => ({
+      page: 1,
+      table: 1,
+      row: index + 1,
+      cells: [`row ${index}`, '-12,50'],
+      uncertain: [false, true],
+    }))
+    pdfApiMocks.previewPdfTables.mockResolvedValueOnce({
+      sourceRevision: '12345678-9abc-4def-8123-456789abcdef',
+      pageCount: 3,
+      rows,
+      pagesWithoutTables: [2, 3],
+    })
+    const component = await editor()
+    findButton('toolbar.tableReview.preview').click()
+    await flushPromises()
+    const pane = document.querySelector<HTMLElement>(
+      '[aria-label="toolbar.tableReview.extractedRows"]'
+    )!
+    expect(pane.tabIndex).toBe(0)
+    expect(pane.dir).toBe('ltr')
+    expect(pane.querySelector('table')?.dir).toBe('ltr')
+    expect(pane.querySelector('td bdi')?.getAttribute('dir')).toBe('auto')
+    expect(
+      document.querySelector<HTMLElement>('[role=region][aria-label="toolbar.tableReview.source"]')
+        ?.tabIndex
+    ).toBe(0)
+    pane.scrollTop = 500
+    pane.scrollLeft = 100
+    findButton('toolbar.tableReview.nextRows').click()
+    await tick()
+    expect(pane.scrollTop).toBe(0)
+    expect(pane.scrollLeft).toBe(0)
+    expect(pane.textContent).toContain('row 50')
+    pane.scrollTop = 500
+    pane.scrollLeft = 100
+    document.querySelector<HTMLButtonElement>('[aria-label="toolbar.nextPage"]')!.click()
+    await flushPromises()
+    expect(pane.scrollTop).toBe(0)
+    expect(pane.scrollLeft).toBe(0)
+    await unmount(component)
+  })
+  it('cancels a preview and clears opt-ins before retry', async () => {
+    let reject!: (reason: unknown) => void
+    pdfApiMocks.previewPdfTables.mockReturnValueOnce(new Promise((_, fail) => (reject = fail)))
+    const component = await editor()
+    document.querySelector<HTMLInputElement>('dialog input[type=checkbox]')!.click()
+    await tick()
+    findButton('toolbar.tableReview.preview').click()
+    await flushPromises()
+    const jobId = pdfApiMocks.previewPdfTables.mock.calls.at(-1)![0].jobId
+    findButton('dialog.cancel').click()
+    await flushPromises()
+    expect(pdfApiMocks.cancelOcrSearchablePdf).toHaveBeenCalledWith(jobId)
+    reject({ kind: 'InvalidInput', message: 'Table review canceled.' })
+    await flushPromises()
+    expect(document.querySelector<HTMLInputElement>('dialog input[type=checkbox]')?.checked).toBe(
+      false
+    )
+    expect(findButton('toolbar.tableReview.save').disabled).toBe(true)
+    await unmount(component)
+  })
+  it('reports a refused save safely and discards the old preview', async () => {
+    pdfApiMocks.saveReviewedTables.mockRejectedValueOnce({
+      kind: 'InvalidInput',
+      message: 'private detail',
+    })
+    const component = await editor()
+    findButton('toolbar.tableReview.preview').click()
+    await flushPromises()
+    findButton('toolbar.tableReview.save').click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe(
+      'toolbar.tableReview.saveRefused'
+    )
+    expect(document.body.textContent).not.toContain('private detail')
+    expect(findButton('toolbar.tableReview.save').disabled).toBe(true)
+    await unmount(component)
+  })
+  it('asks for a fresh review when the native preview no longer matches', async () => {
+    pdfApiMocks.saveReviewedTables.mockRejectedValueOnce({
+      kind: 'InvalidInput',
+      message:
+        'The saved preview would differ from the current tables. Review the tables again before saving.',
+    })
+    const component = await editor()
+    findButton('toolbar.tableReview.preview').click()
+    await flushPromises()
+    findButton('toolbar.tableReview.save').click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe('toolbar.tableReview.changed')
+    expect(findButton('toolbar.tableReview.save').disabled).toBe(true)
+    await unmount(component)
+  })
+  it('does not save after the source tab changes during the picker', async () => {
+    let notify!: (id: string | null) => void
+    documentStoreMock.subscribeActiveDocument.mockImplementationOnce(listener => {
+      notify = listener
+      listener('doc-1')
+      return () => {}
+    })
+    saveDialogMock.mockImplementationOnce(async () => {
+      notify('doc-2')
+      notify('doc-1')
+      return 'copy.csv'
+    })
+    const component = await editor()
+    findButton('toolbar.tableReview.preview').click()
+    await flushPromises()
+    findButton('toolbar.tableReview.save').click()
+    await flushPromises()
+    expect(pdfApiMocks.saveReviewedTables).not.toHaveBeenCalled()
+    expect(document.querySelector('dialog')).toBeNull()
+    await unmount(component)
+  })
+  it('does not save empty results and resets consent after picker cancellation', async () => {
+    const component = await editor()
+    const hidden = document.querySelector<HTMLInputElement>('dialog input[type=checkbox]')!
+    hidden.click()
+    await tick()
+    findButton('toolbar.tableReview.preview').click()
+    await flushPromises()
+    saveDialogMock.mockResolvedValueOnce(null)
+    findButton('toolbar.tableReview.save').click()
+    await flushPromises()
+    expect(hidden.checked).toBe(false)
+    expect(pdfApiMocks.saveReviewedTables).not.toHaveBeenCalled()
+    pdfApiMocks.previewPdfTables.mockResolvedValueOnce({
+      sourceRevision: '12345678-9abc-4def-8123-456789abcdef',
+      pageCount: 3,
+      rows: [],
+      pagesWithoutTables: [1, 2, 3],
+    })
+    findButton('toolbar.tableReview.preview').click()
+    await flushPromises()
+    expect(findButton('toolbar.tableReview.save').disabled).toBe(true)
+    expect(document.body.textContent).toContain('toolbar.tableReview.empty')
     await unmount(component)
   })
 })

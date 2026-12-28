@@ -10,6 +10,8 @@
 //!   PNG/JPEG/TIFF file set in a caller-selected directory.
 //! - [`export_tables_to_csv`] — Extracts conservative delimiter-based table
 //!   candidates from selectable text into CSV.
+//! - [`preview_pdf_tables`] and [`save_reviewed_tables`] — Review offline table
+//!   extraction and save a verified CSV.
 //! - [`convert_images_to_pdf`] and [`convert_text_file_to_pdf`] — Build simple
 //!   local PDFs from image or text-like sources.
 //! - [`optimize_pdf_lossless`] — Rewrites a PDF with object pruning and stream
@@ -66,7 +68,13 @@ use crate::utils::error::{AppError, AppResult};
 use crate::AppState;
 
 mod docx;
+mod review;
 mod text_layer;
+
+pub use review::{
+    preview_pdf_tables, save_reviewed_tables, TableReviewOptions, TableReviewPreview,
+    TableReviewRow,
+};
 
 const DEFAULT_IMAGE_BATCH_PREFIX: &str = "page";
 const MAX_BATCH_EXPORT_PAGES: usize = 1_000;
@@ -843,11 +851,7 @@ fn docx_ocr_options(
         (None, None) if recognize_mixed_pages.is_none() => Ok(None),
         (Some(language), Some(job_id)) => {
             validate_docx_ocr_language(&language)?;
-            if !uuid::Uuid::parse_str(&job_id)
-                .is_ok_and(|id| id.hyphenated().to_string().eq_ignore_ascii_case(&job_id))
-            {
-                return Err(AppError::InvalidInput("OCR job ID must be a UUID.".into()));
-            }
+            validate_ocr_job_id(&job_id)?;
             Ok(Some((language, job_id)))
         }
         _ => Err(AppError::InvalidInput(
@@ -856,10 +860,23 @@ fn docx_ocr_options(
     }
 }
 
+fn validate_ocr_job_id(job_id: &str) -> AppResult<()> {
+    if !uuid::Uuid::parse_str(job_id)
+        .is_ok_and(|id| id.hyphenated().to_string().eq_ignore_ascii_case(job_id))
+    {
+        return Err(AppError::InvalidInput("OCR job ID must be a UUID.".into()));
+    }
+    Ok(())
+}
+
 pub(crate) mod ipc {
     use tauri::{Manager, State};
 
-    use super::{AppResult, AppState, DocxExportResult, TableCsvExportResult};
+    use super::{
+        AppResult, AppState, DocxExportResult, TableCsvExportResult, TableReviewOptions,
+        TableReviewPreview,
+    };
+    use crate::commands::ocr::new_searchable_pdf_event_job;
 
     #[tauri::command(async)]
     pub(crate) fn export_text(
@@ -911,6 +928,55 @@ pub(crate) mod ipc {
     }
 
     #[tauri::command]
+    pub(crate) async fn preview_pdf_tables(
+        app: tauri::AppHandle,
+        doc_id: String,
+        job_id: String,
+        ocr_language: Option<String>,
+        recognize_mixed_pages: Option<bool>,
+        include_hidden_text: Option<bool>,
+    ) -> AppResult<TableReviewPreview> {
+        super::validate_ocr_job_id(&job_id)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let job = new_searchable_pdf_event_job(&app, &job_id)?;
+            let options = TableReviewOptions {
+                ocr_language: ocr_language.as_deref(),
+                recognize_mixed_pages,
+                include_hidden_text: include_hidden_text.unwrap_or_default(),
+            };
+            super::preview_pdf_tables(app.state(), doc_id, options, &job)
+        })
+        .await
+        .map_err(|_| super::AppError::PdfEngine("Table review worker stopped.".into()))?
+    }
+
+    #[tauri::command]
+    #[allow(clippy::too_many_arguments)] // A flat IPC contract shares the preview options.
+    pub(crate) async fn save_reviewed_tables(
+        app: tauri::AppHandle,
+        doc_id: String,
+        job_id: String,
+        ocr_language: Option<String>,
+        recognize_mixed_pages: Option<bool>,
+        include_hidden_text: Option<bool>,
+        output_path: String,
+        expected: TableReviewPreview,
+    ) -> AppResult<()> {
+        super::validate_ocr_job_id(&job_id)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let job = new_searchable_pdf_event_job(&app, &job_id)?;
+            let options = TableReviewOptions {
+                ocr_language: ocr_language.as_deref(),
+                recognize_mixed_pages,
+                include_hidden_text: include_hidden_text.unwrap_or_default(),
+            };
+            super::save_reviewed_tables(app.state(), doc_id, output_path, &expected, options, &job)
+        })
+        .await
+        .map_err(|_| super::AppError::PdfEngine("Table review worker stopped.".into()))?
+    }
+
+    #[tauri::command]
     pub(crate) async fn export_pdf_to_docx(
         app: tauri::AppHandle,
         doc_id: String,
@@ -924,7 +990,7 @@ pub(crate) mod ipc {
         tauri::async_runtime::spawn_blocking(move || {
             let include_hidden_text = include_hidden_text.unwrap_or_default();
             if let Some((language, job_id)) = ocr {
-                let job = crate::commands::ocr::new_searchable_pdf_event_job(&app, &job_id)?;
+                let job = new_searchable_pdf_event_job(&app, &job_id)?;
                 super::export_pdf_to_docx_with_recognition(
                     app.state(),
                     doc_id,

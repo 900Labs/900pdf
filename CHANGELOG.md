@@ -10,6 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Preview table rows beside the source page before saving CSV. Optional
+  offline OCR can find scanned rows directly and flag uncertain cells.
+
 - Edit simple scanned invoice tables as Word cells. Uncertain layouts
   still export as paragraphs.
 

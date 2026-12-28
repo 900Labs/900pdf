@@ -12,6 +12,7 @@ import {
   isPdfImageBatchExportResult,
   isPdfOptimizationResult,
   isPdfTableCsvExportResult,
+  isPdfTablePreview,
   isPdfDocxExportResult,
   isRecentFile,
   isSearchResult,
@@ -321,4 +322,97 @@ it('requires CSV page, table and row counts to agree', () => {
   expect(isPdfTableCsvExportResult(empty)).toBe(true)
   expect(isPdfTableCsvExportResult({ ...empty, rowCount: 1 })).toBe(false)
   expect(isPdfTableCsvExportResult({ ...empty, tableCount: 1, rowCount: 1 })).toBe(false)
+})
+
+describe('reviewed table previews', () => {
+  const sourceRevision = '00000000-0000-4000-8000-000000000003'
+  const first = { page: 1, table: 1, row: 1, cells: ['Item', 'Count'], uncertain: [false, true] }
+
+  it('requires ordered, complete page coverage and contiguous table and row numbers', () => {
+    const next = { ...first, row: 2, cells: ['Cup', '4', ''], uncertain: [false, false, false] }
+    const anotherTable = { ...first, table: 2 }
+    const anotherPage = { ...first, page: 3 }
+    const preview = {
+      sourceRevision,
+      pageCount: 3,
+      rows: [first, next, anotherTable, anotherPage],
+      pagesWithoutTables: [2],
+    }
+
+    expect(isPdfTablePreview(preview)).toBe(true)
+    expect(
+      isPdfTablePreview({ sourceRevision, pageCount: 3, rows: [], pagesWithoutTables: [1, 2, 3] })
+    ).toBe(true)
+
+    for (const invalid of [
+      { ...preview, rows: [first, anotherPage, next] },
+      { ...preview, rows: [first, { ...next, row: 3 }, anotherPage] },
+      { ...preview, rows: [first, { ...anotherTable, table: 3 }, anotherPage] },
+      { ...preview, rows: [first, { ...anotherPage, table: 2 }] },
+      { ...preview, rows: [first, { ...anotherPage, row: 2 }] },
+      { ...preview, pagesWithoutTables: [1, 2] },
+      { ...preview, pagesWithoutTables: [] },
+      { ...preview, rows: [first], pagesWithoutTables: [3, 2] },
+      { ...preview, rows: [first], pagesWithoutTables: [2, 2] },
+      { ...preview, rows: [first], pagesWithoutTables: [2, 4] },
+      { ...preview, pageCount: 0 },
+      { ...preview, extras: true },
+    ]) {
+      expect(isPdfTablePreview(invalid)).toBe(false)
+    }
+  })
+
+  it('requires bounded cells and a boolean uncertainty flag for each cell', () => {
+    const preview = { sourceRevision, pageCount: 1, rows: [first], pagesWithoutTables: [] }
+    const cells = Array.from({ length: 128 }, () => '')
+    const uncertain = cells.map(() => false)
+    expect(isPdfTablePreview({ ...preview, rows: [{ ...first, cells, uncertain }] })).toBe(true)
+
+    for (const row of [
+      { ...first, cells: ['Item'], uncertain: [true] },
+      { ...first, cells: [...cells, ''], uncertain: [...uncertain, false] },
+      { ...first, cells: Array(2) },
+      { ...first, uncertain: Array(2) },
+      { ...first, uncertain: [false] },
+      { ...first, uncertain: [false, 0] },
+      { ...first, page: 0 },
+      { ...first, debug: true },
+    ]) {
+      expect(isPdfTablePreview({ ...preview, rows: [row] })).toBe(false)
+    }
+    expect(isPdfTablePreview({ ...preview, rows: Array(1) })).toBe(false)
+  })
+
+  it('enforces preview size limits in UTF-8 bytes, pages and rows', () => {
+    const preview = { sourceRevision, pageCount: 1, rows: [first], pagesWithoutTables: [] }
+    const cell = 'å'.repeat(2048)
+    const largeRow = { ...first, cells: [cell, cell] }
+    expect(isPdfTablePreview({ ...preview, rows: [largeRow] })).toBe(true)
+    expect(isPdfTablePreview({ ...preview, rows: [{ ...first, cells: [cell + 'å', ''] }] })).toBe(
+      false
+    )
+
+    const rows = Array.from({ length: 256 }, (_, index) => ({ ...largeRow, row: index + 1 }))
+    expect(isPdfTablePreview({ ...preview, rows })).toBe(true)
+    expect(isPdfTablePreview({ ...preview, rows: [...rows, { ...first, row: 257 }] })).toBe(false)
+
+    const manyRows = Array.from({ length: 5000 }, (_, index) => ({ ...first, row: index + 1 }))
+    expect(isPdfTablePreview({ ...preview, rows: manyRows })).toBe(true)
+    expect(isPdfTablePreview({ ...preview, rows: [...manyRows, { ...first, row: 5001 }] })).toBe(
+      false
+    )
+
+    const missing = Array.from({ length: 1000 }, (_, index) => index + 1)
+    expect(
+      isPdfTablePreview({ sourceRevision, pageCount: 1000, rows: [], pagesWithoutTables: missing })
+    ).toBe(true)
+    expect(
+      isPdfTablePreview({
+        sourceRevision,
+        pageCount: 1001,
+        rows: [],
+        pagesWithoutTables: [...missing, 1001],
+      })
+    ).toBe(false)
+  })
 })

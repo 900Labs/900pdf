@@ -3,12 +3,14 @@ use super::{lower_median, positioned::horizontal_script, table, Row, Run, Vertic
 use crate::commands::ocr::{DocxOcrLine, DocxOcrWord};
 
 const MIN_WORD_CONFIDENCE: f32 = 70.;
+const MIN_NUMERIC_PREVIEW_CONFIDENCE: f32 = 90.;
 
-pub(super) struct ScanTable {
+pub(in super::super) struct ScanTable {
     lines: Vec<usize>,
     insert_before: usize,
     pub(super) position: VerticalSpan,
-    pub(super) cells: Vec<Vec<String>>,
+    pub(in super::super) cells: Vec<Vec<String>>,
+    pub(in super::super) uncertain: Vec<Vec<bool>>,
 }
 
 pub(super) enum ScanItem {
@@ -31,6 +33,14 @@ impl ScanItem {
 /// Replace whole OCR lines, even when the engine recognized their columns
 /// separately. All unclaimed lines retain the engine's relative order.
 pub(super) fn detect(lines: &[DocxOcrLine], width: f32) -> Vec<ScanTable> {
+    detect_tables(lines, width, false)
+}
+
+pub(super) fn detect_preview(lines: &[DocxOcrLine], width: f32) -> Vec<ScanTable> {
+    detect_tables(lines, width, true)
+}
+
+fn detect_tables(lines: &[DocxOcrLine], width: f32, preview: bool) -> Vec<ScanTable> {
     let mut heights = lines
         .iter()
         .flat_map(|line| line.words.iter().map(|word| word.bottom - word.top))
@@ -60,6 +70,7 @@ pub(super) fn detect(lines: &[DocxOcrLine], width: f32) -> Vec<ScanTable> {
     let mut source_lines = Vec::new();
     let mut rows = Vec::new();
     let mut reliable = Vec::new();
+    let mut uncertainty = Vec::new();
     let mut start = 0;
     while start < fragments.len() {
         let baseline = fragments[start].1;
@@ -69,9 +80,10 @@ pub(super) fn detect(lines: &[DocxOcrLine], width: f32) -> Vec<ScanTable> {
             .iter()
             .map(|&(index, _)| index)
             .collect::<Vec<_>>();
-        let (row, valid) = row(lines, &indices, size, baseline, tolerance);
+        let (row, valid, flags) = row(lines, &indices, size, baseline, tolerance, preview);
         rows.push(row);
         reliable.push(valid);
+        uncertainty.push(flags);
         source_lines.push(indices);
         start += count;
     }
@@ -85,7 +97,7 @@ pub(super) fn detect(lines: &[DocxOcrLine], width: f32) -> Vec<ScanTable> {
                 .copied()
                 .collect::<Vec<_>>();
             selected.sort_unstable();
-            let position = rows[table.range]
+            let position = rows[table.range.clone()]
                 .iter()
                 .map(|row| VerticalSpan {
                     top: row.top,
@@ -98,6 +110,7 @@ pub(super) fn detect(lines: &[DocxOcrLine], width: f32) -> Vec<ScanTable> {
                 insert_before,
                 position,
                 cells: table.cells,
+                uncertain: uncertainty[table.range].to_vec(),
             })
         })
         .collect::<Vec<_>>();
@@ -143,13 +156,15 @@ fn row(
     size: f32,
     baseline: f32,
     tolerance: f32,
-) -> (Row, bool) {
+    preview: bool,
+) -> (Row, bool, Vec<bool>) {
     let mut words: Vec<(usize, &DocxOcrWord)> = indices
         .iter()
         .flat_map(|&index| lines[index].words.iter().map(move |word| (index, word)))
         .collect::<Vec<_>>();
     words.sort_by(|(_, a), (_, b)| a.left.total_cmp(&b.left));
     let mut runs: Vec<Run> = Vec::new();
+    let mut uncertain = Vec::new();
     let mut valid = indices.iter().all(|&index| {
         let words = &lines[index].words;
         !words.is_empty()
@@ -159,9 +174,10 @@ fn row(
     });
     let mut previous = None;
     for (index, word) in words {
-        valid &= word
-            .confidence
-            .is_some_and(|value| value >= MIN_WORD_CONFIDENCE)
+        valid &= (preview
+            || word
+                .confidence
+                .is_some_and(|value| value >= MIN_WORD_CONFIDENCE))
             && (word.bottom - baseline).abs() <= tolerance * 1.6
             && word.text.chars().all(horizontal_script);
         if let Some(run) = runs
@@ -176,7 +192,13 @@ fn row(
             run.text.push(' ');
             run.text.push_str(&word.text);
             run.right = run.right.max(word.right);
+            if let Some(flag) = uncertain.last_mut() {
+                *flag |= needs_review(word);
+            }
         } else {
+            if preview {
+                uncertain.push(needs_review(word));
+            }
             runs.push(Run {
                 text: word.text.clone(),
                 left: word.left,
@@ -202,7 +224,36 @@ fn row(
             baseline,
         },
         valid,
+        uncertain,
     )
+}
+
+fn needs_review(word: &DocxOcrWord) -> bool {
+    let minimum = if resembles_number(&word.text) {
+        MIN_NUMERIC_PREVIEW_CONFIDENCE
+    } else {
+        MIN_WORD_CONFIDENCE
+    };
+    !word
+        .confidence
+        .is_some_and(|value| (minimum..=100.).contains(&value))
+}
+
+/// OCR can read every digit of an amount as a letter. Flag plausible
+/// substitutions without changing the literal recognized text.
+fn resembles_number(text: &str) -> bool {
+    if text.bytes().any(|byte| byte.is_ascii_digit()) {
+        return true;
+    }
+    let lookalike = |ch| matches!(ch, 'O' | 'o' | 'I' | 'l' | 'S' | 's' | 'B' | 'Z' | 'z');
+    text.chars().any(lookalike)
+        && text.chars().all(|ch| {
+            lookalike(ch)
+                || matches!(
+                    ch,
+                    '+' | '-' | '−' | '.' | ',' | '(' | ')' | '%' | '$' | '€' | '£'
+                )
+        })
 }
 
 pub(super) fn items(lines: Vec<DocxOcrLine>, tables: Vec<ScanTable>) -> Vec<ScanItem> {
@@ -303,6 +354,89 @@ mod tests {
             [ScanItem::Line(before), ScanItem::Table(_), ScanItem::Line(after)]
               if before.text == "Scanned receipt" && after.text == "Keep the original receipt."
         ));
+    }
+
+    #[test]
+    fn review_retains_decimal_commas_and_flags_uncertain_cells_without_changing_word() {
+        let mut lines = two_columns();
+        lines[1].words[1].confidence = None;
+        lines[5].words[0].confidence = Some(88.);
+        lines[6].words[0].confidence = Some(92.);
+        assert!(detect(&lines, 400.).is_empty());
+
+        let tables = detect_preview(&lines, 400.);
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].cells[1], ["Åland paper", "008,25"]);
+        assert_eq!(tables[0].cells[2], ["Green ink", "004,50"]);
+        assert_eq!(
+            tables[0].uncertain,
+            [[false, false], [true, true], [false, false], [false, false],]
+        );
+    }
+
+    #[test]
+    fn review_flags_numeric_lookalikes_without_rewriting_the_amount() {
+        let data = [
+            ["Name", "Qty", "Amount"],
+            ["Paper", "002", "OO,OO"],
+            ["Ink", "015", "12,50"],
+        ];
+        let lines = [40., 160., 280.]
+            .into_iter()
+            .enumerate()
+            .flat_map(|(column, x)| {
+                data.into_iter().enumerate().map(move |(row, cells)| {
+                    let text = cells[column];
+                    let mut line = line(text, x, 40. + 23. * row as f32, (column * 3 + row) * 10);
+                    if matches!(text, "Paper" | "OO,OO") {
+                        line.words[0].confidence = Some(88.);
+                    }
+                    line
+                })
+            })
+            .collect::<Vec<_>>();
+        let tables = detect_preview(&lines, 400.);
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].cells, data);
+        assert_eq!(tables[0].uncertain[1], [false, false, true]);
+    }
+
+    #[test]
+    fn mixed_page_review_skips_scan_tables_through_existing_text() {
+        use super::super::{Block, Layout, LocatedBlock, OcrInput, Paragraph};
+        use crate::commands::ocr::DocxOcrPage;
+
+        let layout = |position| Layout {
+            blocks: vec![LocatedBlock {
+                block: Block::Paragraph(Paragraph {
+                    text: "Existing text".into(),
+                    heading: false,
+                    position,
+                }),
+                position,
+            }],
+            ocr_input: OcrInput::Mixed,
+            picture_slots: Vec::new(),
+            picture_flow: false,
+            height: 220.,
+            excluded_hidden_text: false,
+        };
+        let page = || DocxOcrPage {
+            lines: two_columns(),
+            paragraphs: Vec::new(),
+            width: 400.,
+        };
+        let overlap = Some(VerticalSpan {
+            top: 96.,
+            bottom: 112.,
+        });
+        let separate = Some(VerticalSpan {
+            top: 184.,
+            bottom: 199.,
+        });
+        assert!(layout(overlap).preview_ocr_tables(page(), true).is_empty());
+        assert!(layout(None).preview_ocr_tables(page(), true).is_empty());
+        assert_eq!(layout(separate).preview_ocr_tables(page(), true).len(), 1);
     }
 
     #[test]

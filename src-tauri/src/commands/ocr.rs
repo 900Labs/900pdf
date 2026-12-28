@@ -29,7 +29,7 @@ use crate::utils::error::{AppError, AppResult};
 use crate::AppState;
 
 pub(crate) use docx::{
-    prepare_docx_ocr, validate_docx_ocr_language, DocxOcrLine, DocxOcrPage, DocxOcrWord,
+    prepare_docx_ocr, validate_docx_ocr_language, DocxOcr, DocxOcrLine, DocxOcrPage, DocxOcrWord,
 };
 use engine::{subprocess_path, RecognitionEngine, TesseractEngine};
 pub use searchable_job::SearchablePdfJob;

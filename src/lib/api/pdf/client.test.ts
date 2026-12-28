@@ -3,6 +3,36 @@ import { createPdfApiClient, type ApplyDirectObjectEditsRequest } from './index.
 import type { ApiCommandRunner } from '../protocol/client.js'
 
 describe('pdf API command client', () => {
+  it('sends the reviewed rows and a new job ID when saving CSV', async () => {
+    const preview = {
+      sourceRevision: '00000000-0000-4000-8000-000000000003',
+      pageCount: 1,
+      rows: [{ page: 1, table: 1, row: 1, cells: ['Item', '4'], uncertain: [false, true] }],
+      pagesWithoutTables: [],
+    }
+    const runner = vi.fn().mockResolvedValueOnce(preview).mockResolvedValueOnce(undefined)
+    const client = createPdfApiClient(runner as ApiCommandRunner)
+    const request = {
+      docId: 'doc-1',
+      jobId: '00000000-0000-4000-8000-000000000001',
+      ocrLanguage: 'swe+eng',
+      recognizeMixedPages: true,
+      includeHiddenText: false,
+    }
+    const save = {
+      ...request,
+      jobId: '00000000-0000-4000-8000-000000000002',
+      expected: preview,
+      outputPath: 'reviewed.csv',
+    }
+    await expect(client.previewPdfTables(request)).resolves.toEqual(preview)
+    await expect(client.saveReviewedTables(save)).resolves.toBeUndefined()
+    expect(runner.mock.calls).toEqual([
+      ['preview_pdf_tables', request],
+      ['save_reviewed_tables', save],
+    ])
+  })
+
   it('routes PDF/A checks and exports with their exact requests and results', async () => {
     const check = { status: 'nonCompliant', findings: ['6.1.3-1'], outputPath: null, pageCount: 2 }
     const saved = { status: 'compliant', findings: [], outputPath: 'archive.pdf', pageCount: 2 }

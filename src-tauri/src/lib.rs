@@ -313,6 +313,8 @@ pub fn run() {
             commands::export::ipc::export_text,
             commands::export::ipc::export_text_as_format,
             commands::export::ipc::export_tables_to_csv,
+            commands::export::ipc::preview_pdf_tables,
+            commands::export::ipc::save_reviewed_tables,
             commands::export::convert_images_to_pdf,
             commands::export::convert_text_file_to_pdf,
             commands::export::optimize_pdf_lossless,

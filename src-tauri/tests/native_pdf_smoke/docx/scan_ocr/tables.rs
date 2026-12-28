@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "tables/review.rs"]
+mod review;
+
 const INVOICE: [[&str; 3]; 5] = [
     ["ITEM CODE", "QTY", "AMOUNT"],
     ["0042 PAPER", "120", "24.50"],

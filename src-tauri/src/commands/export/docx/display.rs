@@ -282,6 +282,28 @@ mod tests {
     }
 
     #[test]
+    fn reviewed_rows_exclude_glyphs_outside_the_saved_rotated_crop() {
+        use crate::commands::export::text_layer::inside_crop;
+
+        let size = [210., 310.];
+        let matrix = PdfMatrix::new(0., 210., -310., 0., 350., 55.);
+        let saved = [47., 55., 348., 265.];
+        let reviewed = DisplayedPage::from_viewport(saved, 90, 90, size, matrix).unwrap();
+        let (quick, _) = renderer_viewport(90, size, matrix).unwrap();
+        assert_eq!(reviewed.raw_crop(), saved);
+        assert!(!reviewed.allows_positioning());
+
+        let outside = PdfRect::new_from_values(70., 41., 83., 46.);
+        let clipped = PdfRect::new_from_values(70., 46., 83., 54.);
+        let inside = PdfRect::new_from_values(70., 48., 83., 54.);
+        for glyph in [outside, clipped] {
+            assert!(inside_crop(glyph, quick).unwrap());
+            assert!(!inside_crop(glyph, reviewed.raw_crop()).unwrap());
+        }
+        assert!(inside_crop(inside, reviewed.raw_crop()).unwrap());
+    }
+
+    #[test]
     fn mismatched_viewports_keep_only_the_crop_intersection_for_fallback() {
         let shifted = PdfMatrix::new(310., 0., 0., 210., 46., 55.);
         let displayed = DisplayedPage::from_viewport(CROP, 0, 0, [310., 210.], shifted).unwrap();

@@ -71,6 +71,8 @@ export type {
   PdfTagTreeInspection,
   PdfTagTreeNode,
   PdfTableCsvExportResult,
+  PdfTablePreview,
+  PdfTablePreviewRow,
   PdfDocxExportResult,
   PdfaResult,
   PdfSignatureInspectionEntry,

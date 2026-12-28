@@ -21,6 +21,8 @@ async function openSample(
       let finishOcr: ((value: unknown) => void) | undefined
       let cancelDocx: ((reason: unknown) => void) | undefined
       let pendingDocxJob: unknown
+      let pendingTableJob: unknown
+      let cancelTable: ((reason: unknown) => void) | undefined
       let finishSave: ((path: string | null) => void) | undefined
       let finishPdfaCheck: ((result: unknown) => void) | undefined
       let finishSignatureCheck: ((result: unknown) => void) | undefined
@@ -125,6 +127,10 @@ async function openSample(
               })
             }
             if (command === 'cancel_ocr_searchable_pdf') {
+              if (args.jobId === pendingTableJob) {
+                cancelTable?.({ kind: 'InvalidInput', message: 'Table review canceled.' })
+                cancelTable = undefined
+              }
               if (args.jobId === pendingDocxJob) {
                 cancelDocx?.({ kind: 'InvalidInput', message: 'Word export canceled.' })
                 cancelDocx = undefined
@@ -159,6 +165,15 @@ async function openSample(
                 })
               }
               return outcome
+            }
+            if (command === 'save_reviewed_tables' && results.workflowRejectReviewedSave) {
+              throw { kind: 'InvalidInput', message: 'Destination already exists.' }
+            }
+            if (command === 'preview_pdf_tables' && results.workflowPendingTablePreview) {
+              pendingTableJob = args.jobId
+              return new Promise((_resolve, reject) => {
+                cancelTable = reject
+              })
             }
             if (command === 'run_batch_job' && typeof results.workflowBatchMessage === 'string') {
               const job = args.job as {
@@ -237,8 +252,8 @@ async function openSample(
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 19,
-                  pdfContractVersion: 20,
+                  commandContractVersion: 20,
+                  pdfContractVersion: 21,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
@@ -550,6 +565,246 @@ test('compact batch queue keeps invisible-text consent per job and retry', async
   expect((retry?.[3].job as { operation: object }).operation).not.toHaveProperty(
     'includeHiddenText'
   )
+})
+
+const sourceRevision = '00000000-0000-8000-8000-000000000001'
+const tablePreview = {
+  sourceRevision,
+  pageCount: 3,
+  rows: [
+    {
+      page: 1,
+      table: 1,
+      row: 1,
+      cells: ['Invoice', '00042', '1 234,50'],
+      uncertain: [false, false, true],
+    },
+    {
+      page: 3,
+      table: 1,
+      row: 1,
+      cells: ['Total', '007', '56,20'],
+      uncertain: [false, true, false],
+    },
+  ],
+  pagesWithoutTables: [2],
+}
+
+async function openTableReview(page: Page) {
+  await page.getByRole('button', { name: 'Export', exact: true }).hover()
+  await page.getByRole('button', { name: 'Review tables (CSV)', exact: true }).click()
+  return page.getByRole('dialog', { name: 'Review tables (CSV)' })
+}
+
+test('compact table review preserves page references and OCR consent through save', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 450 })
+  await openSample(page, 'reviewed.csv', {
+    workflowPageCount: 3,
+    inspect_ocr_availability: { ...engine, languages: ['eng', 'swe'] },
+    preview_pdf_tables: tablePreview,
+    save_reviewed_tables: null,
+  })
+  const dialog = await openTableReview(page)
+  const hidden = dialog.getByRole('checkbox', {
+    name: 'Include existing invisible text layers (such as OCR)',
+  })
+  const ocr = dialog.getByRole('checkbox', { name: 'Recognize scan pages with OCR' })
+  const mixed = dialog.getByRole('checkbox', { name: 'Recognize scans on pages with text' })
+  const find = dialog.getByRole('button', { name: 'Find tables' })
+  const save = dialog.getByRole('button', { name: 'Save reviewed CSV' })
+  await expect(save).toBeDisabled()
+  await expect(hidden).not.toBeChecked()
+  await expect(ocr).not.toBeChecked()
+  await ocr.check()
+  await expect(mixed).not.toBeChecked()
+  await expect(find).toBeDisabled()
+  await mixed.check()
+  await dialog.getByRole('checkbox', { name: 'swe', exact: true }).check()
+  await dialog.getByRole('checkbox', { name: 'eng', exact: true }).check()
+  await find.click()
+  await expect.poll(() => calls(page, 'preview_pdf_tables')).toHaveLength(1)
+  const previewRequest = (await calls(page, 'preview_pdf_tables'))![0]
+  expect(previewRequest).toMatchObject({
+    docId: id,
+    ocrLanguage: 'swe+eng',
+    recognizeMixedPages: true,
+  })
+  expect(previewRequest).not.toHaveProperty('includeHiddenText')
+  expect(previewRequest.jobId).toMatch(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i)
+  await expect(dialog.getByRole('img', { name: 'Source page' })).toBeVisible()
+  await expect(dialog.getByRole('cell', { name: '00042' })).toBeVisible()
+  await expect(dialog.getByRole('cell', { name: /1 234,50.*Check this cell/ })).toBeVisible()
+  await expect(dialog.getByText('Pages without detected tables (1):')).toContainText('2')
+  const pageNumber = dialog.locator('#review-page')
+  await pageNumber.fill('3')
+  await pageNumber.press('Tab')
+  await expect(dialog.getByRole('cell', { name: /007.*Check this cell/ })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Previous Page' }).click()
+  await expect(dialog.getByText('No tables found on this page.')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Next Page' }).click()
+  await expect(dialog.getByRole('cell', { name: /007.*Check this cell/ })).toBeVisible()
+  await save.click()
+  await expect.poll(() => calls(page, 'save_reviewed_tables')).toHaveLength(1)
+  const saved = (await calls(page, 'save_reviewed_tables'))![0]
+  expect(saved).toMatchObject({
+    docId: id,
+    ocrLanguage: 'swe+eng',
+    recognizeMixedPages: true,
+    expected: tablePreview,
+    outputPath: 'reviewed.csv',
+  })
+  expect(saved).not.toHaveProperty('includeHiddenText')
+  expect(saved.jobId).toMatch(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i)
+  expect(saved.jobId).not.toBe(previewRequest.jobId)
+  await expect(dialog.getByRole('status')).toContainText('Reviewed CSV saved.')
+})
+
+test('empty table review cannot save a CSV', async ({ page }) => {
+  await openSample(page, 'empty.csv', {
+    preview_pdf_tables: { sourceRevision, pageCount: 1, rows: [], pagesWithoutTables: [1] },
+  })
+  const dialog = await openTableReview(page)
+  await dialog.getByRole('button', { name: 'Find tables' }).click()
+  await expect(dialog.getByText('No tables found on this page.')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Save reviewed CSV' })).toBeDisabled()
+  expect(await calls(page, 'plugin:dialog|save')).toHaveLength(0)
+  expect(await calls(page, 'save_reviewed_tables')).toHaveLength(0)
+})
+
+test('cancelled table preview resets permissions without publishing', async ({ page }) => {
+  await openSample(page, null, {
+    inspect_ocr_availability: engine,
+    workflowPendingTablePreview: true,
+  })
+  const dialog = await openTableReview(page)
+  const hidden = dialog.getByRole('checkbox', {
+    name: 'Include existing invisible text layers (such as OCR)',
+  })
+  const ocr = dialog.getByRole('checkbox', { name: 'Recognize scan pages with OCR' })
+  await hidden.check()
+  await ocr.check()
+  const mixed = dialog.getByRole('checkbox', { name: 'Recognize scans on pages with text' })
+  await mixed.check()
+  await dialog.getByRole('checkbox', { name: 'eng', exact: true }).check()
+  await dialog.getByRole('button', { name: 'Find tables' }).click()
+  await expect.poll(() => calls(page, 'preview_pdf_tables')).toHaveLength(1)
+  const jobId = (await calls(page, 'preview_pdf_tables'))![0].jobId
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect.poll(() => calls(page, 'cancel_ocr_searchable_pdf')).toEqual([{ jobId }])
+  await expect(hidden).not.toBeChecked()
+  await expect(mixed).not.toBeChecked()
+  await expect(dialog.getByRole('button', { name: 'Save reviewed CSV' })).toBeDisabled()
+  expect(await calls(page, 'save_reviewed_tables')).toHaveLength(0)
+})
+
+test('table review refuses its source destination and canceled picker without saving', async ({
+  page,
+}) => {
+  await openSample(page, null, {
+    workflowPageCount: 3,
+    workflowSavePaths: ['Synthetic.pdf', null],
+    preview_pdf_tables: tablePreview,
+  })
+  const dialog = await openTableReview(page)
+  const find = dialog.getByRole('button', { name: 'Find tables' })
+  const save = dialog.getByRole('button', { name: 'Save reviewed CSV' })
+  await find.click()
+  await expect(save).toBeEnabled()
+  await save.click()
+  await expect(dialog.getByRole('alert')).toBeVisible()
+  await expect(save).toBeDisabled()
+  expect(await calls(page, 'save_reviewed_tables')).toHaveLength(0)
+  await find.click()
+  await expect(save).toBeEnabled()
+  await save.click()
+  await expect.poll(() => calls(page, 'plugin:dialog|save')).toHaveLength(2)
+  await expect(save).toBeDisabled()
+  expect(await calls(page, 'save_reviewed_tables')).toHaveLength(0)
+})
+
+test('table review does not claim success when an existing output is refused', async ({ page }) => {
+  await openSample(page, 'existing.csv', {
+    workflowPageCount: 3,
+    preview_pdf_tables: tablePreview,
+    workflowRejectReviewedSave: true,
+  })
+  const dialog = await openTableReview(page)
+  await dialog.getByRole('button', { name: 'Find tables' }).click()
+  await dialog.getByRole('button', { name: 'Save reviewed CSV' }).click()
+  await expect.poll(() => calls(page, 'save_reviewed_tables')).toHaveLength(1)
+  await expect(dialog.getByRole('alert')).toContainText(
+    'Could not save the CSV. Check the source and preview, then try again.'
+  )
+  await expect(dialog.getByText('Reviewed CSV saved.')).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: 'Save reviewed CSV' })).toBeDisabled()
+})
+
+test('table review never saves a stale document after switching during the picker', async ({
+  page,
+}) => {
+  await openSample(page, null, {
+    workflowPageCount: 3,
+    workflowPendingSave: true,
+    preview_pdf_tables: tablePreview,
+  })
+  const dialog = await openTableReview(page)
+  await dialog.getByRole('button', { name: 'Find tables' }).click()
+  const save = dialog.getByRole('button', { name: 'Save reviewed CSV' })
+  await expect(save).toBeEnabled()
+  await save.click()
+  await expect.poll(() => calls(page, 'plugin:dialog|save')).toHaveLength(1)
+  await page.evaluate(() => {
+    ;(
+      window as Window & { workflowNativeEvent: (event: string, payload: string[]) => void }
+    ).workflowNativeEvent('desktop-open-paths', ['Second.pdf'])
+  })
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByText('The document changed. Open table review again.')).toBeVisible()
+  await page.evaluate(() => {
+    ;(window as Window & { workflowFinishSave: (path: string) => void }).workflowFinishSave(
+      'stale.csv'
+    )
+  })
+  expect(await calls(page, 'save_reviewed_tables')).toHaveLength(0)
+})
+
+test('table review resets the row slice and scroll when navigating pages', async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 450 })
+  const rows = Array.from({ length: 51 }, (_, index) => ({
+    page: 1,
+    table: 1,
+    row: index + 1,
+    cells: [`Item ${index + 1}`, String(index + 1)],
+    uncertain: [false, false],
+  }))
+  rows.push({ page: 2, table: 1, row: 1, cells: ['Second page', '52'], uncertain: [false, false] })
+  await openSample(page, null, {
+    workflowPageCount: 2,
+    preview_pdf_tables: { sourceRevision, pageCount: 2, rows, pagesWithoutTables: [] },
+  })
+  const dialog = await openTableReview(page)
+  await dialog.getByRole('button', { name: 'Find tables' }).click()
+  const pane = dialog.getByRole('region', { name: 'Extracted table rows' })
+  await expect(pane.getByText('Rows 1–50 of 51')).toBeVisible()
+  await expect(pane.getByRole('cell', { name: 'Item 1', exact: true })).toBeVisible()
+  await expect(pane.getByRole('cell', { name: 'Item 51', exact: true })).toHaveCount(0)
+  await pane.evaluate(node => {
+    node.scrollTop = node.scrollHeight
+  })
+  await expect.poll(() => pane.evaluate(node => node.scrollTop)).toBeGreaterThan(0)
+  await pane.getByRole('button', { name: 'Next rows' }).click()
+  await expect(pane.getByText('Rows 51–51 of 51')).toBeVisible()
+  await expect(pane.getByRole('cell', { name: 'Item 51', exact: true })).toBeVisible()
+  await expect.poll(() => pane.evaluate(node => node.scrollTop)).toBe(0)
+  await dialog.getByRole('button', { name: 'Next Page' }).click()
+  await expect(pane.getByRole('cell', { name: 'Second page' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Previous Page' }).click()
+  await expect(pane.getByText('Rows 1–50 of 51')).toBeVisible()
+  await expect(pane.getByRole('cell', { name: 'Item 1', exact: true })).toBeVisible()
+  await expect(pane.getByRole('cell', { name: 'Item 51', exact: true })).toHaveCount(0)
+  await expect.poll(() => pane.evaluate(node => node.scrollTop)).toBe(0)
 })
 
 test('compact CSV batch reports table gaps without truncation', async ({ page }) => {
