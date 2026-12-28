@@ -318,7 +318,7 @@ def check_rotated_source_geometry(info):
                          "Rotated source crop or rotation changed")
 
 
-def check_rotated_source_positions(words, lines, starts):
+def check_rotated_source_positions(words, lines=ROTATED_SELECTABLE_LINES, starts=ROTATED_SELECTABLE_STARTS):
     index = 0
     for line, (x, baseline) in zip(lines, starts):
         first = words[index]
