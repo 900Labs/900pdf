@@ -34,6 +34,27 @@ To export an existing invisible layer, choose **Include existing invisible
 text layers (such as OCR)** separately. The mixed-page option does not
 grant that permission. Check both choices again after cancelling.
 
+## Reviewing tables
+
+Open **Export → Review tables (CSV)**. To include scanned pages, choose
+**Recognize scan pages with OCR** and select the installed languages.
+Enable **Recognize scans on pages with text** for scans with selectable
+headings. Including an existing invisible layer is a separate choice.
+
+Preview the results and compare each row with the page image. Review flags
+draw attention to uncertain words, especially those containing digits.
+An unmarked cell can still contain a mistake. Check the original totals
+and any pages where the app found no tables.
+
+Review supports unencrypted PDFs up to 256 MiB and 1,000 pages. The
+preview holds up to 5,000 rows, 128 columns and 2 MiB of text, with at
+most 4,096 bytes per cell. Split larger documents before reviewing.
+
+Save to a new file. The app extracts the rows again, including a second
+OCR pass if enabled. If the results differ, preview again. An empty
+review cannot be saved. Import CSV columns as text in a spreadsheet to
+keep identifiers intact and prevent values from being read as formulas.
+
 ## Searchable archival copies
 
 Choose **Export → Check PDF/A-2b**. Once validation finishes, choose

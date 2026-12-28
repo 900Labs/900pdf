@@ -1155,6 +1155,10 @@ test command with `TMPDIR="$PWD/.tmp"`.
 
 ### Text and table exports
 
+- Compare the reviewed CSV with the preview, including cells flagged by OCR.
+  Check missing tables, retries, stale results and redactions. Cancel both
+  steps and confirm that no existing destination changes.
+
 - Compare aligned invoice rows with the Word export at each quarter turn
   on cropped pages. Check leading zeros, quoted decimal commas and totals.
   Include a separate delimited table and check that each row appears once.

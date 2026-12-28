@@ -41,6 +41,14 @@ export function isString(value: unknown): value is string {
   return typeof value === 'string'
 }
 
+export function isUuid(value: unknown): value is string {
+  return (
+    isString(value) &&
+    value.length === 36 &&
+    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)
+  )
+}
+
 export function isNullableString(value: unknown): value is string | null {
   return value === null || isString(value)
 }

@@ -74,6 +74,8 @@ import type {
   PdfTagTreeInspection,
   PdfTagTreeNode,
   PdfTableCsvExportResult,
+  PdfTablePreview,
+  PdfTablePreviewRow,
   PdfDocxExportResult,
   PdfSignatureInspectionResult,
   RecentFile,
@@ -89,6 +91,7 @@ import {
   isNumber,
   isOneOf,
   isString,
+  isUuid,
   type RuntimeValidator,
 } from '../../guards.js'
 
@@ -870,6 +873,102 @@ export function isPdfTableCsvExportResult(value: unknown): value is PdfTableCsvE
   return pagesWithTables === 0
     ? result.tableCount === 0 && result.rowCount === 0
     : result.tableCount >= pagesWithTables && result.rowCount >= result.tableCount
+}
+
+const MAX_TABLE_PREVIEW_PAGES = 1_000
+const MAX_TABLE_PREVIEW_ROWS = 5_000
+const MAX_TABLE_PREVIEW_COLUMNS = 128
+const MAX_TABLE_PREVIEW_CELL_BYTES = 4_096
+const MAX_TABLE_PREVIEW_TEXT_BYTES = 2 * 1024 * 1024
+
+function isPositiveInteger(value: unknown): value is number {
+  return isCount(value) && value > 0
+}
+
+function isTablePreviewRow(value: unknown): value is PdfTablePreviewRow {
+  if (
+    !hasStrictShape(value, {
+      page: isPositiveInteger,
+      table: isPositiveInteger,
+      row: isPositiveInteger,
+      cells: Array.isArray,
+      uncertain: Array.isArray,
+    })
+  )
+    return false
+
+  const { cells, uncertain } = value as unknown as PdfTablePreviewRow
+  if (
+    cells.length < 2 ||
+    cells.length > MAX_TABLE_PREVIEW_COLUMNS ||
+    cells.length !== uncertain.length
+  )
+    return false
+
+  for (let column = 0; column < cells.length; column++) {
+    const cell = cells[column]
+    if (
+      !isString(cell) ||
+      cell.length > MAX_TABLE_PREVIEW_CELL_BYTES ||
+      !isBoolean(uncertain[column])
+    )
+      return false
+  }
+  return true
+}
+
+export function isPdfTablePreview(value: unknown): value is PdfTablePreview {
+  if (
+    !hasStrictShape(value, {
+      sourceRevision: isUuid,
+      pageCount: (candidate): candidate is number =>
+        isPositiveInteger(candidate) && candidate <= MAX_TABLE_PREVIEW_PAGES,
+      rows: (candidate): candidate is unknown[] =>
+        Array.isArray(candidate) && candidate.length <= MAX_TABLE_PREVIEW_ROWS,
+      pagesWithoutTables: (candidate): candidate is number[] =>
+        Array.isArray(candidate) &&
+        candidate.length <= MAX_TABLE_PREVIEW_PAGES &&
+        isAscendingPageNumbers(candidate),
+    })
+  )
+    return false
+
+  const { pageCount, rows, pagesWithoutTables } = value as unknown as PdfTablePreview
+  const missing = new Set(pagesWithoutTables)
+  if (pagesWithoutTables.some(page => page > pageCount)) return false
+
+  const encoder = new TextEncoder()
+  let textBytes = 0
+  let pagesWithTables = 0
+  let previousPage = 0
+  let previousTable = 0
+  let previousRow = 0
+
+  for (const entry of rows) {
+    if (!isTablePreviewRow(entry)) return false
+    const { page, table, row, cells } = entry
+    if (page < previousPage || page > pageCount) return false
+    if (page !== previousPage) {
+      if (missing.has(page) || table !== 1 || row !== 1) return false
+      pagesWithTables++
+    } else if (table !== previousTable) {
+      if (table !== previousTable + 1 || row !== 1) return false
+    } else if (row !== previousRow + 1) {
+      return false
+    }
+    previousPage = page
+    previousTable = table
+    previousRow = row
+
+    for (const cell of cells) {
+      const bytes = cell.length === 0 ? 0 : encoder.encode(cell).length
+      textBytes += bytes
+      if (bytes > MAX_TABLE_PREVIEW_CELL_BYTES || textBytes > MAX_TABLE_PREVIEW_TEXT_BYTES)
+        return false
+    }
+  }
+
+  return pagesWithTables + missing.size === pageCount
 }
 
 export function isPdfFileConversionResult(value: unknown): value is PdfFileConversionResult {

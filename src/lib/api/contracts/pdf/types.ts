@@ -376,6 +376,23 @@ export interface PdfTableCsvExportResult {
   heuristic: string
 }
 
+export interface PdfTablePreviewRow {
+  /** Original page, table on that page, and row within that table, all counted from 1. */
+  page: number
+  table: number
+  row: number
+  cells: string[]
+  uncertain: boolean[]
+}
+
+export interface PdfTablePreview {
+  /** Opaque identifier of the revision the preview was generated from. */
+  sourceRevision: string
+  pageCount: number
+  rows: PdfTablePreviewRow[]
+  pagesWithoutTables: number[]
+}
+
 export interface PdfDirectEditBounds {
   x: number
   y: number

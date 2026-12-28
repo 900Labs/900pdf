@@ -3,6 +3,7 @@
   import PageEditor, { type PageEditorMode } from './toolbar/PageEditor.svelte'
   import SearchablePdf from './toolbar/SearchablePdf.svelte'
   import WordExport from './toolbar/WordExport.svelte'
+  import TableReview from './toolbar/TableReview.svelte'
   import TextExport, { type TextExportMode } from './toolbar/TextExport.svelte'
   import PdfaDialog from './toolbar/PdfaDialog.svelte'
   import SignatureCheck from './toolbar/SignatureCheck.svelte'
@@ -166,7 +167,15 @@
   let pendingOverlayPlacements = $state(0)
   let isOcrRunning = $state<boolean>(false)
   let copyDialog = $state.raw<{
-    mode: 'ocr' | 'docx' | 'pdfa' | 'signatureCheck' | 'textExport' | PasswordMode | PageEditorMode
+    mode:
+      | 'ocr'
+      | 'docx'
+      | 'pdfa'
+      | 'signatureCheck'
+      | 'textExport'
+      | 'tableReview'
+      | PasswordMode
+      | PageEditorMode
     textFormat?: TextExportMode
     source: Pick<OpenDocument, 'docId' | 'fileName' | 'filePath' | 'pageCount' | 'currentPage'>
     opener: HTMLButtonElement | null
@@ -1074,7 +1083,15 @@
   }
 
   function isPageEditorMode(
-    mode: 'ocr' | 'docx' | 'pdfa' | 'signatureCheck' | 'textExport' | PasswordMode | PageEditorMode
+    mode:
+      | 'ocr'
+      | 'docx'
+      | 'pdfa'
+      | 'signatureCheck'
+      | 'textExport'
+      | 'tableReview'
+      | PasswordMode
+      | PageEditorMode
   ): mode is PageEditorMode {
     return (
       mode === 'add' ||
@@ -1090,7 +1107,15 @@
 
   function openCopyDialog(
     event: MouseEvent,
-    mode: 'ocr' | 'docx' | 'pdfa' | 'signatureCheck' | 'textExport' | PasswordMode | PageEditorMode,
+    mode:
+      | 'ocr'
+      | 'docx'
+      | 'pdfa'
+      | 'signatureCheck'
+      | 'textExport'
+      | 'tableReview'
+      | PasswordMode
+      | PageEditorMode,
     textFormat?: TextExportMode
   ): void {
     const active = documentStore.activeDocument
@@ -1098,7 +1123,11 @@
       !active ||
       isOcrRunning ||
       copyDialog ||
-      ((mode === 'docx' || mode === 'pdfa' || mode === 'signatureCheck' || mode === 'textExport') &&
+      ((mode === 'docx' ||
+        mode === 'pdfa' ||
+        mode === 'signatureCheck' ||
+        mode === 'textExport' ||
+        mode === 'tableReview') &&
         isExporting)
     )
       return
@@ -1693,6 +1722,13 @@
           </button>
           <button
             class="menu-action"
+            aria-haspopup="dialog"
+            onclick={event => openCopyDialog(event, 'tableReview')}
+            disabled={!hasDoc || isExporting || isOcrRunning || !!copyDialog}
+            >{t('toolbar.tableReview.title')}</button
+          >
+          <button
+            class="menu-action"
             onclick={optimizeCurrentPdfLossless}
             disabled={!hasDoc || isExporting}
           >
@@ -1928,6 +1964,13 @@
 {:else if copyDialog?.mode === 'textExport' && copyDialog.textFormat}
   <TextExport
     mode={copyDialog.textFormat}
+    source={copyDialog.source}
+    opener={copyDialog.opener}
+    onclose={() => (copyDialog = null)}
+    onBusyChange={busy => (isExporting = busy)}
+  />
+{:else if copyDialog?.mode === 'tableReview'}
+  <TableReview
     source={copyDialog.source}
     opener={copyDialog.opener}
     onclose={() => (copyDialog = null)}

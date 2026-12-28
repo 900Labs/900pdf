@@ -1,5 +1,5 @@
 //! Reuse Word's positioned rows while retaining CSV's delimiter fallback.
-use super::{positioned, project_glyph, table, DisplayedPage, PositionedPage};
+use super::{positioned, project_glyph, table, DisplayedPage, PositionedPage, SourcePage};
 use crate::commands::export::{
     parse_table_row,
     text_layer::{bounds_as_edges, visit_glyphs, LayerGlyph, PlainText},
@@ -20,6 +20,24 @@ pub(in crate::commands::export) fn extract_csv_tables(
     index: u32,
     include_hidden_text: bool,
 ) -> AppResult<PageTables> {
+    extract_tables(handle, index, include_hidden_text, None)
+}
+
+pub(in super::super) fn extract_review_tables(
+    handle: &DocumentHandle,
+    index: u32,
+    include_hidden_text: bool,
+    source: SourcePage,
+) -> AppResult<PageTables> {
+    extract_tables(handle, index, include_hidden_text, Some(source))
+}
+
+fn extract_tables(
+    handle: &DocumentHandle,
+    index: u32,
+    include_hidden_text: bool,
+    source: Option<SourcePage>,
+) -> AppResult<PageTables> {
     let index = u16::try_from(index)
         .map_err(|_| AppError::InvalidInput("Page index is out of range.".into()))?;
     let (page, positioned, width, hidden_lines) = handle.with_document(move |document| {
@@ -28,7 +46,13 @@ pub(in crate::commands::export) fn extract_csv_tables(
         let Ok(text) = page.text() else {
             return Ok((plain.finish(), None, 0., Vec::new()));
         };
-        let displayed = DisplayedPage::from_renderer(PageGeometry::from_page(&page)?)?;
+        let geometry = PageGeometry::from_page(&page)?;
+        let displayed = match source {
+            Some(SourcePage { crop, rotation }) => {
+                DisplayedPage::from_geometry(crop, rotation, geometry)?
+            }
+            None => DisplayedPage::from_renderer(geometry)?,
+        };
         let [width, height] = displayed.displayed_size();
         let can_position = displayed.allows_positioning() && text.len() <= positioned::MAX_GLYPHS;
         let mut visible = can_position.then(PositionedPage::default);

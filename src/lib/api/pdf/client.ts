@@ -38,6 +38,7 @@ import type {
   PdfOptimizationResult,
   PdfTagTreeInspection,
   PdfTableCsvExportResult,
+  PdfTablePreview,
   PdfDocxExportResult,
   PdfaResult,
   PdfSignatureInspectionResult,
@@ -71,6 +72,8 @@ export type ChangePdfPasswordRequest = PdfApiCommandMap['change_pdf_password']['
 export type ExportPageAsImageRequest = PdfApiCommandMap['export_page_as_image']['args']
 export type ExportPagesAsImageBatchRequest = PdfApiCommandMap['export_pages_as_image_batch']['args']
 export type ExportTablesToCsvRequest = PdfApiCommandMap['export_tables_to_csv']['args']
+export type PreviewPdfTablesRequest = PdfApiCommandMap['preview_pdf_tables']['args']
+export type SaveReviewedTablesRequest = PdfApiCommandMap['save_reviewed_tables']['args']
 export type ConvertImagesToPdfRequest = PdfApiCommandMap['convert_images_to_pdf']['args']
 export type ConvertTextFileToPdfRequest = PdfApiCommandMap['convert_text_file_to_pdf']['args']
 export type OptimizePdfLosslessRequest = PdfApiCommandMap['optimize_pdf_lossless']['args']
@@ -188,6 +191,8 @@ export interface PdfApiClient {
     includeHiddenText?: boolean
   ): Promise<string>
   exportTablesToCsv(request: ExportTablesToCsvRequest): Promise<PdfTableCsvExportResult>
+  previewPdfTables(request: PreviewPdfTablesRequest): Promise<PdfTablePreview>
+  saveReviewedTables(request: SaveReviewedTablesRequest): Promise<void>
   convertImagesToPdf(request: ConvertImagesToPdfRequest): Promise<PdfFileConversionResult>
   convertTextFileToPdf(request: ConvertTextFileToPdfRequest): Promise<PdfFileConversionResult>
   optimizePdfLossless(request: OptimizePdfLosslessRequest): Promise<PdfOptimizationResult>
@@ -508,6 +513,16 @@ export function createPdfApiClient(runner?: ApiCommandRunner): PdfApiClient {
       }),
       runner
     ),
+    previewPdfTables: createCommandHandler(
+      'preview_pdf_tables',
+      (request: PreviewPdfTablesRequest) => request,
+      runner
+    ),
+    saveReviewedTables: createCommandHandler(
+      'save_reviewed_tables',
+      (request: SaveReviewedTablesRequest) => request,
+      runner
+    ),
     convertImagesToPdf: createCommandHandler(
       'convert_images_to_pdf',
       (request: ConvertImagesToPdfRequest) => request,
@@ -575,6 +590,8 @@ export const {
   exportText,
   exportTextAsFormat,
   exportTablesToCsv,
+  previewPdfTables,
+  saveReviewedTables,
   exportOcrSearchablePdf,
   cancelOcrSearchablePdf,
   exportOcrText,

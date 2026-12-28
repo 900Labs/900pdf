@@ -34,9 +34,11 @@ Watch the page counter while the copy is prepared. Choose **Cancel** to stop bef
 
 TXT, RTF, HTML, XML and table CSV exports skip invisible text layers by default. To export words recognized on a searchable scan, choose to include invisible text for that export. This can include other invisible text too. You can still search the PDF without changing this setting.
 
-When no eligible text remains, the export stops and leaves the destination untouched. This also applies to blank or image-only documents. For a scan without a text layer, [create a searchable PDF](./docs/OCR.md) first. A page with eligible text and no detected tables can still produce a CSV with just a header.
+Choose **Export → Review tables (CSV)** to compare detected rows with the original pages before saving. For scanned invoices, enable [offline OCR](./docs/OCR.md#reviewing-tables) and select the installed languages. Check flagged cells, identifiers, totals and pages without tables. Review can miss errors. Saving checks the rows again and requires a new file.
 
-Table CSV uses the same alignment checks as [Word export](#exporting-an-editable-word-document) for simple tables. It also looks for pipes, tabs or repeated spaces between cells. The first three columns identify the original page, table and row. Check the reported pages without tables and compare totals against the PDF. When importing into a spreadsheet, choose text for identifiers such as `0017` to keep leading zeros.
+The quick CSV and batch commands use existing text. For an image-only document, [create a searchable PDF](./docs/OCR.md) before using those commands. With no eligible text, they stop and leave the destination untouched. A quick CSV export can still contain only a header when there is text but no table.
+
+Table CSV uses the same alignment checks as [Word export](#exporting-an-editable-word-document) for simple tables. It also looks for pipes, tabs or repeated spaces between cells. The first three columns identify the original page, table and row. Check the reported pages without tables and compare totals against the PDF. CSV preserves the source values. Import columns as text to keep leading zeros in identifiers such as `0017` and avoid interpreting values as formulas.
 
 When a page mixes visible and invisible text, only visible text supplies the column positions. Opting in can still include delimited rows from the invisible layer. Check for duplicate values if the two layers overlap. On a page with only invisible text, opting in also enables alignment checks.
 

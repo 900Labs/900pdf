@@ -47,6 +47,7 @@ import type {
   PdfSecurityOperationResult,
   PdfTagTreeInspection,
   PdfTableCsvExportResult,
+  PdfTablePreview,
   PdfDocxExportResult,
   PdfaResult,
   PdfSignatureInspectionResult,
@@ -103,6 +104,11 @@ export type OcrSearchablePdfExportRequest = {
   outputPath: string | null
   mixedPages?: boolean
 }
+
+type PdfTableReviewOptions = { docId: string; jobId: string; includeHiddenText?: boolean } & (
+  | { ocrLanguage?: never; recognizeMixedPages?: never }
+  | { ocrLanguage: string; recognizeMixedPages?: boolean }
+)
 
 export interface PdfApiCommandMap {
   open_file: {
@@ -403,6 +409,14 @@ export interface PdfApiCommandMap {
     }
     result: PdfTableCsvExportResult
   }
+  preview_pdf_tables: {
+    args: PdfTableReviewOptions
+    result: PdfTablePreview
+  }
+  save_reviewed_tables: {
+    args: PdfTableReviewOptions & { expected: PdfTablePreview; outputPath: string }
+    result: void
+  }
   convert_images_to_pdf: {
     args: { inputPaths: string[]; outputPath: string }
     result: PdfFileConversionResult
@@ -503,6 +517,8 @@ export const PDF_COMMANDS = [
   'export_text',
   'export_text_as_format',
   'export_tables_to_csv',
+  'preview_pdf_tables',
+  'save_reviewed_tables',
   'convert_images_to_pdf',
   'convert_text_file_to_pdf',
   'optimize_pdf_lossless',

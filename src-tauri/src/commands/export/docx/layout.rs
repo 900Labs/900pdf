@@ -8,8 +8,10 @@ use pdfium_render::prelude::{
 mod columns;
 mod csv;
 pub(in crate::commands::export) use csv::extract_csv_tables;
+pub(super) use csv::extract_review_tables;
 mod positioned;
 mod scan;
+pub(super) use scan::ScanTable;
 mod table;
 
 use std::ops::Range;
@@ -23,7 +25,7 @@ use crate::commands::export::text_layer::{
 };
 #[cfg(test)]
 use crate::commands::export::text_layer::{eligible_mode, inside_crop, origin_in_crop};
-use crate::commands::ocr::DocxOcrPage;
+use crate::commands::ocr::{DocxOcrLine, DocxOcrPage};
 use crate::pdf_engine::{geometry::PageGeometry, DocumentHandle};
 use crate::utils::error::{AppError, AppResult};
 
@@ -114,20 +116,8 @@ impl Layout {
         } = page;
         let mut tables = scan::detect(&lines, width);
         if mixed {
-            // A word table cannot safely be inserted through existing text.
-            tables.retain(|table| {
-                self.blocks.iter().all(|block| {
-                    block.position.is_some_and(|span| {
-                        span.bottom <= table.position.top || span.top >= table.position.bottom
-                    })
-                })
-            });
-        } else if tables.is_empty()
-            || !paragraphs
-                .iter()
-                .flat_map(|text| text.split_whitespace())
-                .eq(lines.iter().flat_map(|line| line.text.split_whitespace()))
-        {
+            tables.retain(|table| self.table_fits(table));
+        } else if tables.is_empty() || !plain_text_matches(&paragraphs, &lines) {
             // Preserve the plain-text renderer's output for uncertain pages,
             // including differences in line breaks or spacing.
             let recognized = !paragraphs.is_empty();
@@ -146,6 +136,27 @@ impl Layout {
         let recognized = !lines.is_empty();
         self.merge_ocr(scan::items(lines, tables));
         recognized
+    }
+
+    pub(super) fn preview_ocr_tables(&self, page: DocxOcrPage, mixed: bool) -> Vec<ScanTable> {
+        if !mixed && !plain_text_matches(&page.paragraphs, &page.lines) {
+            return Vec::new();
+        }
+        let mut tables = scan::detect_preview(&page.lines, page.width);
+        if mixed {
+            tables.retain(|table| self.table_fits(table));
+        }
+        tables
+    }
+
+    fn table_fits(&self, table: &ScanTable) -> bool {
+        // A scan table cannot safely claim a vertical region through
+        // existing text or through a block with uncertain placement.
+        self.blocks.iter().all(|block| {
+            block.position.is_some_and(|span| {
+                span.bottom <= table.position.top || span.top >= table.position.bottom
+            })
+        })
     }
 
     /// Place OCR blocks between native blocks without breaking a native table
@@ -301,6 +312,13 @@ impl Layout {
         included.extend(blocks);
         included
     }
+}
+
+fn plain_text_matches(paragraphs: &[String], lines: &[DocxOcrLine]) -> bool {
+    paragraphs
+        .iter()
+        .flat_map(|text| text.split_whitespace())
+        .eq(lines.iter().flat_map(|line| line.text.split_whitespace()))
 }
 
 struct Run {

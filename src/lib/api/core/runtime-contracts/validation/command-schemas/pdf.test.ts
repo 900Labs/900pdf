@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { MAX_PDF_DIRECT_OBJECT_EDITS } from '$lib/api/pdf/index.js'
+import {
+  assertRequestContract,
+  assertResponseContract,
+  createRequestEnvelope,
+  createResponseEnvelope,
+} from '../../protocol/envelope.js'
 import { PDF_COMMAND_SCHEMAS } from './pdf.js'
 
 const documentInfo = {
@@ -1294,4 +1300,99 @@ it('allows a font only on replacement edits and preserves the existing ASCII req
       false
     )
   }
+})
+
+describe('reviewed table command contracts', () => {
+  const request = { docId: 'doc-1', jobId: '00000000-0000-4000-8000-000000000001' }
+  const sourceRevision = '00000000-0000-4000-8000-000000000003'
+  const preview = {
+    sourceRevision,
+    pageCount: 1,
+    rows: [
+      {
+        page: 1,
+        table: 1,
+        row: 1,
+        cells: ['synthetic-cell-marker', '4'],
+        uncertain: [false, true],
+      },
+    ],
+    pagesWithoutTables: [],
+  }
+  const save = { ...request, expected: preview, outputPath: 'reviewed.csv' }
+
+  it('validates preview and save options and requires a nonempty preview for save', () => {
+    const validatePreview = PDF_COMMAND_SCHEMAS.preview_pdf_tables.args
+    const validateSave = PDF_COMMAND_SCHEMAS.save_reviewed_tables.args
+
+    expect(validatePreview(request)).toBe(true)
+    expect(validateSave(save)).toBe(true)
+    const options = { ocrLanguage: 'swe+eng', recognizeMixedPages: true, includeHiddenText: false }
+    expect(validatePreview({ ...request, ...options })).toBe(true)
+    expect(validateSave({ ...save, ...options })).toBe(true)
+
+    for (const invalid of [
+      { jobId: undefined },
+      { jobId: 'not-a-uuid' },
+      { ocrLanguage: 'eng+ENG' },
+      { ocrLanguage: 'osd' },
+      { ocrLanguage: 1 },
+      { recognizeMixedPages: false },
+      { ocrLanguage: 'swe', recognizeMixedPages: 'true' },
+      { includeHiddenText: null },
+      { extra: true },
+    ]) {
+      expect(validatePreview({ ...request, ...invalid })).toBe(false)
+      expect(validateSave({ ...save, ...invalid })).toBe(false)
+    }
+    const empty = { sourceRevision, pageCount: 1, rows: [], pagesWithoutTables: [1] }
+    expect(PDF_COMMAND_SCHEMAS.preview_pdf_tables.result(empty)).toBe(true)
+    expect(validateSave({ ...save, expected: empty })).toBe(false)
+  })
+
+  it('requires an opaque source revision UUID in preview and save payloads', () => {
+    const validateResult = PDF_COMMAND_SCHEMAS.preview_pdf_tables.result
+    const validateSave = PDF_COMMAND_SCHEMAS.save_reviewed_tables.args
+    const withoutRevision = { pageCount: 1, rows: preview.rows, pagesWithoutTables: [] }
+
+    expect(validateResult(preview)).toBe(true)
+    expect(validateResult(withoutRevision)).toBe(false)
+    expect(validateSave({ ...save, expected: withoutRevision })).toBe(false)
+    for (const invalid of ['', 'not-a-uuid', sourceRevision + '0', 1, null]) {
+      const expected = { ...preview, sourceRevision: invalid }
+      expect(validateResult(expected)).toBe(false)
+      expect(validateSave({ ...save, expected })).toBe(false)
+    }
+  })
+
+  it('normalizes Tauri null for save and requires a preview payload from preview', () => {
+    const saved = createResponseEnvelope('save_reviewed_tables', null)
+    expect(saved.result).toBeUndefined()
+    expect(() => assertResponseContract(saved)).not.toThrow()
+
+    const missing = createResponseEnvelope('preview_pdf_tables', null)
+    expect(missing.result).toBeNull()
+    expect(() => assertResponseContract(missing)).toThrow('failed contract validation')
+  })
+
+  it('keeps extracted text out of invalid review payload diagnostics', () => {
+    const invalid = { ...preview, pageCount: 0 }
+    const result = createResponseEnvelope('preview_pdf_tables', invalid)
+    const args = createRequestEnvelope('save_reviewed_tables', { ...save, expected: invalid })
+
+    expect(() => assertResponseContract(result)).toThrow(
+      expect.objectContaining({
+        message: 'IPC response for "preview_pdf_tables" failed contract validation.',
+        details: { kind: 'response_payload_invalid', command: 'preview_pdf_tables' },
+        cause: undefined,
+      })
+    )
+    expect(() => assertRequestContract(args)).toThrow(
+      expect.objectContaining({
+        message: 'IPC request for "save_reviewed_tables" failed contract validation.',
+        details: { kind: 'request_payload_invalid', command: 'save_reviewed_tables' },
+        cause: undefined,
+      })
+    )
+  })
 })
