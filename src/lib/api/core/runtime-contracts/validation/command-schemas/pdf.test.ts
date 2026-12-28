@@ -1350,6 +1350,20 @@ describe('reviewed table command contracts', () => {
     expect(validateSave({ ...save, expected: empty })).toBe(false)
   })
 
+  it('accepts an optional CSV or XLSX format only when saving reviewed tables', () => {
+    const validatePreview = PDF_COMMAND_SCHEMAS.preview_pdf_tables.args
+    const validateSave = PDF_COMMAND_SCHEMAS.save_reviewed_tables.args
+
+    expect(validateSave(save)).toBe(true)
+    expect(validateSave({ ...save, format: 'csv' })).toBe(true)
+    expect(validateSave({ ...save, format: 'xlsx', outputPath: 'reviewed.xlsx' })).toBe(true)
+    for (const format of ['', 'XLSX', 'xls', 'pdf', 1, null, undefined]) {
+      expect(validateSave({ ...save, format })).toBe(false)
+    }
+    expect(validatePreview({ ...request, format: 'csv' })).toBe(false)
+    expect(validatePreview({ ...request, format: 'xlsx' })).toBe(false)
+  })
+
   it('requires an opaque source revision UUID in preview and save payloads', () => {
     const validateResult = PDF_COMMAND_SCHEMAS.preview_pdf_tables.result
     const validateSave = PDF_COMMAND_SCHEMAS.save_reviewed_tables.args

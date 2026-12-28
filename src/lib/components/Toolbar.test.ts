@@ -2092,6 +2092,123 @@ describe('Toolbar table review', () => {
     expect(document.body.textContent).toContain('toolbar.tableReview.saved')
     await unmount(component)
   })
+  it.each([256, 257])(
+    'keeps CSV available with %i tables and respects the Excel limit',
+    async count => {
+      const rows = Array.from({ length: count }, (_, index) => ({
+        page: Math.floor(index / 128) + 1,
+        table: (index % 128) + 1,
+        row: 1,
+        cells: ['A', '1'],
+        uncertain: [false, false],
+      }))
+      pdfApiMocks.previewPdfTables.mockResolvedValueOnce({
+        sourceRevision: '12345678-9abc-4def-8123-456789abcdef',
+        pageCount: 3,
+        rows,
+        pagesWithoutTables: count === 256 ? [3] : [],
+      })
+      const component = await editor()
+      findButton('toolbar.tableReview.preview').click()
+      await flushPromises()
+      expect(findButton('toolbar.tableReview.save').disabled).toBe(false)
+      const excel = findButton('toolbar.tableReview.excelSave')
+      expect(excel.disabled).toBe(count > 256)
+      expect(excel.getAttribute('aria-describedby')).toBe('review-excel-help')
+      expect(document.querySelector('#review-excel-help')?.textContent).toBe(
+        'toolbar.tableReview.excelHelp'
+      )
+      if (count > 256) {
+        excel.click()
+        expect(saveDialogMock).not.toHaveBeenCalled()
+        expect(pdfApiMocks.saveReviewedTables).not.toHaveBeenCalled()
+      }
+      await unmount(component)
+    }
+  )
+
+  it('saves the reviewed preview as an Excel workbook with an explicit format', async () => {
+    saveDialogMock.mockResolvedValueOnce('copy.xlsx')
+    const component = await editor()
+    expect(findButton('toolbar.tableReview.excelSave').disabled).toBe(true)
+    findButton('toolbar.tableReview.preview').click()
+    await flushPromises()
+    expect(document.body.textContent).toContain('toolbar.tableReview.excelHelp')
+    expect(document.body.textContent).not.toContain('toolbar.tableReview.excelNewFile')
+    findButton('toolbar.tableReview.excelSave').click()
+    await flushPromises()
+    expect(saveDialogMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'toolbar.tableReview.excelSave',
+        filters: [{ name: 'Excel', extensions: ['xlsx'] }],
+        defaultPath: 'source.xlsx',
+      })
+    )
+    expect(pdfApiMocks.saveReviewedTables).toHaveBeenCalledWith({
+      docId: 'doc-1',
+      jobId: expect.any(String),
+      expected: preview,
+      outputPath: 'copy.xlsx',
+      format: 'xlsx',
+    })
+    expect(document.body.textContent).toContain('toolbar.tableReview.excelSaved')
+    await unmount(component)
+  })
+  it('rejects an incorrect Excel extension and resets permissions after cancellation', async () => {
+    saveDialogMock.mockResolvedValueOnce('copy.csv')
+    const component = await editor()
+    document.querySelector<HTMLInputElement>('dialog input[type=checkbox]')!.click()
+    await tick()
+    findButton('toolbar.tableReview.preview').click()
+    await flushPromises()
+    findButton('toolbar.tableReview.excelSave').click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe(
+      'toolbar.tableReview.excelNewFile'
+    )
+    expect(pdfApiMocks.saveReviewedTables).not.toHaveBeenCalled()
+    expect(document.querySelector<HTMLInputElement>('dialog input[type=checkbox]')?.checked).toBe(
+      false
+    )
+    expect(findButton('toolbar.tableReview.excelSave').disabled).toBe(true)
+    await unmount(component)
+  })
+  it('discards the preview and resets hidden consent when the Excel picker is canceled', async () => {
+    saveDialogMock.mockResolvedValueOnce(null)
+    const component = await editor()
+    document.querySelector<HTMLInputElement>('dialog input[type=checkbox]')!.click()
+    await tick()
+    findButton('toolbar.tableReview.preview').click()
+    await flushPromises()
+    findButton('toolbar.tableReview.excelSave').click()
+    await flushPromises()
+    expect(pdfApiMocks.saveReviewedTables).not.toHaveBeenCalled()
+    expect(document.querySelector<HTMLInputElement>('dialog input[type=checkbox]')?.checked).toBe(
+      false
+    )
+    expect(findButton('toolbar.tableReview.excelSave').disabled).toBe(true)
+    await unmount(component)
+  })
+
+  it('reports an Excel save refusal without exposing native details', async () => {
+    saveDialogMock.mockResolvedValueOnce('copy.xlsx')
+    pdfApiMocks.saveReviewedTables.mockRejectedValueOnce({
+      kind: 'InvalidInput',
+      message: 'private detail',
+    })
+    const component = await editor()
+    findButton('toolbar.tableReview.preview').click()
+    await flushPromises()
+    findButton('toolbar.tableReview.excelSave').click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe(
+      'toolbar.tableReview.excelSaveRefused'
+    )
+    expect(document.body.textContent).not.toContain('private detail')
+    expect(findButton('toolbar.tableReview.excelSave').disabled).toBe(true)
+    await unmount(component)
+  })
+
   it('bounds tall page previews and refuses unsafe dimensions', async () => {
     pdfApiMocks.getPageDimensions.mockResolvedValueOnce({ width: 100, height: 4000 })
     const component = await editor()
@@ -2283,6 +2400,7 @@ describe('Toolbar table review', () => {
     findButton('toolbar.tableReview.preview').click()
     await flushPromises()
     expect(findButton('toolbar.tableReview.save').disabled).toBe(true)
+    expect(findButton('toolbar.tableReview.excelSave').disabled).toBe(true)
     expect(document.body.textContent).toContain('toolbar.tableReview.empty')
     await unmount(component)
   })

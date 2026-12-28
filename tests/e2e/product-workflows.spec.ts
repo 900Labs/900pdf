@@ -252,8 +252,8 @@ async function openSample(
             switch (command) {
               case 'get_api_contract_manifest':
                 return {
-                  commandContractVersion: 20,
-                  pdfContractVersion: 21,
+                  commandContractVersion: 21,
+                  pdfContractVersion: 22,
                   runtimeProtocolVersion: 1,
                 }
               case 'get_all_settings':
@@ -592,8 +592,8 @@ const tablePreview = {
 
 async function openTableReview(page: Page) {
   await page.getByRole('button', { name: 'Export', exact: true }).hover()
-  await page.getByRole('button', { name: 'Review tables (CSV)', exact: true }).click()
-  return page.getByRole('dialog', { name: 'Review tables (CSV)' })
+  await page.getByRole('button', { name: 'Review tables (CSV or Excel)', exact: true }).click()
+  return page.getByRole('dialog', { name: 'Review tables (CSV or Excel)' })
 }
 
 test('compact table review preserves page references and OCR consent through save', async ({
@@ -656,9 +656,94 @@ test('compact table review preserves page references and OCR consent through sav
     outputPath: 'reviewed.csv',
   })
   expect(saved).not.toHaveProperty('includeHiddenText')
+  expect(saved).not.toHaveProperty('format')
   expect(saved.jobId).toMatch(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i)
   expect(saved.jobId).not.toBe(previewRequest.jobId)
   await expect(dialog.getByRole('status')).toContainText('Reviewed CSV saved.')
+})
+
+test('compact table review saves the reviewed rows as an Excel workbook', async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 450 })
+  await openSample(page, null, {
+    workflowPageCount: 3,
+    inspect_ocr_availability: engine,
+    workflowSavePaths: [null, 'not-excel.csv', 'reviewed.xlsx'],
+    preview_pdf_tables: tablePreview,
+    save_reviewed_tables: null,
+  })
+  const dialog = await openTableReview(page)
+  const find = dialog.getByRole('button', { name: 'Find tables' })
+  const excel = dialog.getByRole('button', { name: 'Save Excel workbook' })
+  const csv = dialog.getByRole('button', { name: 'Save reviewed CSV' })
+  await expect(excel).toBeDisabled()
+  await expect(csv).toBeDisabled()
+  await find.click()
+  const image = dialog.getByRole('img', { name: 'Source page' })
+  await expect(image).toBeVisible()
+  await dialog.getByRole('button', { name: 'Zoom In' }).click()
+  await expect(dialog.getByRole('button', { name: 'Zoom Out' })).toBeVisible()
+  await expect(image).toHaveClass(/zoomed/)
+  await dialog.getByRole('button', { name: 'Zoom Out' }).click()
+  await expect(image).not.toHaveClass(/zoomed/)
+  await excel.click()
+  await expect.poll(() => calls(page, 'plugin:dialog|save')).toHaveLength(1)
+  await expect(excel).toBeDisabled()
+  expect(await calls(page, 'save_reviewed_tables')).toHaveLength(0)
+  await find.click()
+  await expect(excel).toBeEnabled()
+  await excel.click()
+  await expect(dialog.getByRole('alert')).toContainText('Choose a new Excel workbook.')
+  await expect(excel).toBeDisabled()
+  expect(await calls(page, 'save_reviewed_tables')).toHaveLength(0)
+  await dialog
+    .getByRole('checkbox', { name: 'Include existing invisible text layers (such as OCR)' })
+    .check()
+  await dialog.getByRole('checkbox', { name: 'Recognize scan pages with OCR' }).check()
+  await dialog.getByRole('checkbox', { name: 'Recognize scans on pages with text' }).check()
+  await dialog.getByRole('checkbox', { name: 'eng', exact: true }).check()
+  await find.click()
+  await expect(excel).toBeEnabled()
+  await excel.click()
+  await expect.poll(() => calls(page, 'save_reviewed_tables')).toHaveLength(1)
+  const sent = (await calls(page, 'save_reviewed_tables'))![0]
+  expect(sent).toMatchObject({
+    docId: id,
+    outputPath: 'reviewed.xlsx',
+    format: 'xlsx',
+    expected: tablePreview,
+    includeHiddenText: true,
+    ocrLanguage: 'eng',
+    recognizeMixedPages: true,
+  })
+  expect(sent.jobId).toMatch(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i)
+  await expect(dialog.getByRole('status')).toContainText('Excel workbook saved.')
+  const dialogs = await calls(page, 'plugin:dialog|save')
+  expect(dialogs).toHaveLength(3)
+  for (const call of dialogs!)
+    expect(call).toMatchObject({ options: { filters: [{ extensions: ['xlsx'] }] } })
+})
+
+test('Excel table review reports a refused save without claiming a workbook', async ({ page }) => {
+  await openSample(page, 'existing.xlsx', {
+    workflowPageCount: 3,
+    preview_pdf_tables: tablePreview,
+    workflowRejectReviewedSave: true,
+  })
+  const dialog = await openTableReview(page)
+  await dialog.getByRole('button', { name: 'Find tables' }).click()
+  await dialog.getByRole('button', { name: 'Save Excel workbook' }).click()
+  await expect.poll(() => calls(page, 'save_reviewed_tables')).toHaveLength(1)
+  expect((await calls(page, 'save_reviewed_tables'))![0]).toMatchObject({
+    docId: id,
+    outputPath: 'existing.xlsx',
+    expected: tablePreview,
+    format: 'xlsx',
+  })
+  await expect(dialog.getByRole('alert')).toContainText(
+    'Could not save the workbook. Check the source and preview, then try again.'
+  )
+  await expect(dialog.getByText('Excel workbook saved.')).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: 'Save Excel workbook' })).toBeDisabled()
 })
 
 test('empty table review cannot save a CSV', async ({ page }) => {
@@ -668,7 +753,9 @@ test('empty table review cannot save a CSV', async ({ page }) => {
   const dialog = await openTableReview(page)
   await dialog.getByRole('button', { name: 'Find tables' }).click()
   await expect(dialog.getByText('No tables found on this page.')).toBeVisible()
+  await expect(dialog.getByText('No tables found. No file was saved.')).toBeVisible()
   await expect(dialog.getByRole('button', { name: 'Save reviewed CSV' })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: 'Save Excel workbook' })).toBeDisabled()
   expect(await calls(page, 'plugin:dialog|save')).toHaveLength(0)
   expect(await calls(page, 'save_reviewed_tables')).toHaveLength(0)
 })

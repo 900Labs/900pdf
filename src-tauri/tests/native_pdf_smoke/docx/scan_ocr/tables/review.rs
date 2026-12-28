@@ -2,6 +2,9 @@ use super::*;
 
 use export::{TableReviewOptions, TableReviewPreview};
 
+#[path = "workbook.rs"]
+mod workbook;
+
 const HEADER: &str = "page,table,row,column_1,column_2,column_3";
 
 #[test]
@@ -74,10 +77,11 @@ fn native_table_review_saves_only_matching_scanned_invoice_rows() {
     assert!(save(&state, &id, &sent, &mixed, recognition(true)).is_err());
     assert!(save(&state, &id, &sent, &empty, TableReviewOptions::default()).is_err());
     assert!(fs::read(&sent).unwrap() == bytes);
+    let book = workbook::check_scanned_workbook(&state, &id, &dir, &mixed, &empty);
     assert!(fs::read(&source).unwrap() == original);
 
     let mut expected = before;
-    expected.push(PathBuf::from("table-review-mixed.csv"));
+    expected.extend(["table-review-mixed.csv", book].map(PathBuf::from));
     expected.sort();
     assert_eq!(files_in(&dir), expected);
     file::close_document(state, id).unwrap();

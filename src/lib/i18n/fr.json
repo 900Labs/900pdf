@@ -322,7 +322,7 @@
     },
     "disabledFeature": "{label} nécessite un module de conversion/backend optionnel dans la version allégée.",
     "tableReview": {
-      "title": "Vérifier les tableaux (CSV)",
+      "title": "Vérifier les tableaux (CSV ou Excel)",
       "summary": "Avant d’enregistrer, vérifiez les lignes extraites à côté de chaque page source. L’OCR peut mal reconnaître le texte et les montants.",
       "preview": "Rechercher les tableaux",
       "save": "Enregistrer le CSV vérifié",
@@ -332,7 +332,7 @@
       "progress": "Traitement des pages. L’enregistrement peut se poursuivre après le traitement.",
       "failed": "Impossible de vérifier les tableaux. Vérifiez le fichier source et réessayez.",
       "saved": "CSV vérifié enregistré.",
-      "empty": "Aucun tableau trouvé. Aucun fichier CSV n’a été enregistré.",
+      "empty": "Aucun tableau trouvé. Aucun fichier n’a été enregistré.",
       "changed": "L’aperçu des tableaux a changé. Relancez la recherche avant d’enregistrer.",
       "source": "Page source",
       "imageFailed": "Impossible d’afficher cette page.",
@@ -345,7 +345,12 @@
       "importAsText": "Lors de l’importation du CSV dans un tableur, choisissez le format Texte pour les colonnes afin de conserver les identifiants et d’éviter que des valeurs soient interprétées comme des formules.",
       "tableRow": "Tableau {table}, ligne {row}",
       "saveRefused": "Impossible d’enregistrer le CSV. Vérifiez le fichier source et l’aperçu, puis réessayez.",
-      "extractedRows": "Lignes de tableau extraites"
+      "extractedRows": "Lignes de tableau extraites",
+      "excelSave": "Enregistrer le classeur Excel",
+      "excelSaved": "Classeur Excel enregistré.",
+      "excelNewFile": "Choisissez un nouveau classeur Excel.",
+      "excelHelp": "Excel enregistre chaque tableau sur une feuille distincte et toutes les valeurs en tant que texte. Vérifiez les cellules jaunes. Jusqu’à 256 feuilles.",
+      "excelSaveRefused": "Impossible d’enregistrer le classeur. Vérifiez le fichier source et l’aperçu, puis réessayez."
     },
     "signatureCheck": {
       "title": "Vérifier les signatures numériques du PDF",

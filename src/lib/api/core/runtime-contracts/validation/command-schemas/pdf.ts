@@ -694,7 +694,7 @@ export const PDF_COMMAND_SCHEMAS = {
           expected: (candidate): candidate is PdfTablePreview =>
             isPdfTablePreview(candidate) && candidate.rows.length > 0,
         },
-        TABLE_REVIEW_OPTIONS
+        { ...TABLE_REVIEW_OPTIONS, format: isOneOf('csv', 'xlsx') }
       ) &&
       (value.recognizeMixedPages === undefined || value.ocrLanguage !== undefined),
     isUndefined

@@ -339,7 +339,7 @@
     },
     "disabledFeature": "{label} requires an optional conversion/backend module in the lightweight build.",
     "tableReview": {
-      "title": "Review tables (CSV)",
+      "title": "Review tables (CSV or Excel)",
       "summary": "Review extracted rows beside each source page before saving. OCR can misread text and amounts.",
       "preview": "Find tables",
       "save": "Save reviewed CSV",
@@ -349,7 +349,7 @@
       "progress": "Processing pages. Saving may continue after processing.",
       "failed": "Could not review tables. Check the source and try again.",
       "saved": "Reviewed CSV saved.",
-      "empty": "No tables found. No CSV was saved.",
+      "empty": "No tables found. No file was saved.",
       "changed": "The table preview changed. Find tables again before saving.",
       "source": "Source page",
       "imageFailed": "Could not display this page.",
@@ -362,7 +362,12 @@
       "importAsText": "When importing the CSV into a spreadsheet, set columns to Text to preserve identifiers and prevent values from being interpreted as formulas.",
       "tableRow": "Table {table}, row {row}",
       "saveRefused": "Could not save the CSV. Check the source and preview, then try again.",
-      "extractedRows": "Extracted table rows"
+      "extractedRows": "Extracted table rows",
+      "excelSave": "Save Excel workbook",
+      "excelSaved": "Excel workbook saved.",
+      "excelNewFile": "Choose a new Excel workbook.",
+      "excelHelp": "Excel saves one sheet per table with all values as text. Yellow cells need review. Up to 256 sheets.",
+      "excelSaveRefused": "Could not save the workbook. Check the source and preview, then try again."
     },
     "signatureCheck": {
       "title": "Check digital PDF signatures",

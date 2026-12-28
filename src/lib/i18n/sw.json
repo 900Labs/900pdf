@@ -322,7 +322,7 @@
     },
     "disabledFeature": "{label} inahitaji moduli ya hiari ya ubadilishaji/backend katika toleo jepesi.",
     "tableReview": {
-      "title": "Kagua majedwali (CSV)",
+      "title": "Kagua majedwali (CSV au Excel)",
       "summary": "Kabla ya kuhifadhi, linganisha safu zilizotolewa na kila ukurasa chanzo. OCR inaweza kusoma maandishi na kiasi cha fedha vibaya.",
       "preview": "Tafuta majedwali",
       "save": "Hifadhi CSV iliyokaguliwa",
@@ -332,7 +332,7 @@
       "progress": "Inachakata kurasa. Uhifadhi unaweza kuendelea baada ya uchakataji kukamilika.",
       "failed": "Majedwali hayakuweza kukaguliwa. Kagua faili chanzo na ujaribu tena.",
       "saved": "CSV iliyokaguliwa imehifadhiwa.",
-      "empty": "Hakuna jedwali lililopatikana. Hakuna CSV iliyohifadhiwa.",
+      "empty": "Hakuna jedwali lililopatikana. Hakuna faili iliyohifadhiwa.",
       "changed": "Onyesho la awali la majedwali limebadilika. Tafuta majedwali tena kabla ya kuhifadhi.",
       "source": "Ukurasa chanzo",
       "imageFailed": "Ukurasa huu haukuweza kuonyeshwa.",
@@ -345,7 +345,12 @@
       "importAsText": "Unapoingiza CSV kwenye lahajedwali, chagua aina ya Maandishi kwa kila safu wima ili kuhifadhi vitambulisho na kuzuia thamani kutafsiriwa kama fomula.",
       "tableRow": "Jedwali {table}, safu {row}",
       "saveRefused": "CSV haikuweza kuhifadhiwa. Kagua faili chanzo na onyesho la awali, kisha ujaribu tena.",
-      "extractedRows": "Safu zilizotolewa kwenye majedwali"
+      "extractedRows": "Safu zilizotolewa kwenye majedwali",
+      "excelSave": "Hifadhi kitabu cha kazi cha Excel",
+      "excelSaved": "Kitabu cha kazi cha Excel kimehifadhiwa.",
+      "excelNewFile": "Chagua kitabu kipya cha kazi cha Excel.",
+      "excelHelp": "Excel huhifadhi kila jedwali kwenye laha yake na kila thamani kama maandishi. Kagua visanduku vya manjano. Hadi laha 256.",
+      "excelSaveRefused": "Kitabu cha kazi hakikuweza kuhifadhiwa. Kagua faili chanzo na onyesho la awali, kisha ujaribu tena."
     },
     "signatureCheck": {
       "title": "Kagua sahihi za kidijitali za PDF",

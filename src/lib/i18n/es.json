@@ -322,7 +322,7 @@
     },
     "disabledFeature": "{label} requiere un módulo opcional de conversión/backend en la compilación ligera.",
     "tableReview": {
-      "title": "Revisar tablas (CSV)",
+      "title": "Revisar tablas (CSV o Excel)",
       "summary": "Antes de guardar, revisa las filas extraídas junto a cada página de origen. El OCR puede leer mal el texto y los importes.",
       "preview": "Buscar tablas",
       "save": "Guardar CSV revisado",
@@ -332,7 +332,7 @@
       "progress": "Procesando páginas. El guardado puede continuar después del procesamiento.",
       "failed": "No se pudieron revisar las tablas. Comprueba el archivo de origen y vuelve a intentarlo.",
       "saved": "CSV revisado guardado.",
-      "empty": "No se encontraron tablas. No se guardó ningún archivo CSV.",
+      "empty": "No se encontraron tablas. No se guardó ningún archivo.",
       "changed": "La vista previa de las tablas cambió. Vuelve a buscar las tablas antes de guardar.",
       "source": "Página de origen",
       "imageFailed": "No se pudo mostrar esta página.",
@@ -345,7 +345,12 @@
       "importAsText": "Al importar el CSV en una hoja de cálculo, asigna el formato Texto a las columnas para conservar los identificadores y evitar que los valores se interpreten como fórmulas.",
       "tableRow": "Tabla {table}, fila {row}",
       "saveRefused": "No se pudo guardar el CSV. Comprueba el archivo de origen y la vista previa y vuelve a intentarlo.",
-      "extractedRows": "Filas extraídas"
+      "extractedRows": "Filas extraídas",
+      "excelSave": "Guardar libro de Excel",
+      "excelSaved": "Libro de Excel guardado.",
+      "excelNewFile": "Elige un libro de Excel nuevo.",
+      "excelHelp": "Excel guarda cada tabla en una hoja y todos los valores como texto. Revisa las celdas amarillas. Hasta 256 hojas.",
+      "excelSaveRefused": "No se pudo guardar el libro. Comprueba el archivo de origen y la vista previa y vuelve a intentarlo."
     },
     "signatureCheck": {
       "title": "Comprobar firmas digitales del PDF",
