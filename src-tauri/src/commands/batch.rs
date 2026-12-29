@@ -587,6 +587,7 @@ fn execute_batch_operation(
                 AppError::InvalidInput("Resolved output path is not representable as text".into())
             })?;
             export::export_text_as_format_for_handle(
+                state,
                 &handle,
                 format.as_deref().unwrap_or("txt"),
                 pinned,
@@ -602,6 +603,7 @@ fn execute_batch_operation(
         } => {
             let handle = open_batch_document(engine, input_path)?;
             let mut result = export::export_tables_to_csv_for_handle(
+                state,
                 &handle,
                 page_indices.as_deref(),
                 outputs[0].to_str().ok_or_else(|| {
@@ -627,6 +629,7 @@ fn execute_batch_operation(
             enforce_resolved_path_allowed(app_data_dir, &input, "OCR source")?;
             let handle = engine.open_document(input.to_string_lossy().as_ref(), None)?;
             let result = ocr::export_ocr_text_for_handle(
+                state,
                 engine,
                 app_data_dir,
                 &handle,

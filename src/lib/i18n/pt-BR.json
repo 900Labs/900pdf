@@ -318,6 +318,7 @@
       "invisibleTextWarning": "Camadas de texto invisível são ignoradas por padrão. A filtragem não é uma tarja segura. Outro conteúdo oculto ainda pode ser exportado.",
       "invisibleTextHelp": "Texto invisível pode revelar conteúdo privado que não aparece na página. Revise a exportação antes de compartilhar.",
       "textSourceChanged": "O documento mudou. Abra a exportação novamente.",
+      "pendingRedactions": "Aplique as ocultações pendentes. Depois, abra o PDF salvo com as ocultações e exporte a partir dessa cópia.",
       "textExportFailed": "Não foi possível exportar. Verifique a origem e o destino e tente novamente.",
       "docxIncludeHiddenHelp": "Camadas de texto invisível podem revelar conteúdo privado que não aparece na página. Revise a cópia do Word antes de compartilhar. Outro conteúdo oculto ainda pode ser exportado.",
       "docxNoTextExcluded": "Nenhum texto exportável foi encontrado sem as camadas invisíveis. Para incluir uma camada OCR invisível existente, selecione a opção acima e tente novamente. Ou execute OCR primeiro e depois selecione a opção.",

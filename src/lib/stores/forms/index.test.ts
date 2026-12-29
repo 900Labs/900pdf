@@ -219,6 +219,36 @@ describe('formStore', () => {
     expect(store.valueFor('applicant.name')).toBe('Mira')
   })
 
+  it('counts Unicode scalars and retains over-limit drafts until corrected', async () => {
+    const field = buildField({ value: '𠮷A', maxLength: 2 })
+    mockedGetFormFields.mockResolvedValueOnce([field])
+    mockedSaveFilledForm.mockResolvedValueOnce({ outputPath: 'filled.pdf', fieldCount: 1 })
+    const store = createFormStore()
+    const selectPath = vi.fn().mockResolvedValue('filled.pdf')
+    await store.loadForms('doc-1')
+    expect(store.validationErrors).toEqual([])
+
+    for (const tooLong of ['𠮷AB', '𠮷e\u0301']) {
+      store.setValue(field.name, tooLong)
+      expect(store.valueFor(field.name)).toBe(tooLong)
+      expect(store.errorFor(field.name)).toBe('Maximum 2 characters')
+      await expect(store.saveFilledCopyWithDialog('doc-1', selectPath)).rejects.toThrow(
+        'Maximum 2 characters'
+      )
+    }
+    expect(selectPath).not.toHaveBeenCalled()
+    expect(mockedSaveFilledForm).not.toHaveBeenCalled()
+
+    store.setValue(field.name, '𠮷𠮷')
+    await expect(store.saveFilledCopyWithDialog('doc-1', selectPath)).resolves.toBe('saved')
+    expect(mockedSaveFilledForm).toHaveBeenCalledWith(
+      'doc-1',
+      [{ fieldName: field.name, value: '𠮷𠮷' }],
+      'filled.pdf'
+    )
+    expect(store.dirty).toBe(false)
+  })
+
   it('keeps form edits made while a filled copy is being written', async () => {
     const field = buildField()
     mockedGetFormFields.mockResolvedValueOnce([field])

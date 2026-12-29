@@ -6,7 +6,7 @@ use super::OutputPage;
 use crate::commands::forms::{pdf_text_string, FLAG_CHOICE_MULTI_SELECT, FLAG_TEXT_PASSWORD};
 use crate::utils::error::{AppError, AppResult};
 
-pub(super) fn copy_widgets(
+pub(super) fn copy_annotations(
     document: &mut Document,
     selected: &BTreeSet<ObjectId>,
     pages: &mut [OutputPage],
@@ -24,40 +24,9 @@ pub(super) fn copy_widgets(
         if !page.has(b"Annots") {
             continue;
         }
-        let annotations = page
-            .get_deref(b"Annots", document)
-            .map_err(invalid_annotation)?;
-        if matches!(annotations, Object::Null) {
-            continue;
-        }
-        let annotations = annotations.as_array().map_err(invalid_annotation)?;
-        let mut widgets = Vec::new();
-        for (index, annotation) in annotations.iter().enumerate() {
-            let (resolved_id, object) = document
-                .dereference(annotation)
-                .map_err(invalid_annotation)?;
-            let dictionary = object.as_dict().map_err(invalid_annotation)?;
-            if matches!(
-                dictionary
-                    .get_deref(b"Subtype", document)
-                    .and_then(Object::as_name),
-                Ok(b"Widget")
-            ) {
-                let id = annotation.as_reference().map_err(|_| unsupported_form())?;
-                if resolved_id != Some(id)
-                    || !matches!(
-                        dictionary.get(b"Subtype").and_then(Object::as_name),
-                        Ok(b"Widget")
-                    )
-                {
-                    return Err(unsupported_form());
-                }
-                widgets.push((index, id));
-            }
-        }
+        let widgets = copy_page_annotations(document, *page_id, page, output)?;
         if !widgets.is_empty() {
-            let annotations = annotations.clone();
-            copies.push((*page_id, page, annotations, widgets));
+            copies.push((*page_id, widgets));
         }
     }
     if copies.is_empty() {
@@ -101,8 +70,8 @@ pub(super) fn copy_widgets(
         field_names.insert(id, name);
     }
 
-    for (page_id, page, mut annotations, widgets) in copies {
-        for (index, id) in widgets {
+    for (page_id, widgets) in copies {
+        for (id, copy) in widgets {
             let original_name = field_names.get(&id).ok_or_else(unsupported_form)?;
             let mut widget = document
                 .get_dictionary(id)
@@ -120,15 +89,94 @@ pub(super) fn copy_widgets(
                 widget.set("AP", appearance);
             }
 
-            let id = output.new_object_id();
-            document.objects.insert(id, widget.into());
-            fields.push(id.into());
-            annotations[index] = id.into();
+            document.objects.insert(copy, widget.into());
+            fields.push(copy.into());
         }
-        page.set("Annots", annotations);
     }
     form.set("Fields", fields);
     Ok(())
+}
+
+/// Give each duplicated page a fresh annotation array and one owned object
+/// per annotation. Widgets also need new field names and appearances.
+fn copy_page_annotations(
+    document: &mut Document,
+    page_id: ObjectId,
+    page: &mut Dictionary,
+    output: &mut Document,
+) -> AppResult<Vec<(ObjectId, ObjectId)>> {
+    let source = page
+        .get_deref(b"Annots", document)
+        .map_err(invalid_annotation)?;
+    if matches!(source, Object::Null) {
+        return Ok(Vec::new());
+    }
+    let source = source.as_array().map_err(invalid_annotation)?;
+    let mut annotations = Vec::with_capacity(source.len());
+    let mut remap = BTreeMap::new();
+    let mut copies = Vec::new();
+    let mut widgets = Vec::new();
+    for annotation in source {
+        let (resolved_id, object) = document
+            .dereference(annotation)
+            .map_err(invalid_annotation)?;
+        let dictionary = object.as_dict().map_err(invalid_annotation)?;
+        if let Some(copy) = resolved_id.and_then(|id| remap.get(&id)) {
+            annotations.push(Object::Reference(*copy));
+            continue;
+        }
+        let copy = output.new_object_id();
+        if matches!(
+            dictionary
+                .get_deref(b"Subtype", document)
+                .and_then(Object::as_name),
+            Ok(b"Widget")
+        ) {
+            let id = annotation.as_reference().map_err(|_| unsupported_form())?;
+            if resolved_id != Some(id)
+                || !matches!(
+                    dictionary.get(b"Subtype").and_then(Object::as_name),
+                    Ok(b"Widget")
+                )
+            {
+                return Err(unsupported_form());
+            }
+            widgets.push((id, copy));
+        } else {
+            copies.push((copy, dictionary.clone()));
+        }
+        if let Some(id) = resolved_id {
+            remap.insert(id, copy);
+        }
+        annotations.push(Object::Reference(copy));
+    }
+
+    // Resolve local popup and reply pairs only after every target has an ID.
+    // Link destinations still go through the document navigation pass.
+    for (id, mut dictionary) in copies {
+        dictionary.set("P", page_id);
+        for key in [b"Popup".as_slice(), b"Parent", b"IRT"] {
+            let Ok(relation) = dictionary.get_mut(key) else {
+                continue;
+            };
+            // Follow aliases before looking up the copy. A relationship outside
+            // this page's array would keep the original annotation reachable.
+            let target = match document.dereference(relation) {
+                Ok((_, Object::Null)) => continue,
+                Ok((Some(id), _)) => remap.get(&id),
+                _ => None,
+            };
+            let Some(&copy) = target else {
+                return Err(AppError::InvalidInput(
+                    "Cannot duplicate a page with unsupported annotation relationships".into(),
+                ));
+            };
+            *relation = Object::Reference(copy);
+        }
+        document.objects.insert(id, dictionary.into());
+    }
+    page.set("Annots", annotations);
+    Ok(widgets)
 }
 
 fn validate_widget(widget: &Dictionary) -> AppResult<()> {
@@ -147,7 +195,7 @@ fn validate_widget(widget: &Dictionary) -> AppResult<()> {
         _ => false,
     };
     if !supported_type
-        || [b"A".as_slice(), b"AA", b"StructParent", b"Popup"]
+        || [b"A".as_slice(), b"AA", b"StructParent", b"Popup", b"IRT"]
             .iter()
             .any(|key| widget.has(key))
     {

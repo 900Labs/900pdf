@@ -36,6 +36,17 @@ type FormSaveOutcome = 'saved' | 'cancelled' | 'stale'
 
 const FILLABLE_FIELD_TYPES = new Set(['text', 'checkbox', 'radio', 'choice'])
 
+// HTML maxlength and String.length count UTF-16 code units. Keep the whole
+// draft in both editors and validate Unicode scalars like Rust chars().count().
+function exceedsCharacterLimit(value: string, limit: number): boolean {
+  if (value.length <= limit) return false
+  let count = 0
+  for (const _character of value) {
+    if (++count > limit) return true
+  }
+  return false
+}
+
 export class FormStore {
   private loadRequestId = 0
   private readonly sessions = new SvelteMap<string, FormSession>()
@@ -270,7 +281,7 @@ export class FormStore {
       if (field.required && value.trim() === '') {
         errors.push({ fieldName: field.name, message: 'Required field' })
       }
-      if (field.maxLength !== null && value.length > field.maxLength) {
+      if (field.maxLength !== null && exceedsCharacterLimit(value, field.maxLength)) {
         errors.push({
           fieldName: field.name,
           message: `Maximum ${field.maxLength} characters`,

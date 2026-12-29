@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formInputType } from '$lib/components/form-input.js'
   import { overlayStyle } from './overlay-geometry.js'
   import { formStore } from '$lib/stores/app.js'
   import type { PdfFormField, PdfFormFieldWidget } from '$lib/api/pdf/index.js'
@@ -35,10 +36,6 @@
     const width = ((widget.rect.right - widget.rect.left) / pdfWidth) * pageWidth
     const height = ((widget.rect.top - widget.rect.bottom) / pdfHeight) * pageHeight
     return { left, top, width, height }
-  }
-
-  function isDateLikeField(field: PdfFormField): boolean {
-    return /\b(date|dob|birth)\b/i.test(`${field.name} ${field.label}`)
   }
 
   function printValue(field: PdfFormField, value: string): string {
@@ -151,7 +148,6 @@
                   class="form-control form-control-text"
                   {value}
                   {disabled}
-                  maxlength={field.maxLength ?? undefined}
                   aria-invalid={formStore.errorFor(field.name) !== null}
                   oninput={event =>
                     formStore.setValue(field.name, (event.target as HTMLTextAreaElement).value)}
@@ -159,13 +155,9 @@
               {:else}
                 <input
                   class="form-control form-control-text"
-                  type={isDateLikeField(field) &&
-                  (!field.value || /^\d{4}-\d{2}-\d{2}$/.test(field.value))
-                    ? 'date'
-                    : 'text'}
+                  type={formInputType(field, value)}
                   {value}
                   {disabled}
-                  maxlength={field.maxLength ?? undefined}
                   aria-invalid={formStore.errorFor(field.name) !== null}
                   oninput={event =>
                     formStore.setValue(field.name, (event.target as HTMLInputElement).value)}

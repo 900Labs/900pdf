@@ -1,6 +1,8 @@
 # Contributing to 900PDF
 
-900PDF is a source alpha. Follow the [build instructions](README.md#quick-start) to run it locally. There are no downloadable installers yet.
+900PDF 1.0.0 is a [source release candidate](CHANGELOG.md). Follow the [build instructions](README.md#quick-start) to run it locally. There are no downloadable installers yet.
+
+During the [feature freeze](docs/RELEASE.md#source-candidate), keep changes focused on correctness, compatibility, documentation and release verification. Include a regression test with fixes and list the checks you ran. Track new feature proposals separately for the next milestone.
 
 Use [Issues](https://github.com/900Labs/900pdf/issues) for setup questions, feature requests and reproducible bugs. Include the operating system, commit and steps to reproduce. Use a synthetic PDF and remove personal information and local paths from logs or screenshots.
 

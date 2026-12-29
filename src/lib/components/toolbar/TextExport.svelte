@@ -12,7 +12,7 @@
   import { documentStore } from '$lib/stores/app.js'
   import { toastStore } from '$lib/stores/ui/index.js'
   import { toApiError } from '$lib/api/core/errors.js'
-  import { getExportBaseName } from './actions.js'
+  import { getExportBaseName, isPendingRedactionError } from './actions.js'
 
   export type TextExportMode = 'txt' | 'rtf' | 'html' | 'xml' | 'csv'
   interface Props {
@@ -196,6 +196,10 @@
           apiError.details?.command === 'export_tables_to_csv'
         ) {
           await showError(t('toolbar.pdfa.copyUnknown'))
+          return
+        }
+        if (isPendingRedactionError(apiError)) {
+          await showError(t('toolbar.export.pendingRedactions'))
           return
         }
         const noText =

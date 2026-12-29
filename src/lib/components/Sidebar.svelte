@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formInputType } from '$lib/components/form-input.js'
   import { onMount } from 'svelte'
   import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
   import { t, type TranslationKey } from '$lib/i18n/index.js'
@@ -215,10 +216,6 @@
 
   function stopAnnotationControlKeydown(event: KeyboardEvent): void {
     event.stopPropagation()
-  }
-
-  function fieldInputType(label: string): 'date' | 'text' {
-    return /\b(date|dob|birth)\b/i.test(label) ? 'date' : 'text'
   }
 
   async function handleSaveFilledForm(): Promise<void> {
@@ -929,12 +926,12 @@
                   </button>
 
                   {#if field.fieldType === 'text'}
+                    {@const value = formStore.valueFor(field.name)}
                     {#if field.multiline}
                       <textarea
                         class="form-sidebar-input"
-                        value={formStore.valueFor(field.name)}
+                        {value}
                         disabled={field.readOnly}
-                        maxlength={field.maxLength ?? undefined}
                         aria-invalid={formStore.errorFor(field.name) !== null}
                         oninput={event =>
                           formStore.setValue(
@@ -945,10 +942,9 @@
                     {:else}
                       <input
                         class="form-sidebar-input"
-                        type={fieldInputType(`${field.name} ${field.label}`)}
-                        value={formStore.valueFor(field.name)}
+                        type={formInputType(field, value)}
+                        {value}
                         disabled={field.readOnly}
-                        maxlength={field.maxLength ?? undefined}
                         aria-invalid={formStore.errorFor(field.name) !== null}
                         oninput={event =>
                           formStore.setValue(field.name, (event.target as HTMLInputElement).value)}

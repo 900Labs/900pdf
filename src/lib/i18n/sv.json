@@ -318,6 +318,7 @@
       "invisibleTextWarning": "Osynliga textlager utelämnas som standard. Filtreringen innebär ingen maskering. Annat dolt innehåll kan ändå följa med i exporten.",
       "invisibleTextHelp": "Osynlig text kan avslöja känsligt innehåll som inte syns på sidan. Granska exporten innan du delar den.",
       "textSourceChanged": "Dokumentet har ändrats. Öppna exporten igen.",
+      "pendingRedactions": "Verkställ maskeringarna. Öppna sedan den sparade, maskerade PDF-filen och exportera från den.",
       "textExportFailed": "Exporten misslyckades. Kontrollera källfilen och var kopian ska sparas. Försök sedan igen.",
       "docxIncludeHiddenHelp": "Osynliga textlager kan avslöja känsligt innehåll som inte syns på sidan. Granska Word-kopian innan du delar den. Annat dolt innehåll kan ändå följa med i exporten.",
       "docxNoTextExcluded": "Ingen text kunde exporteras utan osynliga textlager. Välj alternativet ovan och försök igen för att ta med ett befintligt osynligt OCR-lager. Du kan också köra OCR på skannade sidor först och sedan välja alternativet.",

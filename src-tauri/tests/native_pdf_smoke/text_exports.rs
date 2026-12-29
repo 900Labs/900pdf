@@ -3,6 +3,9 @@ use lopdf::content::{Content, Operation};
 use lopdf::{dictionary, Dictionary, Object, Stream};
 use serde_json::{json, Value};
 
+#[path = "text_exports/redaction.rs"]
+mod redaction;
+
 const OCR_TEXT: &str = "HIDDEN OCR MARKER";
 const OCR_ROW: &str = "HIDDEN TABLE MARKER";
 const ONLY_HIDDEN: &str = "HIDDEN ONLY MARKER";

@@ -14,13 +14,15 @@ use lopdf::{
     dictionary, encode_utf16_be, text_string, Dictionary, Document as LopdfDocument,
     Object as LopdfObject, ObjectId as LopdfObjectId, Stream, StringFormat,
 };
-use pdfium_render::prelude::PdfMatrix;
+use pdfium_render::prelude::{PdfMatrix, PdfRect};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
 use crate::commands::file::{get_open_document, PendingOutput};
 use crate::commands::output_safety::{guard_outputs, same_file};
-use crate::commands::pdf_write::{load_open_pdf, load_open_unencrypted_pdf_for_write};
+use crate::commands::pdf_write::{
+    embedded_redactions, load_open_pdf, load_open_unencrypted_pdf_for_write,
+};
 use crate::pdf_engine::geometry::PageGeometry;
 use crate::pdf_engine::renderer::document_id_from_file;
 use crate::pdf_engine::{metadata, text};
@@ -153,17 +155,38 @@ pub(crate) fn apply_redactions_for_handle(
     }
 
     let marks_by_page = marks_by_page(marks);
-    let replaced_payloads =
-        prepare_redaction_page_resources(&mut document, &pages, &marks_by_page)?;
-
-    for (&page_index, page_marks) in &marks_by_page {
-        let page_number = page_index + 1;
-        let page_id = pages.get(&page_number).copied().ok_or_else(|| {
-            AppError::PdfEngine(format!("Failed to resolve page {}", page_number))
-        })?;
+    // A rasterized page loses its entire annotation array. Check the saved
+    // PDF before replacing any page, including marks hidden by local edits.
+    let mut marked_pages = Vec::with_capacity(marks_by_page.len());
+    for (&page_number, &page_id) in &pages {
+        let page_index = page_number - 1;
+        let embedded = embedded_redactions(&document, page_id)
+            .map_err(|_| uncovered_redaction(page_number))?;
+        let Some(page_marks) = marks_by_page.get(&page_index) else {
+            if !embedded.is_empty() {
+                return Err(uncovered_redaction(page_number));
+            }
+            continue;
+        };
         let geometry = handle
             .with_document(move |document| PageGeometry::for_page_index(document, page_index))?;
         validate_redaction_geometry(geometry, page_marks)?;
+        for annotation in embedded {
+            let rect = embedded_redaction_rect(&document, annotation)
+                .and_then(|rect| geometry.display_rect(rect))
+                .ok_or_else(|| uncovered_redaction(page_number))?;
+            if !page_marks
+                .iter()
+                .any(|mark| covers_redaction(&mark.bounds, rect))
+            {
+                return Err(uncovered_redaction(page_number));
+            }
+        }
+        marked_pages.push((page_index, page_id, geometry, page_marks));
+    }
+    let replaced_payloads =
+        prepare_redaction_page_resources(&mut document, &pages, &marks_by_page)?;
+    for (page_index, page_id, geometry, page_marks) in marked_pages {
         let rendered = engine.render_page(handle, page_index, REDACTION_RENDER_DPI)?;
         let mut image = decode_rendered_png(rendered)?;
         burn_redaction_rects(&mut image, geometry.width, geometry.height, page_marks);
@@ -725,6 +748,67 @@ fn validate_bounds(bounds: &RedactionBounds) -> AppResult<()> {
     Ok(())
 }
 
+fn uncovered_redaction(page: u32) -> AppError {
+    AppError::InvalidInput(format!(
+        "Cannot verify coverage of every embedded redaction on page {page}. Cover each saved mark completely before applying redactions."
+    ))
+}
+
+fn embedded_redaction_rect(document: &LopdfDocument, annotation: &Dictionary) -> Option<PdfRect> {
+    let coordinate = |value: &LopdfObject| {
+        let number = document.dereference(value).ok()?.1.as_float().ok()?;
+        number.is_finite().then_some(number)
+    };
+    let rect = annotation
+        .get_deref(b"Rect", document)
+        .ok()?
+        .as_array()
+        .ok()?;
+    let [x0, y0, x1, y1] = rect.as_slice() else {
+        return None;
+    };
+    let (left, bottom, right, top) = (
+        coordinate(x0)?,
+        coordinate(y0)?,
+        coordinate(x1)?,
+        coordinate(y1)?,
+    );
+    if right <= left || top <= bottom {
+        return None;
+    }
+    // A text redaction may specify multiple quadrilaterals. Only rely on
+    // its bounding rectangle when it actually contains all of them.
+    if annotation.has(b"QuadPoints") {
+        let points = annotation
+            .get_deref(b"QuadPoints", document)
+            .ok()?
+            .as_array()
+            .ok()?;
+        if points.is_empty() || !points.len().is_multiple_of(8) {
+            return None;
+        }
+        for pair in points.chunks_exact(2) {
+            if !(left..=right).contains(&coordinate(&pair[0])?)
+                || !(bottom..=top).contains(&coordinate(&pair[1])?)
+            {
+                return None;
+            }
+        }
+    }
+    Some(PdfRect::new_from_values(bottom, left, top, right))
+}
+
+fn covers_redaction(bounds: &RedactionBounds, rect: PdfRect) -> bool {
+    // Allow roundoff from saving and projecting PDF coordinates. This is
+    // well inside the one-pixel fringe burned at 180 DPI (0.4 points).
+    const ROUNDING: f64 = 0.01;
+    let (x, y) = (f64::from(bounds.x), f64::from(bounds.y));
+    x <= f64::from(rect.left().value) + ROUNDING
+        && y <= f64::from(rect.bottom().value) + ROUNDING
+        && x + f64::from(bounds.width) >= f64::from(rect.right().value) - ROUNDING
+        && y + f64::from(bounds.height) >= f64::from(rect.top().value) - ROUNDING
+}
+
 fn validate_redaction_geometry(geometry: PageGeometry, marks: &[&RedactionMark]) -> AppResult<()> {
     for mark in marks {
         let right = f64::from(mark.bounds.x) + f64::from(mark.bounds.width);
@@ -1172,6 +1256,33 @@ mod tests {
         let err =
             validate_redaction_search_pattern(&RedactionSearchKind::ExactText, " ").unwrap_err();
         assert!(matches!(err, AppError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn embedded_redaction_requires_a_valid_rectangle_covering_all_quad_points() {
+        let mut document = LopdfDocument::new();
+        let top = document.add_object(20);
+        let rect = document.add_object(vec![
+            1.into(),
+            2.into(),
+            11.into(),
+            LopdfObject::Reference(top),
+        ]);
+        let mut mark = dictionary! { "Rect" => rect };
+        assert!(embedded_redaction_rect(&document, &mark).is_some());
+        let points =
+            |xs: &[i64]| LopdfObject::Array(xs.iter().copied().map(LopdfObject::Integer).collect());
+        mark.set("QuadPoints", points(&[1, 20, 11, 20, 1, 2, 11, 2]));
+        assert!(embedded_redaction_rect(&document, &mark).is_some());
+        mark.set("QuadPoints", points(&[1, 20, 11, 20, 1, 2, 12, 2]));
+        assert!(embedded_redaction_rect(&document, &mark).is_none());
+        mark.set("QuadPoints", points(&[1, 20]));
+        assert!(embedded_redaction_rect(&document, &mark).is_none());
+        mark.remove(b"QuadPoints");
+        mark.set("Rect", points(&[1, 2, 1, 20]));
+        assert!(embedded_redaction_rect(&document, &mark).is_none());
+        mark.remove(b"Rect");
+        assert!(embedded_redaction_rect(&document, &mark).is_none());
     }
 
     #[test]

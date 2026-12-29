@@ -474,6 +474,7 @@ export const TRANSLATION_KEYS = [
   'toolbar.export.invisibleTextWarning',
   'toolbar.export.invisibleTextHelp',
   'toolbar.export.textSourceChanged',
+  'toolbar.export.pendingRedactions',
   'toolbar.export.textExportFailed',
   'toolbar.export.docxIncludeHiddenHelp',
   'toolbar.export.docxNoTextExcluded',

@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::commands::file::{get_open_document, PendingOutput};
 use crate::commands::path_validation::validate_output_parent;
+use crate::commands::pdf_write::ExportSource;
 use crate::commands::policy::{
     enforce_ocr_allowed, enforce_path_allowed, enforce_resolved_path_allowed,
 };
@@ -264,6 +265,7 @@ pub fn export_ocr_text(
     let engine = &state.engine;
 
     export_ocr_text_for_handle(
+        Some(&state),
         engine,
         &state.app_data_dir,
         &handle,
@@ -279,6 +281,7 @@ pub fn export_ocr_text(
 }
 
 pub(crate) fn export_ocr_text_for_handle(
+    state: Option<&AppState>,
     engine: &crate::pdf_engine::PdfEngine,
     app_data_dir: &Path,
     handle: &crate::pdf_engine::DocumentHandle,
@@ -303,6 +306,7 @@ pub(crate) fn export_ocr_text_for_handle(
         export_options.dpi,
     )?;
     let pending = PendingOutput::capture(export_options.destination)?;
+    let source = ExportSource::check(state, handle)?;
     let tesseract = require_tesseract(app_data_dir)?;
     let recognition = tesseract.prepare(
         app_data_dir,
@@ -331,7 +335,7 @@ pub(crate) fn export_ocr_text_for_handle(
         total_char_count = total_char_count.saturating_add(result.text.chars().count() as u32);
     }
 
-    pending.write(|path| {
+    let staged = pending.stage(|path| {
         fs::write(path, &output).map_err(|error| {
             AppError::FileSystem(format!(
                 "Failed to write OCR text export '{}': {}",
@@ -340,6 +344,8 @@ pub(crate) fn export_ocr_text_for_handle(
         })?;
         Ok(())
     })?;
+
+    source.install(staged)?;
 
     Ok(OcrTextExportResult {
         output_path: export_options.output_path.to_string(),

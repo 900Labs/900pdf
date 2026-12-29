@@ -318,6 +318,7 @@
       "invisibleTextWarning": "Invisible text layers are skipped by default. Filtering is not redaction. Other hidden content may still be exported.",
       "invisibleTextHelp": "Invisible text may reveal private content not visible on the page. Review the export before sharing.",
       "textSourceChanged": "The document changed. Open the export again.",
+      "pendingRedactions": "Apply the pending redactions, then open the saved redacted PDF and export from it.",
       "textExportFailed": "Could not export. Check the source and destination and try again.",
       "docxIncludeHiddenHelp": "Invisible text layers may reveal private content not visible on the page. Review the Word copy before sharing. Other hidden content may still be exported.",
       "docxNoTextExcluded": "No exportable text was found with invisible text layers excluded. To include an existing invisible OCR layer, select the option above and try again. Or run OCR on scans first, then select the option.",

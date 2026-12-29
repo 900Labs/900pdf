@@ -16,6 +16,7 @@
   import { documentStore } from '$lib/stores/app.js'
   import { toastStore } from '$lib/stores/ui/index.js'
   import { t } from '$lib/i18n/index.js'
+  import { isPendingRedactionError } from './actions.js'
   import OcrLanguagePicker from './OcrLanguagePicker.svelte'
   import { installedOcrLanguages, validOcrSelection } from './ocr-languages.js'
 
@@ -382,6 +383,10 @@
     } catch (failure) {
       if (current()) {
         const apiError = toApiError(failure)
+        if (isPendingRedactionError(apiError)) {
+          await showError(t('toolbar.export.pendingRedactions'))
+          return
+        }
         const canceled =
           apiError.code === 'InvalidInput' && apiError.message === 'Table review canceled.'
         const changed =

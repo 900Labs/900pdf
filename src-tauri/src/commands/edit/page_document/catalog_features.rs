@@ -37,7 +37,7 @@ impl CatalogFeatures {
             .get_dict_in_dict(catalog, b"AcroForm")
             .ok()
             .cloned();
-        form_copies::copy_widgets(document, selected, pages, form.as_mut(), output)?;
+        form_copies::copy_annotations(document, selected, pages, form.as_mut(), output)?;
         if let Some(mut form) = form {
             retain_fields(document, &mut form, selected, pages)?;
             if form.has(b"XFA")

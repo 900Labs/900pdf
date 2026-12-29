@@ -301,6 +301,7 @@
       "invisibleTextWarning": "Las capas de texto invisible se omiten de forma predeterminada. El filtrado no es una censura segura. Se puede exportar otro contenido oculto.",
       "invisibleTextHelp": "El texto invisible puede revelar contenido privado que no se ve en la página. Revisa la exportación antes de compartirla.",
       "textSourceChanged": "El documento cambió. Abre de nuevo la exportación.",
+      "pendingRedactions": "Aplica las redacciones pendientes. Luego abre el PDF guardado con el contenido oculto y exporta desde esa copia.",
       "textExportFailed": "No se pudo exportar. Comprueba el origen y el destino y vuelve a intentar.",
       "docxIncludeHiddenHelp": "Las capas de texto invisible pueden revelar contenido privado que no se ve en la página. Revisa la copia de Word antes de compartirla. También se puede exportar otro contenido oculto.",
       "docxNoTextExcluded": "No se encontró texto exportable sin las capas invisibles. Para incluir una capa OCR invisible existente, selecciona la opción anterior y vuelve a intentar. O ejecuta OCR primero y después selecciona la opción.",

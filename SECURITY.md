@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-900PDF is in source alpha. Maintainers accept security reports against the current source, including reports of document disclosure or data loss. There is no published stable build or supported installer yet.
+900PDF 1.0.0 is an unreleased source candidate. Maintainers accept security reports against the current source, including reports of document disclosure or data loss. There is no published stable build or supported installer yet.
 
 ## Reporting a Vulnerability
 

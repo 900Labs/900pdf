@@ -14,6 +14,8 @@ use ninehundredpdf_lib::utils::error::{AppError, AppResult};
 use ninehundredpdf_lib::AppState;
 use tauri::Manager;
 
+#[path = "page_structure/copies.rs"]
+mod copies;
 #[path = "page_structure/workflow.rs"]
 mod workflow;
 
@@ -34,6 +36,19 @@ impl Drop for Workspace {
     }
 }
 
+fn fixture_app(workspace: &Workspace) -> tauri::App<tauri::test::MockRuntime> {
+    let app_data_dir = workspace.0.join("app-data");
+    tauri::test::mock_builder()
+        .manage(AppState {
+            engine: PdfEngine::new().expect("PDFium"),
+            open_documents: Arc::new(Mutex::new(HashMap::new())),
+            db: Arc::new(Mutex::new(Database::new(&app_data_dir).unwrap())),
+            app_data_dir,
+        })
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap()
+}
+
 #[test]
 fn structural_edits_preserve_inherited_art_and_local_destinations() {
     let workspace = Workspace::new();
@@ -45,16 +60,7 @@ fn structural_edits_preserve_inherited_art_and_local_destinations() {
     let primary_bytes = fs::read(&primary).unwrap();
     let secondary_bytes = fs::read(&secondary).unwrap();
 
-    let app_data_dir = workspace.0.join("app-data");
-    let app = tauri::test::mock_builder()
-        .manage(AppState {
-            engine: PdfEngine::new().expect("PDFium"),
-            open_documents: Arc::new(Mutex::new(HashMap::new())),
-            db: Arc::new(Mutex::new(Database::new(&app_data_dir).unwrap())),
-            app_data_dir,
-        })
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .unwrap();
+    let app = fixture_app(&workspace);
     let state = app.state::<AppState>();
     assert_page_edits_preserve_open_destination(state.clone(), &workspace);
     assert_page_edits_require_separate_output(state.clone(), &workspace);
@@ -649,7 +655,21 @@ fn assert_page_edits_reject_ambiguous_geometry(
         assert_eq!((dimensions.width, dimensions.height), (424., 228.));
 
         // Include an ordinary page first so a later failure cannot publish a partial edit.
-        let crop = |doc_id, property| {
+        let reject_ambiguous_size = |doc_id: String, property| {
+            let blank = edit::insert_blank_pages(
+                state.clone(),
+                doc_id.clone(),
+                Some(1),
+                1,
+                None,
+                None,
+                path_string(&destination),
+            );
+            assert!(
+                matches!(&blank, Err(AppError::PdfEngine(message)) if message.contains(property)),
+                "Inserting a blank with a {name} null entry should report {property}, got {blank:?}"
+            );
+            assert_eq!(fs::read(&destination).unwrap(), destination_bytes);
             let result = edit::crop_pages(
                 state.clone(),
                 doc_id,
@@ -668,7 +688,7 @@ fn assert_page_edits_reject_ambiguous_geometry(
             );
             assert_eq!(fs::read(&destination).unwrap(), destination_bytes);
         };
-        crop(opened.doc_id.clone(), "Ambiguous PDF page rotation");
+        reject_ambiguous_size(opened.doc_id.clone(), "Ambiguous PDF page rotation");
         let rotate = edit::rotate_pages(
             state.clone(),
             opened.doc_id.clone(),
@@ -694,7 +714,7 @@ fn assert_page_edits_reject_ambiguous_geometry(
         let dimensions = render::get_page_dimensions(state.clone(), opened.doc_id.clone(), 1)
             .expect("PDFium should open the page with a null CropBox");
         assert_eq!((dimensions.width, dimensions.height), (250., 440.));
-        crop(opened.doc_id.clone(), "Ambiguous PDF CropBox");
+        reject_ambiguous_size(opened.doc_id.clone(), "Ambiguous PDF CropBox");
         assert_eq!(fs::read(&source).unwrap(), source_bytes);
         file::close_document(state.clone(), opened.doc_id).unwrap();
     }
