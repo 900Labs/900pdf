@@ -14,6 +14,9 @@ use ninehundredpdf_lib::utils::error::{AppError, AppResult};
 use ninehundredpdf_lib::AppState;
 use tauri::Manager;
 
+#[path = "page_structure/workflow.rs"]
+mod workflow;
+
 struct Workspace(PathBuf);
 
 impl Workspace {
@@ -57,6 +60,7 @@ fn structural_edits_preserve_inherited_art_and_local_destinations() {
     assert_page_edits_require_separate_output(state.clone(), &workspace);
     assert_page_edits_reject_ambiguous_geometry(state.clone(), &workspace);
     assert_split_stages_every_part(state.clone(), &workspace);
+    workflow::check(state.clone(), &workspace);
 
     let original = render_pages(&state, &primary);
     let imported = render_pages(&state, &secondary);

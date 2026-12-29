@@ -82,6 +82,9 @@ async function installPdfFixture(
               case 'plugin:dialog|save':
                 calls.push({ command, args })
                 return chosenPath
+              case 'save_file':
+                calls.push({ command, args })
+                return args.docId
               case 'save_filled_form':
                 calls.push({ command, args })
                 if (args.outputPath === '/tmp/unwritable.pdf') {
@@ -326,6 +329,98 @@ test('native close asks about every dirty form and a late cancel preserves earli
   await expect(prompt).toContainText('Second.pdf has unsaved form entries')
   await prompt.getByRole('button', { name: 'Discard' }).click()
   await expect.poll(() => didEmit(page, 'desktop-close-confirmed')).toBe(true)
+})
+
+test('Save As leaves both form drafts pending and a filled copy clears only its own tab', async ({
+  page,
+}) => {
+  await openFirstWithDraft(page)
+  await openSecond(page)
+  await formField(page).fill('Second draft')
+  await page.evaluate(() => (window as FixtureWindow).formCloseFixture.choosePath('review.pdf'))
+  await page.getByRole('button', { name: 'File', exact: true }).hover()
+  await page.getByRole('button', { name: 'Save As', exact: true }).click()
+  await expect
+    .poll(() => callsFor(page, 'save_file'))
+    .toEqual([{ command: 'save_file', args: { docId: SECOND_ID, outputPath: 'review.pdf' } }])
+  await expect(page.getByText('File saved successfully.', { exact: true })).toBeVisible()
+  expect(await callsFor(page, 'save_filled_form')).toEqual([])
+  await expect(page).toHaveTitle('• Second.pdf — 900PDF')
+  await nativeEvent(page, 'desktop-close-requested')
+  const prompt = page.getByRole('dialog', { name: 'Unsaved Changes' })
+  await expect(prompt).toContainText('First.pdf has unsaved form entries')
+  await page.evaluate(() =>
+    (window as FixtureWindow).formCloseFixture.choosePath('first-filled.pdf')
+  )
+  await prompt.getByRole('button', { name: 'Save Filled Copy' }).click()
+  await expect
+    .poll(() => callsFor(page, 'save_filled_form'))
+    .toEqual([
+      {
+        command: 'save_filled_form',
+        args: {
+          docId: FIRST_ID,
+          outputPath: 'first-filled.pdf',
+          values: [{ fieldName: 'Customer', value: 'First draft' }],
+        },
+      },
+    ])
+  await page.evaluate(() => (window as FixtureWindow).formCloseFixture.finishSave())
+  await expect(prompt).toContainText('Second.pdf has unsaved form entries')
+  await prompt.getByRole('button', { name: 'Cancel' }).click()
+  await expect.poll(() => didEmit(page, 'desktop-close-cancelled')).toBe(true)
+  expect(await didEmit(page, 'desktop-close-confirmed')).toBe(false)
+  expect(await callsFor(page, 'close_document')).toEqual([])
+  await expect(formField(page)).toHaveValue('Second draft')
+  await expect(page).toHaveTitle('• Second.pdf — 900PDF')
+  await page.getByRole('tab', { name: 'First.pdf' }).click()
+  await expect(formField(page)).toHaveValue('First draft')
+  await expect(page).toHaveTitle('First.pdf — 900PDF')
+  await nativeEvent(page, 'desktop-close-requested')
+  await expect(prompt).toContainText('Second.pdf has unsaved form entries')
+  await prompt.getByRole('button', { name: 'Cancel' }).click()
+  await expect(prompt).toHaveCount(0)
+})
+
+test('an edit during a filled copy stays unsaved after switching tabs and cancelling quit', async ({
+  page,
+}) => {
+  await openFirstWithDraft(page)
+  await page.getByRole('tab', { name: 'Forms' }).click()
+  await page.evaluate(() => (window as FixtureWindow).formCloseFixture.choosePath('initial.pdf'))
+  const save = page.getByRole('button', { name: 'Save Filled Copy' })
+  await save.click()
+  await expect
+    .poll(() => callsFor(page, 'save_filled_form'))
+    .toEqual([
+      {
+        command: 'save_filled_form',
+        args: {
+          docId: FIRST_ID,
+          outputPath: 'initial.pdf',
+          values: [{ fieldName: 'Customer', value: 'First draft' }],
+        },
+      },
+    ])
+  await formField(page).fill('Updated draft')
+  await openSecond(page)
+  await expect(formField(page)).toHaveValue('Original value')
+  await nativeEvent(page, 'desktop-close-requested')
+  await expect.poll(() => didEmit(page, 'desktop-close-cancelled')).toBe(true)
+  await expect(save).toBeDisabled()
+  await page.evaluate(() => (window as FixtureWindow).formCloseFixture.finishSave())
+  await expect(save).toBeEnabled()
+  await expect(page).toHaveTitle('Second.pdf — 900PDF')
+  await nativeEvent(page, 'desktop-close-requested')
+  const prompt = page.getByRole('dialog', { name: 'Unsaved Changes' })
+  await expect(prompt).toContainText('First.pdf has unsaved form entries')
+  await prompt.getByRole('button', { name: 'Cancel' }).click()
+  await page.getByRole('tab', { name: 'First.pdf' }).click()
+  await expect(formField(page)).toHaveValue('Updated draft')
+  await expect(page).toHaveTitle('• First.pdf — 900PDF')
+  expect(await didEmit(page, 'desktop-close-confirmed')).toBe(false)
+  expect(await callsFor(page, 'close_document')).toEqual([])
+  expect(await callsFor(page, 'save_filled_form')).toHaveLength(1)
 })
 
 test('the native Close Tab shortcut closes an empty window', async ({ page }) => {

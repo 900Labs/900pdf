@@ -320,3 +320,95 @@ fn write_digital_invoice(path: &Path) -> [[&'static str; 3]; 4] {
     pdf.save(path).unwrap();
     hidden
 }
+
+#[test]
+fn native_table_review_rechecks_late_changes_before_publication() {
+    let dir = unique_temp_dir();
+    fs::create_dir_all(&dir).unwrap();
+    let app = build_fixture_app(&dir);
+    let state = app.state::<AppState>();
+    fs::create_dir_all(&state.app_data_dir).unwrap();
+    let source = dir.join("reviewed.pdf");
+    write_digital_invoice(&source);
+    let original = fs::read(&source).unwrap();
+    let id = file::open_file(state.clone(), path_string(&source), None)
+        .unwrap()
+        .doc_id;
+    let options = TableReviewOptions::default();
+    let reviewed = preview(&state, &id, options).unwrap();
+    assert_eq!(reviewed.rows.len(), DIGITAL.len());
+    let before = files_in(&dir);
+
+    // The second extraction already read every page. A new mark must still
+    // prevent publishing the spreadsheet that the user approved earlier.
+    let workbook = dir.join("reviewed.xlsx");
+    let mark = RefCell::new(None);
+    let result = export::save_reviewed_workbook(
+        state.clone(),
+        id.clone(),
+        path_string(&workbook),
+        &reviewed,
+        options,
+        &new_job(|completed, total| {
+            if completed == total {
+                assert!(mark.replace(Some(add_redaction(&state, &id))).is_none());
+            }
+        }),
+    );
+    assert!(
+        matches!(result, Err(AppError::InvalidInput(message)) if message.contains("redaction"))
+    );
+    assert!(!workbook.exists() && files_in(&dir) == before);
+    annotate::delete_annotation(state.clone(), id.clone(), mark.into_inner().unwrap()).unwrap();
+
+    // A competing file can appear after the picker and the first path check.
+    let csv = dir.join("reviewed.csv");
+    let competing_bytes = b"separate export\n";
+    let result = export::save_reviewed_tables(
+        state.clone(),
+        id.clone(),
+        path_string(&csv),
+        &reviewed,
+        options,
+        &new_job(|completed, total| {
+            if completed == total {
+                assert!(!csv.exists());
+                fs::write(&csv, competing_bytes).unwrap();
+            }
+        }),
+    );
+    assert!(
+        matches!(result, Err(AppError::InvalidInput(message)) if message.contains("already exists"))
+    );
+    assert_eq!(fs::read(&csv).unwrap(), competing_bytes);
+    let mut expected = before;
+    expected.push(PathBuf::from("reviewed.csv"));
+    expected.sort();
+    assert_eq!(files_in(&dir), expected);
+    assert!(fs::read(&source).unwrap() == original);
+
+    // Even an edit that leaves all extracted cells identical invalidates
+    // the reviewed revision. Keep both that edit and the competing file.
+    let mut changed = original;
+    changed.extend_from_slice(b"\n% late revision\n");
+    let result = export::save_reviewed_workbook(
+        state.clone(),
+        id.clone(),
+        path_string(&workbook),
+        &reviewed,
+        options,
+        &new_job(|completed, total| {
+            if completed == total {
+                fs::write(&source, &changed).unwrap();
+            }
+        }),
+    );
+    assert!(
+        matches!(result, Err(AppError::FileSystem(message)) if message.contains("source PDF changed"))
+    );
+    assert!(fs::read(&source).unwrap() == changed);
+    assert_eq!(fs::read(&csv).unwrap(), competing_bytes);
+    assert!(!workbook.exists() && files_in(&dir) == expected);
+    file::close_document(state, id).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}

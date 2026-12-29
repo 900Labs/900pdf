@@ -10,6 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Regression checks for saving form drafts across tabs, reopening complex
+  page edits, preserving reviewed exports and navigating long documents.
+
 - Keep standalone Helvetica-Bold and Times-Bold headings selectable above
   regular text on supported PDF/A copies without running OCR.
 

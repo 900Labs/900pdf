@@ -154,7 +154,7 @@ async function installPdfFixture(
                   canvas.height = 160
                   const ctx = canvas.getContext('2d', { alpha: false })!
                   const number = (args.pageIndex ?? 0) + 1
-                  ctx.fillStyle = `rgb(${number}, 100, 200)`
+                  ctx.fillStyle = `rgb(${number % 256}, ${100 + Math.floor(number / 256)}, 200)`
                   ctx.fillRect(0, 0, 120, 160)
                   ctx.fillStyle = 'black'
                   ctx.font = 'bold 22px sans-serif'
@@ -396,6 +396,46 @@ test('opens a large PDF and jumps to a distant page through the toolbar', async 
   await expect(firstImage).toBeVisible()
   await expect(lastImage).toHaveCount(0)
   expect(pageErrors).toEqual([])
+})
+
+test('keeps the right pixels and a bounded render window across distant jumps', async ({
+  page,
+}) => {
+  await installPdfFixture(page, LAST_PAGE, false, 0, true)
+  await page.goto('/')
+  await page.locator('.welcome-screen .welcome-open-btn').click()
+  const input = page.getByRole('textbox', { name: 'Page', exact: true })
+  const viewer = page.locator('.viewer-scroll')
+  const frame = (number: number) => viewer.locator(`.page-wrapper[data-page-index="${number - 1}"]`)
+  let previous = 0
+
+  // The first four targets share the same red channel. Only the complete
+  // marker distinguishes these pages after jumps and revisits.
+  for (const number of [1, 257, 513, 769, LAST_PAGE, 488, 257, 1]) {
+    if (previous) {
+      await input.fill(String(number))
+      await input.press('Enter')
+      await expect(frame(previous)).toHaveCount(0)
+    }
+    const target = frame(number).locator('.screen-page-frame.page-active img.page-image')
+    await expect(target).toBeInViewport()
+    const marker = await target.evaluate(async element => {
+      const image = element as HTMLImageElement
+      await image.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 1
+      const context = canvas.getContext('2d')!
+      context.drawImage(image, 0, 0)
+      const [red, green, blue, alpha] = context.getImageData(0, 0, 1, 1).data
+      return { number: red + (green - 100) * 256, blue, alpha }
+    })
+    expect(marker).toEqual({ number, blue: 200, alpha: 255 })
+    await expect(input).toHaveValue(String(number))
+    // At this viewport and zoom only nearby previews and their buffers belong in the DOM.
+    expect(await viewer.locator('img.page-image').count()).toBeLessThanOrEqual(6)
+    expect(await viewer.locator('.page-wrapper').count()).toBeLessThanOrEqual(12)
+    previous = number
+  }
 })
 
 for (const { menuName, actionName, dialogName } of [
