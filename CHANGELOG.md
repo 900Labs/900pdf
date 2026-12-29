@@ -46,6 +46,14 @@ remaining distribution checks.
   [Apply redactions](README.md#redaction-limits) and reopen the saved copy
   before sharing it or running a batch.
 
+### Installer testing
+
+- [Linux rehearsals](docs/RELEASE.md#linux-package-rehearsal) verify package
+  signatures on the build runner. Offline containers check the hashes of
+  both packages and their signatures before use. The packaged app and
+  Poppler check a reordered 112-page document.
+  These test builds use temporary signing keys and stay on the runners.
+
 ### Compatibility and upgrade notes
 
 - Build the backend and frontend from the same commit. The command, PDF
