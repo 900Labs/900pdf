@@ -3,15 +3,20 @@
 set -euo pipefail
 
 [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || { echo 'Use a disposable hosted runner' >&2; exit 1; }
-deb=$1 appimage=$2 fixture=$3 scratch=$4
+collected=$1 version=$2 checksums_sha256=$3 fixture=$4 scratch=$5
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
+python3 -B "$script_dir/check_linux_delivery.py" "$collected" "$version" "$checksums_sha256"
 probe="$scratch/container-probe"
 context="$scratch/container-build"
-install -d -m 0755 "$probe" "$context"
-install -m 0644 "$deb" "$probe/900PDF.deb"
-install -m 0755 "$appimage" "$probe/900PDF.AppImage"
+install -d -m 0755 "$probe" "$probe/collected" "$context"
+# Copy only the five verified public files. Keep the fixture and probe code
+# outside the exact download inventory and the Docker build context empty.
+stem="900PDF_${version}_linux-x64"
+install -m 0644 "$collected/checksums.txt" "$collected/$stem".{deb,deb.asc,AppImage.asc} "$probe/collected/"
+install -m 0755 "$collected/$stem.AppImage" "$probe/collected/"
 install -m 0644 "$fixture" "$probe/rehearsal.pdf"
-install -m 0644 "$script_dir"/{linux-compat-container.sh,linux-compat-smoke.sh,check_linux_render.py,smoke_packaged_ocr.py} "$probe/"
+install -m 0644 "$script_dir"/{linux-compat-container.sh,linux-compat-smoke.sh,check_linux_delivery.py} \
+    "$script_dir"/{check_linux_render.py,smoke_packaged_ocr.py,smoke_packaged_workflow.py} "$probe/"
 
 images=()
 cleanup() {
@@ -40,7 +45,7 @@ rehearse_base() {
         if ! timeout --kill-after=15s 4m docker run --rm --init --platform linux/amd64 \
             --network none --security-opt no-new-privileges --shm-size=256m \
             --mount "type=bind,src=$probe,dst=/probe,readonly" "$image" \
-            bash /probe/linux-compat-container.sh "$base" "$format"; then
+            bash /probe/linux-compat-container.sh "$base" "$format" "$version" "$checksums_sha256"; then
             echo "$base $format failed compatibility verification." >&2
             status=1
         fi
@@ -49,6 +54,7 @@ rehearse_base() {
 }
 
 status=0
+rehearse_base ubuntu:24.04 ubuntu-24.04 || status=1
 rehearse_base ubuntu:22.04 ubuntu-22.04 || status=1
 rehearse_base debian:12 debian-12 || status=1
 exit "$status"

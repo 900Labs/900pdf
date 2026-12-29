@@ -130,6 +130,11 @@ Before claiming a product supports a platform, verify:
 | Linux | Ubuntu 24.04/22.04 LTS | x86_64 | `.deb` and signed AppImage builds with system GTK 3 and WebKitGTK 4.1, bundled PDFium, native PDF smoke test, SHA-256 release checksum. |
 | Linux | Debian 12 | x86_64 | Manual or VM compatibility verification before advertising a release. |
 
+The [Linux package rehearsal](docs/RELEASE.md#linux-package-rehearsal)
+runs both formats offline in separate containers on all three Linux targets.
+Containers share the host kernel. Desktop integration and production signatures
+still need verification using the final packages.
+
 The pinned PDFium libraries for Intel and Apple Silicon both declare a macOS
 12.0 deployment target. Check the renderer against the configured app minimum
 during staging. Before advertising macOS 12 support, open a local PDF offline

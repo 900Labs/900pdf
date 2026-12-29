@@ -6,6 +6,7 @@ umask 077
 profile=$1 launcher=$2 library=$3 fixture=$4
 render_check=$(realpath -e -- "$(dirname -- "$0")/check_linux_render.py")
 ocr_check=$(realpath -e -- "$(dirname -- "$0")/smoke_packaged_ocr.py")
+workflow_check=$(realpath -e -- "$(dirname -- "$0")/smoke_packaged_workflow.py")
 if [[ $library != fuse ]]; then library=$(realpath -e -- "$library"); fi
 (( EUID != 0 )) || { echo 'Run the viewer as an unprivileged user' >&2; exit 1; }
 mkdir -p -- "$profile"/{home,cache,config,data,runtime,tmp}
@@ -16,7 +17,7 @@ export XDG_CACHE_HOME="$profile/cache" XDG_DATA_HOME="$profile/data" XDG_RUNTIME
 
 if ! timeout --kill-after=5s 90s \
     xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' dbus-run-session -- \
-    bash -s -- "$profile" "$launcher" "$library" "$fixture" "$render_check" <<'SMOKE'
+    bash -s -- "$profile" "$launcher" "$library" "$fixture" "$render_check" 2>"$profile/smoke.log" <<'SMOKE'
 set -euo pipefail
 profile=$1 launcher=$2 library=$3 fixture=$4 render_check=$5
 cd "$profile"
@@ -55,11 +56,14 @@ PY
 grep -Fq '900PDF offline rehearsal' export.txt
 SMOKE
 then
-    for log in "$profile/gui.log" "$profile/export.log"; do
-        if [[ -f "$log" ]]; then cat "$log" >&2; fi
-    done
-    echo 'Offline window, viewer pixels or text export failed' >&2
+    # Keep paths and native diagnostics inside the temporary profile.
+    if [[ -f "$profile/export.log" ]]; then
+        echo 'Offline text export failed' >&2
+    else
+        echo 'Offline window or viewer pixel check failed' >&2
+    fi
     exit 1
 fi
 echo 'Displayed the PDF marker at viewer scale and exported the expected text offline.'
 python3 -B "$ocr_check" "$launcher"
+timeout --signal=INT --kill-after=5s 60s python3 -B "$workflow_check" "$launcher"

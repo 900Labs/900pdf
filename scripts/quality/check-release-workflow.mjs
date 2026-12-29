@@ -48,6 +48,45 @@ check(
     !/secrets(?:\.|\[)|: write|upload-artifact|gh release|pull_request_target/i.test(rehearsal) &&
     !workflow.includes('scripts/release/rehearse')
 )
+const linuxCheck = fs.readFileSync('scripts/release/rehearse-linux.sh', 'utf8')
+const guests = fs.readFileSync('scripts/release/linux-compat.sh', 'utf8')
+const guestCheck = fs
+  .readFileSync('scripts/release/linux-compat-container.sh', 'utf8')
+  .replace(/\r\n?/g, '\n')
+const smoke = fs.readFileSync('scripts/release/linux-compat-smoke.sh', 'utf8')
+const inspection = guestCheck.indexOf('\ncheck_delivery\n')
+const install = guestCheck.indexOf('case "$format"')
+const purge = guestCheck.indexOf('dpkg --purge')
+check(
+  'Linux rehearsal collects the signed files before installing the Debian package',
+  linuxCheck.includes('verify.py collect') &&
+    linuxCheck.includes('--profile linux-only') &&
+    linuxCheck.indexOf('verify.py verify') >= 0 &&
+    linuxCheck.indexOf('verify.py verify') < linuxCheck.indexOf('verify.py collect') &&
+    linuxCheck.indexOf('verify.py collect') < linuxCheck.indexOf('dpkg --install') &&
+    rehearsal.includes('poppler-utils')
+)
+check(
+  'Each offline Linux runtime verifies the delivery before use and after the checks',
+  ['ubuntu:22.04', 'ubuntu:24.04', 'debian:12'].every(base =>
+    guests.includes('rehearse_base ' + base)
+  ) &&
+    guests.includes('--network none') &&
+    guests.includes('dst=/probe,readonly') &&
+    guestCheck.includes('check_linux_delivery.py') &&
+    inspection >= 0 &&
+    inspection < install &&
+    install < purge &&
+    purge < guestCheck.lastIndexOf('\ncheck_delivery\n')
+)
+check(
+  'Linux guests run the installed document workflow with an independent reader',
+  guests.includes('smoke_packaged_workflow.py') &&
+    guestCheck.includes('linux-compat-smoke.sh') &&
+    smoke.includes('smoke_packaged_workflow.py') &&
+    smoke.includes('python3 -B "$workflow_check" "$launcher"') &&
+    fs.readFileSync('scripts/release/linux-compat.Dockerfile', 'utf8').includes('poppler-utils')
+)
 const ci = fs.readFileSync('.github/workflows/ci.yml', 'utf8')
 for (const [name, source] of [
   ['CI', ci],

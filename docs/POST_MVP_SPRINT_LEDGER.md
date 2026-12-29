@@ -1168,6 +1168,11 @@ test command with `TMPDIR="$PWD/.tmp"`.
 - The [installer workflow](../.github/workflows/installer-checks.yml) exercises
   optimized builds on all four runners. Disposable keys test Linux signatures
   and Windows packaging. The Mac jobs check disk images without Developer ID.
+- Test the [Linux delivery](RELEASE.md#linux-package-rehearsal) against the original
+  verification record on Ubuntu 22.04, Ubuntu 24.04 and Debian 12 x64. Each
+  format gets a clean offline container. Verify the running version, bundled
+  OCR, viewer pixels and a 112-page split and merge in two readers. Check
+  that conflicts leave previous files intact and that Debian removal succeeds.
 - The [release guide](RELEASE.md) lists the supported platform selections.
   Regression tests require the exact downloads and signatures for each one.
   Keep trusted publisher signing and installed tests on target operating systems

@@ -18,8 +18,12 @@ sudo -n true
 
 scratch=$(mktemp -d "${RUNNER_TEMP:-/tmp}/900pdf-linux.XXXXXX")
 package_to_remove=''
+step='disposable signing setup'
 cleanup() {
     local status=$?
+    if (( status != 0 )) && [[ -n $step ]]; then
+        echo "Linux rehearsal failed during $step (exit $status)." >&2
+    fi
     if [[ -n "$package_to_remove" ]] && dpkg-query -W "$package_to_remove" >/dev/null 2>&1; then
         sudo -n dpkg --purge "$package_to_remove" || status=1
     fi
@@ -36,40 +40,67 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 gpg_local() {
-    gpg --no-options --batch --no-auto-key-retrieve "$@"
+    # Do not route generated identities, fingerprints or keyring paths to the job log.
+    gpg --no-options --batch --no-auto-key-retrieve "$@" 2>/dev/null
 }
 
 export GNUPGHOME="$scratch/gpg-sign"
 mkdir -- "$GNUPGHOME" "$scratch/gpg-generate" "$scratch/gpg-public"
 export LINUX_GPG_PASSPHRASE
 LINUX_GPG_PASSPHRASE=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
-printf '%s\n' "$LINUX_GPG_PASSPHRASE" | gpg_local --homedir "$scratch/gpg-generate" \
+printf '%s\n' "$LINUX_GPG_PASSPHRASE" | gpg_local --homedir "$scratch/gpg-generate" >/dev/null \
     --pinentry-mode loopback --passphrase-fd 0 --quick-gen-key \
-    '900PDF disposable rehearsal <rehearsal@example.invalid>' ed25519 sign 1d
+    '900PDF disposable rehearsal' ed25519 sign 1d
 
 export LINUX_GPG_FINGERPRINT
 LINUX_GPG_FINGERPRINT=$(gpg_local --homedir "$scratch/gpg-generate" --with-colons --list-secret-keys |
     awk -F: '$1 == "fpr" { print $10 }')
 [[ $LINUX_GPG_FINGERPRINT =~ ^[0-9A-F]{40}$ ]] || fail 'Expected one temporary signing key'
+step='disposable signing import'
 # Import as in the release job, streaming the encrypted export without writing a key file.
 printf '%s\n' "$LINUX_GPG_PASSPHRASE" | gpg_local --homedir "$scratch/gpg-generate" \
     --pinentry-mode loopback --passphrase-fd 0 --armor --export-secret-keys "$LINUX_GPG_FINGERPRINT" |
-    gpg --batch --import
+    gpg_local --import >/dev/null
 gpgconf --homedir "$scratch/gpg-generate" --kill gpg-agent
 rm -rf -- "$scratch/gpg-generate"
 
+step='package verification and disposable signing'
 verified="$scratch/verified"
 python3 -B scripts/release/verify.py verify "src-tauri/target/$TAURI_TARGET/release/bundle" \
-    linux-x64 "$RELEASE_TAG" "$verified" "$RELEASE_COMMIT"
+    linux-x64 "$RELEASE_TAG" "$verified" "$RELEASE_COMMIT" 2>/dev/null
 unset LINUX_GPG_PASSPHRASE
-gpg_local --armor --export "$LINUX_GPG_FINGERPRINT" | gpg_local --homedir "$scratch/gpg-public" --import
+step='public key import'
+gpg_local --armor --export "$LINUX_GPG_FINGERPRINT" | gpg_local --homedir "$scratch/gpg-public" --import >/dev/null
 gpgconf --homedir "$GNUPGHOME" --kill gpg-agent
 rm -rf -- "$GNUPGHOME"
 export GNUPGHOME="$scratch/gpg-public"
 
-deb="$verified/900PDF_${RELEASE_TAG#v}_linux-x64.deb"
-appimage="$verified/900PDF_${RELEASE_TAG#v}_linux-x64.AppImage"
-PYTHONPATH=scripts/release python3 -B - "$deb" "$appimage" "$scratch" "$LINUX_GPG_FINGERPRINT" <<'PY'
+secret_keys=$(gpg_local --with-colons --list-secret-keys | awk -F: '$1 == "sec" || $1 == "ssb" { print $1 }')
+[[ -z $secret_keys ]] || fail 'The verification keyring must contain public keys only'
+step=''
+
+# Pin the verified manifest before exercising the single-platform download layout.
+checksums_sha256=$(PYTHONPATH=scripts/release python3 -B - "$verified" "$RELEASE_TAG" "$RELEASE_COMMIT" <<'PY'
+from pathlib import Path
+import sys
+
+from check_linux_delivery import manifest_pin
+
+print(manifest_pin(Path(sys.argv[1]), sys.argv[2], sys.argv[3]))
+PY
+)
+collected="$scratch/collected"
+python3 -B scripts/release/verify.py collect "$verified" "$collected" "$RELEASE_TAG" "$RELEASE_COMMIT" --profile linux-only
+check_delivery() {
+    python3 -B scripts/release/check_linux_delivery.py "$collected" "${RELEASE_TAG#v}" "$checksums_sha256"
+}
+check_delivery
+deb="$collected/900PDF_${RELEASE_TAG#v}_linux-x64.deb"
+appimage="$collected/900PDF_${RELEASE_TAG#v}_linux-x64.AppImage"
+# Collection copies file bytes only. Restore execution for the ordinary runner.
+chmod u+x -- "$appimage"
+step='public-key-only signature and changed-byte checks'
+PYTHONPATH=scripts/release python3 -B - "$deb" "$appimage" "$scratch" "$LINUX_GPG_FINGERPRINT" 2>/dev/null <<'PY'
 from pathlib import Path
 from shutil import copyfile
 from subprocess import CalledProcessError
@@ -104,7 +135,8 @@ for installer in (deb, appimage):
     changed.unlink()
 print("Public-key-only detached and embedded checks passed and rejected changed installer bytes.")
 PY
-sha256sum -- "$deb" "$appimage"
+step=''
+(cd "$collected" && sha256sum -- "${deb##*/}" "${appimage##*/}")
 
 fixture="$scratch/rehearsal.pdf"
 python3 -B - "$fixture" <<'PY'
@@ -151,9 +183,12 @@ run_offline() {
 offline_smoke() {
     local format=$1 launcher=$2 library=$3
     run_offline "$PWD/scripts/release/linux-compat-smoke.sh" "$scratch/$format" "$launcher" "$library" "$fixture"
+    grep -Fq "900PDF v${RELEASE_TAG#v} starting (release)" "$scratch/$format/gui.log" ||
+        fail "Unexpected $format version in offline launch"
     echo "$format offline checks passed on Ubuntu 24.04."
 }
 
+check_delivery
 package=$(dpkg-deb --field "$deb" Package)
 [[ $package == 900pdf ]] || fail "Unexpected Debian package name: $package"
 installed_app=/usr/bin/ninehundredpdf
@@ -193,11 +228,13 @@ fi
 echo 'Debian package installed bytes verified and package removed.'
 
 # Exercise AppRun without FUSE on a hosted runner, after removing the installed Debian copy.
+check_delivery
 (cd "$scratch" && "$appimage" --appimage-extract >/dev/null)
 offline_smoke appimage "$scratch/squashfs-root/AppRun" \
     "$scratch/squashfs-root/usr/lib/900PDF/pdfium/linux-x86_64/libpdfium.so"
 
 result=0
 run_offline "$PWD/scripts/release/linux-compat-fuse.sh" "$scratch/appimage-fuse" "$appimage" "$fixture" || result=1
-bash scripts/release/linux-compat.sh "$deb" "$appimage" "$fixture" "$scratch" || result=1
+bash scripts/release/linux-compat.sh "$collected" "${RELEASE_TAG#v}" "$checksums_sha256" "$fixture" "$scratch" || result=1
+check_delivery
 exit "$result"

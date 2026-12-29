@@ -222,7 +222,7 @@ With the desktop executable on your path, run `ninehundredpdf batch --plan plan.
 
 The [1.0.0 candidate](docs/RELEASE.md#source-candidate) is open for testing. We are focusing on fixes, compatibility and packaging. The [installer rehearsal](https://github.com/900Labs/900pdf/actions/runs/52524274577) tested all four build targets. Linux and Windows used temporary signing credentials. The Mac checks ran without a Developer ID.
 
-- **Linux** · Both Linux packages rendered a PDF and exported text offline on Ubuntu 24.04 x64. Clean Ubuntu 22.04 and Debian 12 containers also tested the installed Debian package and extracted AppImage.
+- **Linux** · Both Linux packages rendered a PDF and exported text offline on Ubuntu 24.04 x64. The [Linux rehearsal](docs/RELEASE.md#linux-package-rehearsal) checks the transferred files, installed Debian package and extracted AppImage in clean offline containers on Ubuntu 22.04, Ubuntu 24.04 and Debian 12. It also checks page order in a second reader.
 - **Windows** · On the hosted Windows x64 runner, the checks signed the MSI with a temporary certificate, installed the app, verified the files and uninstalled it.
 - **macOS** · On Intel and Apple Silicon Macs, the checks mounted the disk images read-only and inspected the app and renderer.
 

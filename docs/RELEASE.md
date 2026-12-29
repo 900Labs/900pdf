@@ -53,15 +53,46 @@ For each installer, use a synthetic PDF with over 100 numbered pages. Reorder, e
 
 The [Installer checks workflow](../.github/workflows/installer-checks.yml) runs on pull requests that touch application code, packaging or the installer tests and can be started manually in Actions. It builds optimized installers for all four targets independently of `RELEASE_PROFILE`. It has read-only repository access, receives no publisher credentials and uploads no packages. The version comes from the source checkout. No tag is needed.
 
-- On Ubuntu 24.04 x64, a disposable GPG key signs the Debian package and AppImage. A separate public keyring verifies both downloads and the embedded signature, then checks that changed files fail. The runner installs and removes the Debian package and exercises the extracted AppImage without FUSE. For each format the runner opens a synthetic PDF offline. It checks for a two-color marker at document scale on the virtual display and verifies the words in the command-line text export. A sidebar thumbnail alone cannot pass the display check.
-- The runner also starts the AppImage directly when FUSE is available. The check requires a live FUSE mount containing the renderer used by the viewer. Read the log for an explicit pass or an untested result if access is unavailable.
-- The same signed test files run in fresh Ubuntu 22.04 and Debian 12 x64 containers. Dependencies are installed before disconnecting the network. Each format has its own container. These runs check the installed Debian package and extracted AppImage with a virtual display.
+- The [Linux rehearsal](#linux-package-rehearsal) tests both formats on the Ubuntu runner and in six offline containers. It uses a disposable GPG key for this run only.
 - On Windows x64, the runner imports a temporary PFX and signs the MSI, application, OCR helper and PDFium. It checks the untrusted signer, requires the production verifier to reject the MSI, installs it quietly, compares the installed files, exports text through the installed executable and uninstalls it. The rehearsal skips the timestamp service and leaves the trusted roots unchanged.
 - Both Mac runners verify and mount their DMGs read-only, check the app identity and PDF association, validate the executable and renderer, export text through the mounted app and detach the image. The rehearsal uses ad hoc signatures without Hardened Runtime because the app and PDFium have no shared Developer ID team. Production keeps Hardened Runtime. Developer ID signing, notarization and Gatekeeper acceptance remain separate checks.
 
 The Mac and Windows command-line tests check the exact exported text and unchanged source bytes. Finder, Explorer and graphical startup need separate desktop checks.
 
 Use these jobs only on disposable hosted runners. Record any failures before tagging. A passing run still requires a production signature and installed testing for every platform offered for download.
+
+### Linux package rehearsal
+
+Start **Installer checks** on the reviewed commit. When checking a merge,
+select `main` and match the run to the merge commit. The installer job uses
+the version from the checkout. Leave the Release workflow and tag list alone.
+
+1. On Ubuntu 24.04 x64, sign both packages with a temporary key. Run the
+   [release collector](../scripts/release/verify.py) with the `linux-only`
+   profile. Require a Debian package, an AppImage, their detached signatures
+   and `checksums.txt`. A separate public keyring verifies both signatures
+   and the embedded AppImage signature. Changed bytes must fail.
+2. Install and remove the Debian package on the runner. Launch the extracted
+   AppImage separately. If FUSE is available, also launch the AppImage directly
+   and require a live mount containing the loaded renderer. Record a skipped
+   mount separately when the runner lacks FUSE access.
+3. Test each format in a fresh container on Ubuntu 22.04, Ubuntu 24.04 and
+   Debian 12 x64. Install runtime dependencies first, disconnect the network
+   and mount the collected files read-only. Check all four file hashes against
+   the checksum list and verify the list against a digest derived separately
+   from the original build manifest before installing or extracting anything.
+4. Launch as an ordinary user. Verify a two-color marker at document scale
+   on a virtual display, selectable text and bundled OCR. A sidebar thumbnail
+   alone cannot pass. Check the reported application version in each container.
+5. Split a 112-page PDF in half and merge the parts in reverse order. Reopen
+   the copy with the packaged application and check every page with Poppler.
+   Repeat the split with an existing destination and require refusal without
+   changing the files. Purge the installed Debian package, check for leftovers
+   and verify the original delivery again.
+
+Record the commit, run, platform results and package hashes. These hashes
+identify disposable test builds only. Repeat the [installed system checks](#installed-linux-compatibility)
+with the final signed files before offering downloads.
 
 ## Debug package checks
 
