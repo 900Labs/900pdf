@@ -1131,6 +1131,24 @@ test command with `TMPDIR="$PWD/.tmp"`.
   Key Vault. Signed installers, oldest target systems and physical low-memory
   devices still need verification before distribution.
 
+### Candidate workflow audit
+
+- Use two tabs with separate form drafts. Confirm that a successful Save As
+  leaves both drafts pending. Save a filled copy from the inactive tab and
+  cancel the next prompt. Change an entry during a delayed save and verify
+  that the newer entry survives switching tabs and cancelling quit.
+- Duplicate a rotated body page, turn and crop just the duplicate, move it
+  to the front and save a copy. Reopen it and compare pixels, labels,
+  bookmarks and link destinations. Check each input file byte for byte.
+- After reviewing a table, simulate a source change, a new redaction mark
+  or a competing destination during the second extraction. Check that the
+  reviewed export stops and preserves any competing file.
+- Jump between distant pages of a 1,000-page document and revisit earlier
+  pages. Compare the visible pixels with the page number and check that
+  distant page images leave the viewer. Use the separate constrained
+  viewer run in [the release guide](RELEASE.md#constrained-viewer-test)
+  to measure memory.
+
 ### Installer verification
 
 - The [installer workflow](../.github/workflows/installer-checks.yml) exercises
