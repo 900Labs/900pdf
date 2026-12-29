@@ -787,9 +787,9 @@ fn embedded_redaction_rect(document: &LopdfDocument, annotation: &Dictionary) ->
         if points.is_empty() || !points.len().is_multiple_of(8) {
             return None;
         }
-        for pair in points.chunks_exact(2) {
-            if !(left..=right).contains(&coordinate(&pair[0])?)
-                || !(bottom..=top).contains(&coordinate(&pair[1])?)
+        for [x, y] in points.as_chunks::<2>().0 {
+            if !(left..=right).contains(&coordinate(x)?)
+                || !(bottom..=top).contains(&coordinate(y)?)
             {
                 return None;
             }
