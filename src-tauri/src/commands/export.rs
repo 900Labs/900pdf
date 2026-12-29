@@ -50,7 +50,7 @@ use lopdf::{
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::commands::file::{get_open_document, PendingOutput};
+use crate::commands::file::{get_open_document, PendingOutput, StagedOutput};
 use crate::commands::ocr::{validate_docx_ocr_language, SearchablePdfJob};
 use crate::commands::output_safety::{
     check_open_outputs, check_outputs, guard_outputs, publish_no_clobber,
@@ -60,7 +60,7 @@ use crate::commands::path_validation::{
     validate_text_like_source_path,
 };
 use crate::commands::pdf_write::{
-    load_open_unencrypted_pdf_with_size, load_unencrypted_pdf_for_write,
+    load_open_unencrypted_pdf_with_size, load_unencrypted_pdf_for_write, ExportSource,
 };
 use crate::pdf_engine::{DocumentHandle, PdfEngine};
 use crate::utils::base64::decode_standard;
@@ -203,15 +203,18 @@ pub fn export_page_as_image(
 
     let engine = &state.engine;
 
-    render_page_image_to_file(
+    let pending = PendingOutput::capture(guard.output(0))?;
+    let source = ExportSource::check(Some(&state), &handle)?;
+    let staged = stage_page_image(
         engine,
         &handle,
         page_index,
         dpi,
         image_format,
         &normalized_format,
-        guard.output(0),
+        pending,
     )?;
+    source.install(staged)?;
 
     log::info!(
         "export_page_as_image: doc={} page={} format={} dpi={} → '{}'",
@@ -306,24 +309,26 @@ pub(crate) fn export_pages_as_image_batch_for_handle(
             Err(error) => return Err(error.into()),
         }
     }
+    let source = ExportSource::check(state, handle)?;
     let staging = ExportStaging::new(&output_dir_path, "images")?;
     let mut staged = Vec::with_capacity(pages.len());
     for (index, page_index) in pages.into_iter().enumerate() {
         let stage = staging.0.join(format!("page-{index}.{extension}"));
-        render_page_image_to_file(
+        stage_page_image(
             engine,
             handle,
             page_index,
             dpi,
             image_format,
             &normalized_format,
-            &stage,
-        )?;
+            PendingOutput::capture(&stage)?,
+        )?
+        .install(|| Ok(()))?;
         let identity = same_file::Handle::from_path(&stage)?;
         let fingerprint = crate::pdf_engine::renderer::document_id_from_file(&stage)?;
         staged.push((stage, identity, fingerprint));
     }
-    publish_image_parts(&staged, &outputs, publish_no_clobber)?;
+    source.publish(|| publish_image_parts(&staged, &outputs, publish_no_clobber))?;
     let files = outputs
         .iter()
         .map(|path| path_to_string(path))
@@ -467,11 +472,18 @@ pub fn export_text_as_format_with_options(
 ) -> AppResult<String> {
     let guard = guard_outputs(Some(&state), &[PathBuf::from(&output_path)], &[])?;
     let handle = get_open_document(&state, &doc_id)?;
-    export_text_as_format_for_handle(&handle, &format, guard.output_str(0)?, include_hidden_text)?;
+    export_text_as_format_for_handle(
+        Some(&state),
+        &handle,
+        &format,
+        guard.output_str(0)?,
+        include_hidden_text,
+    )?;
     Ok(output_path)
 }
 
 pub(crate) fn export_text_as_format_for_handle(
+    state: Option<&AppState>,
     handle: &DocumentHandle,
     format: &str,
     output_path: &str,
@@ -480,6 +492,7 @@ pub(crate) fn export_text_as_format_for_handle(
     validate_output_parent(output_path)?;
     let pending = PendingOutput::capture(Path::new(output_path))?;
 
+    let source = ExportSource::check(state, handle)?;
     let full_text = text_layer::extract_all(handle, include_hidden_text)?;
     let normalized_format = format.to_lowercase();
     let output = match normalized_format.as_str() {
@@ -499,10 +512,11 @@ pub(crate) fn export_text_as_format_for_handle(
         &[PathBuf::from(output_path)],
         &[PathBuf::from(&handle.path)],
     )?;
-    pending.write(|path| {
+    let staged = pending.stage(|path| {
         fs::write(path, output.as_bytes())?;
         Ok(())
     })?;
+    source.install(staged)?;
 
     log::info!(
         "export_text_as_format: doc={} format={} → '{}' ({} chars)",
@@ -535,6 +549,7 @@ pub fn export_tables_to_csv_with_options(
     let guard = guard_outputs(Some(&state), &[PathBuf::from(&output_path)], &[])?;
     let handle = get_open_document(&state, &doc_id)?;
     let mut result = export_tables_to_csv_for_handle(
+        Some(&state),
         &handle,
         page_indices.as_deref(),
         guard.output_str(0)?,
@@ -545,6 +560,7 @@ pub fn export_tables_to_csv_with_options(
 }
 
 pub(crate) fn export_tables_to_csv_for_handle(
+    state: Option<&AppState>,
     handle: &DocumentHandle,
     page_indices: Option<&[u32]>,
     output_path: &str,
@@ -553,6 +569,7 @@ pub(crate) fn export_tables_to_csv_for_handle(
     validate_output_parent(output_path)?;
     let pending = PendingOutput::capture(Path::new(output_path))?;
 
+    let source = ExportSource::check(state, handle)?;
     let page_count = document_page_count(handle)?;
     let selected_pages = resolve_page_indices(page_count, page_indices)?;
     let candidates = extract_table_candidates(handle, &selected_pages, include_hidden_text)?;
@@ -561,10 +578,11 @@ pub(crate) fn export_tables_to_csv_for_handle(
         &[PathBuf::from(output_path)],
         &[PathBuf::from(&handle.path)],
     )?;
-    pending.write(|path| {
+    let staged = pending.stage(|path| {
         fs::write(path, &csv)?;
         Ok(())
     })?;
+    source.install(staged)?;
 
     Ok(TableCsvExportResult {
         output_path: output_path.to_string(),
@@ -1113,16 +1131,16 @@ fn normalize_image_export_format(format: &str) -> AppResult<(ImageFormat, String
     }
 }
 
-fn render_page_image_to_file(
+fn stage_page_image<'a>(
     engine: &PdfEngine,
     handle: &DocumentHandle,
     page_index: u32,
     dpi: f32,
     image_format: ImageFormat,
     format_label: &str,
-    output_path: &Path,
-) -> AppResult<()> {
-    let pending = PendingOutput::capture(output_path)?;
+    pending: PendingOutput<'a>,
+) -> AppResult<StagedOutput<'a>> {
+    let output_path = pending.path();
     let base64_bytes = engine.render_page(handle, page_index, dpi)?;
     let base64_str = String::from_utf8(base64_bytes)
         .map_err(|_| AppError::PdfEngine("Rendered page is not valid UTF-8 base64".to_string()))?;
@@ -1132,7 +1150,7 @@ fn render_page_image_to_file(
         .map_err(|e| AppError::PdfEngine(format!("Failed to decode rendered PNG: {}", e)))?;
 
     check_outputs(&[output_path.to_path_buf()], &[PathBuf::from(&handle.path)])?;
-    pending.write(|stage| {
+    pending.stage(|stage| {
         let file = fs::File::create(stage).map_err(|e| {
             AppError::FileSystem(format!(
                 "Failed to create output file '{}': {}",

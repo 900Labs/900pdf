@@ -1,13 +1,13 @@
 # 900PDF Post-MVP Plan
 
-This plan covers the work after the current alpha/MVP surface. It is intentionally
-benchmarked against mainstream PDF apps while preserving 900PDF's core product
-constraints: offline-first, no accounts, no telemetry, no document uploads, and
-low-resource desktop support.
+This plan records the original targets for development after the MVP.
+For the frozen 1.0.0 feature set, see the [candidate notes](../CHANGELOG.md).
+The [roadmap](../README.md#roadmap) tracks future work and the
+[verification ledger](POST_MVP_SPRINT_LEDGER.md) records completed checks.
 
-## Current Baseline
+## Original baseline
 
-The current app already covers the first usable PDF workstation layer:
+The first version covered these workflows:
 
 - Open, render, search, zoom, pan, and navigate PDFs.
 - Sidebar thumbnails, outlines, bookmarks, and local tabs.

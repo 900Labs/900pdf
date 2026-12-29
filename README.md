@@ -2,7 +2,7 @@
 
 900PDF is a free, open source PDF viewer and editor for the desktop. Read a document, fill in a form, mark up a draft or combine several PDFs offline. You don’t need an account or a subscription.
 
-> **Source alpha.** [Build 900PDF from source](#quick-start) to try it on Windows, macOS or Linux. There are no downloadable installers yet. Work on copies of important documents and check the result in another reader before sharing.
+> **[1.0.0 source release candidate](CHANGELOG.md)** · The feature set is frozen for testing. [Build from source](#quick-start) on Windows, macOS or Linux. There are no published installers yet. Work on copies of important documents and check the result in another reader before sharing.
 
 ## Why we built it
 
@@ -149,7 +149,11 @@ For other page edits, choose a separate file. Split parts and numbered page imag
 
 **Cropping leaves the underlying content in the file.** Ordinary **Save As** keeps pending redaction marks as annotations. Search for words, email addresses or phone numbers, or use a custom regular expression. Check each mark before applying it.
 
-**Apply Redactions** creates a separate PDF. It turns marked pages into images with the marks burned in, removes selectable text on those pages and drops the document outline. Other pages can still contain the same information. Check every page and review the metadata before sharing. The original file retains its contents.
+Apply pending redactions and reopen the saved copy before exporting. The desktop app checks local marks and marks in the PDF for text, OCR text, table and image exports. A command-line batch reads the PDF on disk and cannot see marks that exist only in the desktop app. Always give it the redacted copy.
+
+**Apply Redactions** uses the marks in your local list. Each mark saved in the PDF needs one local rectangle that fully covers it. If a thin mark is refused, enlarge the rectangle and check its placement. If the PDF contains other pending marks, ask its creator for a permanently redacted copy or apply them in the editor that created them. Reopen and check the result.
+
+Applying redactions creates a separate PDF. It turns marked pages into images with the marks burned in, removes selectable text on those pages and drops the document outline. Other pages can still contain the same information. Check every page and review the metadata before sharing. The original file retains its contents.
 
 The app refuses redaction on encrypted or tagged PDFs, interactive forms, files with attachments, associated files or alternate presentations, and documents that retain references to the original marked content. Recreate search marks from older builds on rotated or cropped pages.
 
@@ -216,10 +220,10 @@ With the desktop executable on your path, run `ninehundredpdf batch --plan plan.
 
 ### Before the first release
 
-The [installer checks](.github/workflows/installer-checks.yml) build test packages. The [installer rehearsal](https://github.com/900Labs/900pdf/actions/runs/48975162641) passed on all four build targets.
+The [1.0.0 candidate](docs/RELEASE.md#source-candidate) is open for testing. We are focusing on fixes, compatibility and packaging. The [installer rehearsal](https://github.com/900Labs/900pdf/actions/runs/52524274577) tested all four build targets. Linux and Windows used temporary signing credentials. The Mac checks ran without a Developer ID.
 
-- **Linux** · On Ubuntu 24.04 x64, both the installed Debian package and the extracted AppImage rendered a PDF offline and exported text.
-- **Windows** · On Windows Server 2025 x64, the checks signed the MSI with a temporary certificate, installed the app, verified the files and uninstalled it.
+- **Linux** · Both Linux packages rendered a PDF and exported text offline on Ubuntu 24.04 x64. Clean Ubuntu 22.04 and Debian 12 containers also tested the installed Debian package and extracted AppImage.
+- **Windows** · On the hosted Windows x64 runner, the checks signed the MSI with a temporary certificate, installed the app, verified the files and uninstalled it.
 - **macOS** · On Intel and Apple Silicon Macs, the checks mounted the disk images read-only and inspected the app and renderer.
 
 Before offering downloads, we still need production signatures and installed tests for each platform we ship, including notarization for macOS. Target systems include Windows 10 and 11, macOS 12 and newer, Ubuntu 22.04 and 24.04, and Debian 12. Older systems, low-memory hardware and physical printing still need testing. See the [release checklist](docs/RELEASE.md) and [compatibility matrix](COMPATIBILITY_MATRIX.md#900pdf-release-targets).

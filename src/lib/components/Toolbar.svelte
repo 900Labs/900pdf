@@ -32,6 +32,7 @@
     exportCurrentPageAsImage as runExportCurrentPageAsImage,
     exportDocumentImageBatch as runExportDocumentImageBatch,
     optimizeCurrentPdfLossless as runOptimizeCurrentPdfLossless,
+    isPendingRedactionError,
     parsePrintPageRanges,
     printDocument,
     rotateCurrentPageClockwise as runRotateCurrentPageClockwise,
@@ -1055,10 +1056,16 @@
       return
     }
 
-    const outputPath = await saveDialog({
-      filters: [{ name: 'Text Document', extensions: ['txt'] }],
-      defaultPath: `${(activeDoc.fileName ?? 'document').replace(/\.pdf$/i, '')}_ocr.txt`,
-    })
+    let outputPath: string | null
+    try {
+      outputPath = await saveDialog({
+        filters: [{ name: 'Text Document', extensions: ['txt'] }],
+        defaultPath: `${(activeDoc.fileName ?? 'document').replace(/\.pdf$/i, '')}_ocr.txt`,
+      })
+    } catch {
+      toastStore.toastError(t('errors.saveDialogFailed'))
+      return
+    }
     if (!outputPath) return
 
     isOcrRunning = true
@@ -1074,8 +1081,13 @@
       })
       toastStore.toastSuccess(t('toolbar.ocr.exportedOcrText', { count: result.pageCount }))
     } catch (error) {
-      console.error('[Toolbar] Failed to export OCR text:', error)
-      toastStore.toastError(t('toolbar.ocr.errorExportText'))
+      toastStore.toastError(
+        t(
+          isPendingRedactionError(toApiError(error))
+            ? 'toolbar.export.pendingRedactions'
+            : 'toolbar.ocr.errorExportText'
+        )
+      )
     } finally {
       isOcrRunning = false
       shellStore.clearLoading('ocr-export-text')

@@ -1,6 +1,27 @@
-# Installer drafts
+# Release preparation
 
-The Release workflow accepts an existing version tag after the exact tagged commit passes the main branch CI workflow. The tag and the versions in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json` must agree. Use `python3 scripts/release/verify.py version v1.0.0` to check the current version locally without credentials. WiX limits major and minor to 255 and patch to 65535. If the version has a prerelease or build suffix, WiX accepts one numeric suffix up to 65535 and stores it as the fourth MSI version component.
+## Source candidate
+
+The 1.0.0 feature set is frozen. Use the reviewed commit on protected
+`main` to identify a candidate. The version in the application stays
+at 1.0.0 throughout testing. No tag or installer is needed to test the
+[public source](../README.md#quick-start).
+
+1. Confirm all four push checks on the exact commit. Rebuild the frontend
+   and backend together. Run the [workflow audit](POST_MVP_SPRINT_LEDGER.md#candidate-workflow-audit)
+   and the [contributor checks](../CONTRIBUTING.md#running-tests).
+2. Record the commit and results, including skipped checks. Test revisions
+   again after any change. Keep sensitive logs and local paths private.
+3. Review the [candidate notes](../CHANGELOG.md), remaining limitations and
+   [platform evidence](../COMPATIBILITY_MATRIX.md#900pdf-release-targets).
+   Use [installer rehearsals](#installer-rehearsals) for disposable keys.
+4. Keep production signing, a version tag and distribution separate from
+   rehearsals. Do not tag a rehearsal. Pushing a tag beginning with `v`
+   starts the production workflow.
+
+## Installer drafts
+
+The Release workflow verifies a pushed version tag and requires successful main branch CI for the exact tagged commit. The tag and the versions in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json` must agree. Use `python3 scripts/release/verify.py version v1.0.0` to check the current version locally without credentials. WiX limits major and minor to 255 and patch to 65535. If the version has a prerelease or build suffix, WiX accepts one numeric suffix up to 65535 and stores it as the fourth MSI version component.
 
 Before tagging, choose the intended downloads. The repository Actions variable `RELEASE_PROFILE` controls the selection and persists across runs. Its default is `all`. Preview a selection with `python3 scripts/release/verify.py matrix linux-windows`.
 

@@ -12,6 +12,7 @@
   import { t } from '$lib/i18n/index.js'
   import { documentStore } from '$lib/stores/app.js'
   import { toastStore } from '$lib/stores/ui/index.js'
+  import { isPendingRedactionError } from './actions.js'
   import OcrLanguagePicker from './OcrLanguagePicker.svelte'
   import { installedOcrLanguages, validOcrSelection } from './ocr-languages.js'
 
@@ -320,6 +321,10 @@
           apiError.details?.command === 'export_pdf_to_docx'
         ) {
           await showError(t('toolbar.pdfa.copyUnknown'))
+          return
+        }
+        if (isPendingRedactionError(apiError)) {
+          await showError(t('toolbar.export.pendingRedactions'))
           return
         }
         const canceled =

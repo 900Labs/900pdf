@@ -438,6 +438,82 @@ test('keeps the right pixels and a bounded render window across distant jumps', 
   }
 })
 
+for (const action of ['zoom', 'resize'] as const) {
+  test(`keeps a distant page in view through ${action} while measuring the document`, async ({
+    page,
+  }) => {
+    await installPdfFixture(page, LAST_PAGE, false, 0, true)
+    await page.goto('/')
+    await page.locator('.welcome-screen .welcome-open-btn').click()
+    const input = page.getByRole('textbox', { name: 'Page', exact: true })
+    const viewer = page.locator('.viewer-scroll')
+    const active = (number: number) =>
+      viewer.locator(`[data-page-index="${number - 1}"] .page-active img.page-image`)
+    const top = (number: number) =>
+      active(number).evaluate(element =>
+        Math.round(
+          element.getBoundingClientRect().top -
+            element.closest('.viewer-scroll')!.getBoundingClientRect().top
+        )
+      )
+    const zoom = async (percent: number) => {
+      const field = page.getByRole('textbox', { name: 'Zoom level' })
+      await field.fill(String(percent))
+      await field.press('Enter')
+    }
+    const checkPage = async (number: number, offset: number) => {
+      await expect(input).toHaveValue(String(number))
+      await expect(active(number)).toBeInViewport()
+      await expect.poll(() => top(number)).toBe(offset)
+    }
+
+    await expect(active(1)).toBeInViewport()
+    await input.fill('750')
+    await input.press('Enter')
+    await checkPage(750, 0)
+    const requests = () =>
+      page.evaluate(() => (window as FixtureWindow).fixtureDimensionRequests.length)
+    expect(await requests()).toBeLessThan(LAST_PAGE / 2)
+
+    if (action === 'resize') {
+      for (const [width, height] of [
+        [980, 700],
+        [1440, 940],
+        [1200, 800],
+      ]) {
+        await page.setViewportSize({ width, height })
+        // A later measurement must still compensate for the changed spacer sizes.
+        const before = await requests()
+        await expect.poll(requests).toBeGreaterThan(before + 2)
+        await checkPage(750, 0)
+      }
+    } else {
+      await zoom(200)
+      await checkPage(750, 0)
+      await viewer.evaluate(node => (node.scrollTop += 528))
+      await checkPage(750, -528)
+      // Stay one quarter of the way down this Letter page across zoom levels.
+      await zoom(150)
+      await checkPage(750, -396)
+      await viewer.evaluate(node => (node.scrollTop += 1584 + 24))
+      await checkPage(751, -396)
+      await zoom(50)
+      await checkPage(751, -132)
+      // Apply a scroll and a zoom in the same frame, before the throttled
+      // scroll handler has had a chance to update the toolbar.
+      await viewer.evaluate(node => {
+        node.scrollTop += 528 + 24
+        const field = document.querySelector<HTMLInputElement>('.zoom-input')!
+        field.focus()
+        field.value = '150'
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+        field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+      await checkPage(752, -396)
+    }
+  })
+}
+
 for (const { menuName, actionName, dialogName } of [
   { menuName: 'File', actionName: 'Print', dialogName: 'Print options' },
   { menuName: 'Insert', actionName: 'Sign / initials', dialogName: 'Signatures and flattening' },

@@ -1149,6 +1149,20 @@ test command with `TMPDIR="$PWD/.tmp"`.
   viewer run in [the release guide](RELEASE.md#constrained-viewer-test)
   to measure memory.
 
+- Repeat a long jump, then change zoom and resize the window as page
+  sizes arrive. Match the displayed page to the counter. Manually scroll
+  to confirm that navigation still follows the user.
+- Fill a form with a date in local format and a character outside the
+  Basic Multilingual Plane. Check both editors and the saved value.
+- Insert a blank page next to a rotated crop. Check its displayed size
+  and repeat with explicit dimensions. Duplicate a page with annotations,
+  extract the duplicate and verify the owner references.
+- Apply redactions before sharing. Test text, CSV, OCR text and image
+  exports in the app and in a batch with a marked PDF and an existing output.
+  Check that a refusal leaves the prior output intact. Apply a mix of local
+  and embedded marks on rotated pages and inspect the saved pixels.
+  Check that incomplete coverage stops the operation.
+
 ### Installer verification
 
 - The [installer workflow](../.github/workflows/installer-checks.yml) exercises

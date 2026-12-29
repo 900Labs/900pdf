@@ -10,7 +10,7 @@ import {
   type PdfTextPdfInputFormat,
 } from '$lib/api/pdf/index.js'
 import { getErrorTranslationKey } from '$lib/api/error-i18n.js'
-import { toApiError } from '$lib/api/core/errors.js'
+import { toApiError, type ApiError } from '$lib/api/core/errors.js'
 import type { TranslationKey } from '$lib/i18n/index.js'
 import {
   PRINT_CLEANUP_EVENT,
@@ -134,8 +134,8 @@ async function promptForOutputPath(
 ): Promise<string | null> {
   try {
     return await saveDialog(options)
-  } catch (error) {
-    console.error(`[Toolbar] Failed to open ${logLabel} dialog:`, error)
+  } catch {
+    console.error(`[Toolbar] Failed to open ${logLabel} dialog`)
     context.toastStore.toastError(context.t('errors.saveDialogFailed'))
     return null
   }
@@ -148,8 +148,8 @@ async function promptForOpenSelection(
 ): Promise<string | string[] | null> {
   try {
     return await openDialog(options)
-  } catch (error) {
-    console.error(`[Toolbar] Failed to open ${logLabel} dialog:`, error)
+  } catch {
+    console.error(`[Toolbar] Failed to open ${logLabel} dialog`)
     context.toastStore.toastError(context.t('errors.saveDialogFailed'))
     return null
   }
@@ -160,9 +160,20 @@ function normalizeSelectedPaths(selection: string | string[] | null): string[] {
   return Array.isArray(selection) ? selection : [selection]
 }
 
+export function isPendingRedactionError(error: ApiError): boolean {
+  return (
+    error.code === 'InvalidInput' &&
+    error.message === 'Apply pending redactions and reopen the redacted PDF before creating a copy.'
+  )
+}
+
 function toastApiError(context: ToolbarFeedbackContext, error: unknown, logLabel: string): void {
   const apiError = toApiError(error)
-  console.error(`[Toolbar] Failed to ${logLabel}:`, apiError)
+  if (isPendingRedactionError(apiError)) {
+    context.toastStore.toastError(context.t('toolbar.export.pendingRedactions'))
+    return
+  }
+  console.error(`[Toolbar] Failed to ${logLabel}:`, apiError.code)
   context.toastStore.toastError(context.t(getErrorTranslationKey(apiError.code)))
   return
 }

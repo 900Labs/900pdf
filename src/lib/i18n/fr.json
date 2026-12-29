@@ -301,6 +301,7 @@
       "invisibleTextWarning": "Les couches de texte invisible sont ignorées par défaut. Le filtrage ne constitue pas un caviardage sûr. D’autres contenus masqués peuvent être exportés.",
       "invisibleTextHelp": "Le texte invisible peut révéler du contenu privé invisible sur la page. Vérifiez l’export avant de le partager.",
       "textSourceChanged": "Le document a changé. Rouvrez l’export.",
+      "pendingRedactions": "Appliquez les caviardages en attente, puis ouvrez le PDF caviardé enregistré et exportez à partir de cette copie.",
       "textExportFailed": "Impossible d’exporter. Vérifiez la source et la destination, puis réessayez.",
       "docxIncludeHiddenHelp": "Les couches de texte invisible peuvent révéler du contenu privé invisible sur la page. Vérifiez la copie Word avant de la partager. D’autres contenus masqués peuvent aussi être exportés.",
       "docxNoTextExcluded": "Aucun texte exportable trouvé sans les couches invisibles. Pour inclure une couche OCR invisible existante, sélectionnez l’option ci-dessus et réessayez. Sinon, lancez d’abord l’OCR puis sélectionnez l’option.",

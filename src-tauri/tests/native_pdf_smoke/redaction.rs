@@ -7,6 +7,18 @@ use ninehundredpdf_lib::AppState;
 use std::{fs, path::Path};
 use tauri::State;
 
+#[path = "redaction/embedded.rs"]
+mod embedded;
+
+// Positions measured from the displayed page's bottom-left corner. The source rectangle
+// occupies raw x=50..68, y=45..57 with the visible crop x=30..190, y=20..115.
+const ROTATED_RECTS: [(f32, f32, f32, f32); 4] = [
+    (20.0, 25.0, 18.0, 12.0),
+    (25.0, 122.0, 12.0, 18.0),
+    (122.0, 58.0, 18.0, 12.0),
+    (58.0, 20.0, 12.0, 18.0),
+];
+
 const EXACT_LABEL: &str = "GREENMARK";
 const REGEX_LABEL: &str = "PURPLE42";
 const UNMARKED_LABEL: &str = "Selectable unmarked page";
@@ -19,15 +31,7 @@ pub(super) fn run(state: State<'_, AppState>, temp_dir: &Path) {
     let source_doc = file::open_file(state.clone(), path_string(&source), None).unwrap();
     let doc_id = &source_doc.doc_id;
 
-    // Positions measured from the displayed page's bottom-left corner. The source rectangle
-    // occupies raw x=50..68, y=45..57 with the visible crop x=30..190, y=20..115.
-    let expected_rotated_rects = [
-        (20.0, 25.0, 18.0, 12.0),
-        (25.0, 122.0, 12.0, 18.0),
-        (122.0, 58.0, 18.0, 12.0),
-        (58.0, 20.0, 12.0, 18.0),
-    ];
-    let mut marks: Vec<_> = expected_rotated_rects
+    let mut marks: Vec<_> = ROTATED_RECTS
         .into_iter()
         .enumerate()
         .map(|(page, (x, y, width, height))| protect::RedactionMark {
@@ -127,7 +131,7 @@ pub(super) fn run(state: State<'_, AppState>, temp_dir: &Path) {
     assert_eq!(fs::read(&source).unwrap(), original);
 
     let copy_doc = file::open_file(state.clone(), path_string(&output), None).unwrap();
-    for (page, (x, y, width, height)) in expected_rotated_rects.into_iter().enumerate() {
+    for (page, (x, y, width, height)) in ROTATED_RECTS.into_iter().enumerate() {
         let page_index = page as u32;
         let before = render_rgb(state.clone(), doc_id, page_index);
         let after = render_rgb(state.clone(), &copy_doc.doc_id, page_index);

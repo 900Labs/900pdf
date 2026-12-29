@@ -91,7 +91,7 @@
   let renderGeneration = 0
   let backgroundPageIndex = 0
   let navigationPage: number | null = null
-  let programmaticScrollTop: number | null = null
+  let handledScrollTop: number | null = null
   let pendingPrint: {
     requestId: string
     nextPage: number
@@ -255,7 +255,14 @@
       return
     }
     if (scrollEl && scrollBefore !== undefined && scrollEl.scrollTop === scrollBefore) {
-      setViewerScrollTop(scrollBefore + getPageDisplayHeight(pageIndex) - heightBefore)
+      const corrected = scrollBefore + getPageDisplayHeight(pageIndex) - heightBefore
+      // An unprocessed user scroll still needs to update the page counter,
+      // even if a background measurement shifts the entire viewport.
+      if (scrollBefore === handledScrollTop) setViewerScrollTop(corrected)
+      else {
+        handledScrollTop = null
+        scrollEl.scrollTop = corrected
+      }
     }
     if (visiblePages.size === 0 || pageIndex <= Math.max(...visiblePages)) updateVisiblePages()
   }
@@ -495,9 +502,13 @@
    * Returns the display height of a page in CSS pixels (at current zoom).
    * Falls back to a 1.414:1 aspect ratio (A4) if dimensions aren't loaded.
    */
-  function getPageDisplayHeight(pageIndex: number): number {
+  function pageHeightAt(pageIndex: number, width: number, zoom: number): number {
     const dim = pageDimensions[pageIndex]
-    return calculatePageDisplayHeight(dim, getPageDisplayWidth(pageIndex), documentStore.zoomLevel)
+    return calculatePageDisplayHeight(dim, calculatePageDisplayWidth(dim, width, zoom), zoom)
+  }
+
+  function getPageDisplayHeight(pageIndex: number): number {
+    return pageHeightAt(pageIndex, viewerWidth, documentStore.zoomLevel)
   }
 
   /**
@@ -512,7 +523,7 @@
   function setViewerScrollTop(top: number): void {
     if (!scrollEl) return
     scrollEl.scrollTop = top
-    programmaticScrollTop = scrollEl.scrollTop
+    handledScrollTop = scrollEl.scrollTop
   }
 
   function alignNavigationPage(): void {
@@ -529,31 +540,38 @@
     if (!isAlreadyVisible) {
       // A direct jump avoids rendering intermediate pages during a long smooth scroll.
       setViewerScrollTop(scrollTarget)
+    } else {
+      handledScrollTop = scrollEl.scrollTop
     }
     if (hasDimensionResult(page - 1) && !needsFitPageDimensions()) navigationPage = null
   }
 
   const onScroll = throttle(() => {
     if (!scrollEl || pageCount === 0) return
-    if (programmaticScrollTop === scrollEl.scrollTop) {
+    if (handledScrollTop === scrollEl.scrollTop) {
       updateVisiblePages()
       return
     }
-    programmaticScrollTop = null
+    handledScrollTop = scrollEl.scrollTop
     navigationPage = null
     updateVisiblePages()
 
+    syncScrolledPage(viewerHeight, getPageDisplayHeight)
+  }, 100)
+
+  function syncScrolledPage(height: number, getPageHeight: (index: number) => number): void {
+    if (!scrollEl) return
     const nextPage = resolveViewportCurrentPage({
       pageCount,
       scrollTop: scrollEl.scrollTop,
-      viewerHeight,
-      getPageHeight: getPageDisplayHeight,
+      viewerHeight: height,
+      getPageHeight,
     })
     if (nextPage !== documentStore.currentPage) {
       pageSetByUserScroll = nextPage
       documentStore.setPage(nextPage)
     }
-  }, 100)
+  }
 
   function onViewerWheel(event: WheelEvent): void {
     if (!scrollEl || event.defaultPrevented) return
@@ -613,7 +631,6 @@
         viewerWidth = nextSize.width
         viewerHeight = nextSize.height
         recomputeFitZoom()
-        updateVisiblePages()
       })
     })
 
@@ -651,7 +668,7 @@
       backgroundPageIndex = 0
       navigationPage = null
       pageSetByUserScroll = null
-      programmaticScrollTop = null
+      handledScrollTop = null
       visiblePages = new Set()
       pageDimensions = []
       pageRenders.clear()
@@ -661,13 +678,64 @@
     })
   })
 
-  $effect(() => {
-    const _zoom = documentStore.zoomLevel
-    const _quality = settingsStore.highQualityRender
+  // Both measured pages and unmeasured spacers can change height. Record the
+  // active page's position before the browser clamps the old scroll offset.
+  const layout = $derived({
+    zoom: documentStore.zoomLevel,
+    width: viewerWidth,
+    height: viewerHeight,
+  })
+  let previousLayout: typeof layout | undefined
+  let anchor: { page: number; offset: number; height: number } | null = null
+  $effect.pre(() => {
+    const _layout = layout
     untrack(() => {
-      renderGeneration += 1
-      pageRenders.clear()
-      pageRenderErrors.clear()
+      anchor = null
+      const old = previousLayout
+      if (
+        !old ||
+        !scrollEl ||
+        !docId ||
+        pageCount === 0 ||
+        docId !== workDocId ||
+        navigationPage !== null
+      )
+        return
+      const oldHeight = (index: number) => pageHeightAt(index, old.width, old.zoom)
+      // A wheel or drag may have moved the viewport since the last throttled
+      // callback. Resolve that page using the geometry that is still on screen.
+      if (scrollEl.scrollTop !== handledScrollTop) syncScrolledPage(old.height, oldHeight)
+      const page = documentStore.currentPage
+      const offset = scrollEl.scrollTop - getPageScrollTop(page, oldHeight)
+      anchor = { page, offset, height: oldHeight(page - 1) }
+    })
+  })
+
+  let lastQuality = false
+  $effect(() => {
+    const { zoom, height } = layout
+    const quality = settingsStore.highQualityRender
+    untrack(() => {
+      if (zoom !== previousLayout?.zoom || quality !== lastQuality) {
+        lastQuality = quality
+        renderGeneration += 1
+        pageRenders.clear()
+        pageRenderErrors.clear()
+      }
+      previousLayout = layout
+      if (navigationPage !== null) {
+        alignNavigationPage()
+      } else if (anchor && anchor.page === documentStore.currentPage && docId === workDocId) {
+        const { page, offset, height: oldHeight } = anchor
+        const pageHeight = getPageDisplayHeight(page - 1)
+        // Retain the same point inside the page, or the visible space above it.
+        const delta =
+          offset > 0
+            ? Math.min((offset / Math.max(1, oldHeight)) * pageHeight, Math.max(0, pageHeight - 1))
+            : Math.max(offset, -height / 2)
+        setViewerScrollTop(getPageScrollTop(page, getPageDisplayHeight) + delta)
+      }
+      anchor = null
       updateVisiblePages()
     })
   })

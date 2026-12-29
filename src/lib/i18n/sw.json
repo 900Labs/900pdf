@@ -301,6 +301,7 @@
       "invisibleTextWarning": "Safu za maandishi yasiyoonekana hurukwa kwa chaguo-msingi. Kuchuja si kuficha taarifa kwa usalama. Maudhui mengine yaliyofichwa bado yanaweza kusafirishwa.",
       "invisibleTextHelp": "Maandishi yasiyoonekana yanaweza kufichua maudhui ya faragha yasiyoonekana kwenye ukurasa. Kagua faili kabla ya kushiriki.",
       "textSourceChanged": "Hati imebadilika. Fungua usafirishaji tena.",
+      "pendingRedactions": "Ficha sehemu ulizoweka alama. Kisha fungua nakala ya PDF iliyohifadhiwa baada ya kuficha sehemu hizo na usafirishe kutoka kwenye nakala hiyo.",
       "textExportFailed": "Imeshindwa kusafirisha. Kagua chanzo na lengwa kisha ujaribu tena.",
       "docxIncludeHiddenHelp": "Safu za maandishi yasiyoonekana zinaweza kufichua maudhui ya faragha yasiyoonekana kwenye ukurasa. Kagua nakala ya Word kabla ya kushiriki. Maudhui mengine yaliyofichwa bado yanaweza kusafirishwa.",
       "docxNoTextExcluded": "Hakuna maandishi ya kusafirisha yaliyopatikana bila safu zisizoonekana. Kujumuisha safu ya OCR iliyopo, chagua chaguo hapo juu na ujaribu tena. Au tumia OCR kwanza kisha uchague chaguo.",

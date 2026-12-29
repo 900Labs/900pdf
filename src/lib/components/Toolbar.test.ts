@@ -168,6 +168,11 @@ vi.mock('$lib/i18n/index.js', () => ({
       : key,
 }))
 
+const pendingRedactions = {
+  kind: 'InvalidInput',
+  message: 'Apply pending redactions and reopen the redacted PDF before creating a copy.',
+}
+
 function flushPromises(): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, 0))
 }
@@ -266,6 +271,75 @@ beforeEach(() => {
 afterEach(() => {
   document.body.innerHTML = ''
   localStorage.clear()
+})
+
+it.each([
+  {
+    label: 'toolbar.export.currentPageImage',
+    api: pdfApiMocks.exportPageAsImage,
+    picker: saveDialogMock,
+    destination: 'copy.png',
+  },
+  {
+    label: 'toolbar.export.imageBatch',
+    api: pdfApiMocks.exportPagesAsImageBatch,
+    picker: openDialogMock,
+    destination: 'pages',
+  },
+])(
+  'explains how to resolve pending redactions for $label',
+  async ({ label, api, picker, destination }) => {
+    picker.mockResolvedValueOnce(destination)
+    api.mockRejectedValueOnce(pendingRedactions)
+    const component = mountToolbar()
+    findButton(label).click()
+    await flushPromises()
+    expect(toastStoreMock.toastError).toHaveBeenCalledWith('toolbar.export.pendingRedactions')
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    await unmount(component)
+  }
+)
+
+it.each([
+  { error: pendingRedactions, expected: 'toolbar.export.pendingRedactions' },
+  {
+    error: { kind: 'InvalidInput', message: 'synthetic private detail' },
+    expected: 'toolbar.ocr.errorExportText',
+  },
+  { error: { ...pendingRedactions, kind: 'FileSystem' }, expected: 'toolbar.ocr.errorExportText' },
+])('handles OCR text export refusals with $expected', async ({ error, expected }) => {
+  const prompt = vi.spyOn(window, 'prompt').mockReturnValue('')
+  const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  saveDialogMock.mockResolvedValueOnce('copy.txt')
+  pdfApiMocks.exportOcrText.mockRejectedValueOnce(error)
+  const component = mountToolbar()
+  try {
+    findButton('toolbar.ocr.exportText').click()
+    await flushPromises()
+    expect(toastStoreMock.toastError).toHaveBeenCalledWith(expected)
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+    expect(shellStoreMock.clearLoading).toHaveBeenCalledWith('ocr-export-text')
+    expect(consoleError).not.toHaveBeenCalled()
+  } finally {
+    consoleError.mockRestore()
+    prompt.mockRestore()
+    await unmount(component)
+  }
+})
+
+it('handles a failed OCR text picker before starting the export', async () => {
+  const prompt = vi.spyOn(window, 'prompt').mockReturnValue('')
+  saveDialogMock.mockRejectedValueOnce(new Error('synthetic private detail'))
+  const component = mountToolbar()
+  try {
+    findButton('toolbar.ocr.exportText').click()
+    await flushPromises()
+    expect(toastStoreMock.toastError).toHaveBeenCalledWith('errors.saveDialogFailed')
+    expect(pdfApiMocks.exportOcrText).not.toHaveBeenCalled()
+  } finally {
+    prompt.mockRestore()
+    await unmount(component)
+  }
 })
 
 it('uses the image format selector for both the current page and the full batch', async () => {
@@ -2326,6 +2400,22 @@ describe('Toolbar table review', () => {
     expect(findButton('toolbar.tableReview.save').disabled).toBe(true)
     await unmount(component)
   })
+  it.each(['preview', 'save'])('explains pending redactions on table %s', async step => {
+    const api = step === 'preview' ? pdfApiMocks.previewPdfTables : pdfApiMocks.saveReviewedTables
+    api.mockRejectedValueOnce(pendingRedactions)
+    const component = await editor()
+    findButton('toolbar.tableReview.preview').click()
+    await flushPromises()
+    if (step === 'save') {
+      findButton('toolbar.tableReview.save').click()
+      await flushPromises()
+    }
+    expect(document.querySelector('[role=alert]')?.textContent).toBe(
+      'toolbar.export.pendingRedactions'
+    )
+    expect(findButton('toolbar.tableReview.save').disabled).toBe(true)
+    await unmount(component)
+  })
   it('reports a refused save safely and discards the old preview', async () => {
     pdfApiMocks.saveReviewedTables.mockRejectedValueOnce({
       kind: 'InvalidInput',
@@ -2995,6 +3085,18 @@ describe('Toolbar Word export', () => {
     finish(null)
     await flushPromises()
     expect(saveCopy.disabled).toBe(false)
+    await unmount(component)
+  })
+
+  it('explains how to resolve pending redactions before Word export', async () => {
+    pdfApiMocks.exportPdfToDocx.mockRejectedValueOnce(pendingRedactions)
+    const component = await editor()
+    findButton('toolbar.export.docxSave').click()
+    await flushPromises()
+    expect(document.querySelector('[role=alert]')?.textContent).toBe(
+      'toolbar.export.pendingRedactions'
+    )
+    expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
     await unmount(component)
   })
 
@@ -4859,6 +4961,34 @@ describe('Toolbar text and table exports', () => {
       )
     await unmount(component)
   })
+  it.each(formats)(
+    'explains pending redactions on $mode even with hidden text enabled',
+    async ({ label, mode }) => {
+      const api =
+        mode === 'txt'
+          ? pdfApiMocks.exportText
+          : mode === 'csv'
+            ? pdfApiMocks.exportTablesToCsv
+            : pdfApiMocks.exportTextAsFormat
+      api.mockRejectedValueOnce(pendingRedactions)
+      saveDialogMock.mockResolvedValueOnce(`copy.${mode}`)
+      const component = mountToolbar()
+      findButton(label).click()
+      await tick()
+      const checkbox = document.querySelector<HTMLInputElement>('#text-export-hidden')!
+      checkbox.click()
+      await tick()
+      findButton('security.saveCopy').click()
+      await flushPromises()
+      expect(document.querySelector('[role=alert]')?.textContent).toBe(
+        'toolbar.export.pendingRedactions'
+      )
+      expect(document.activeElement).toBe(document.querySelector('[role=alert]'))
+      expect(checkbox.checked).toBe(false)
+      expect(toastStoreMock.toastSuccess).not.toHaveBeenCalled()
+      await unmount(component)
+    }
+  )
   it('resets the selection after canceled picker and failed attempt', async () => {
     const component = mountToolbar()
     findButton('toolbar.export.txt').click()

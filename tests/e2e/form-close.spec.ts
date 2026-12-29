@@ -19,10 +19,11 @@ type FixtureWindow = Window & {
 
 async function installPdfFixture(
   page: Page,
-  closeGuardFailure?: 'listen' | 'ready'
+  closeGuardFailure?: 'listen' | 'ready',
+  field: { label?: string; value?: string; maxLength?: number; multiline?: boolean } = {}
 ): Promise<void> {
   await page.addInitScript(
-    ({ firstId, secondId, preview, closeGuardFailure }) => {
+    ({ firstId, secondId, preview, closeGuardFailure, field }) => {
       const callbacks = new Map<number, (event: unknown) => void>()
       const listeners = new Map<string, number>()
       let nextCallback = 1
@@ -145,6 +146,7 @@ async function installPdfFixture(
                     readOnly: false,
                     multiline: false,
                     maxLength: null,
+                    ...field,
                     options: [],
                     widgets: [
                       {
@@ -167,6 +169,7 @@ async function installPdfFixture(
     },
     {
       firstId: FIRST_ID,
+      field,
       secondId: SECOND_ID,
       closeGuardFailure,
       preview:
@@ -422,6 +425,132 @@ test('an edit during a filled copy stays unsaved after switching tabs and cancel
   expect(await callsFor(page, 'close_document')).toEqual([])
   expect(await callsFor(page, 'save_filled_form')).toHaveLength(1)
 })
+
+for (const [value, type] of [
+  ['31/12/2026', 'text'],
+  ['2026-02-29', 'text'],
+  ['2024-02-29', 'date'],
+] as const) {
+  test(`keeps the original date ${value} visible in both form editors`, async ({ page }) => {
+    await installPdfFixture(page, undefined, { label: 'Start date', value })
+    await page.goto('/')
+    await page.locator('.welcome-open-btn').click()
+    await page.getByRole('tab', { name: 'Forms' }).click()
+    const viewer = page.locator('.screen-page-frame .form-control-text')
+    const sidebar = page.locator('.form-sidebar-input')
+    for (const editor of [viewer, sidebar]) {
+      await expect(editor).toHaveAttribute('type', type)
+      await expect(editor).toHaveValue(value)
+    }
+    const updated = type === 'date' ? '2026-03-01' : '01/03/2026'
+    await sidebar.fill(updated)
+    await expect(viewer).toHaveValue(updated)
+    await page.getByRole('button', { name: 'Reset', exact: true }).click()
+    await expect(viewer).toHaveValue(value)
+    await expect(sidebar).toHaveValue(value)
+  })
+}
+
+for (const saved of ['2026-03-01', '']) {
+  test(`keeps a newer non-ISO draft visible when a saved ${saved ? 'ISO' : 'empty'} date returns`, async ({
+    page,
+  }) => {
+    await installPdfFixture(page, undefined, { label: 'Start date', value: '31/12/2026' })
+    await page.goto('/')
+    await page.locator('.welcome-open-btn').click()
+    await page.getByRole('tab', { name: 'Forms' }).click()
+    const viewer = page.locator('.screen-page-frame .form-control-text')
+    const sidebar = page.locator('.form-sidebar-input')
+    const save = page.getByRole('button', { name: 'Save Filled Copy' })
+    await viewer.fill(saved)
+    await page.evaluate(() => (window as FixtureWindow).formCloseFixture.choosePath('date.pdf'))
+    await save.click()
+    await expect
+      .poll(() => callsFor(page, 'save_filled_form'))
+      .toEqual([
+        {
+          command: 'save_filled_form',
+          args: {
+            docId: FIRST_ID,
+            outputPath: 'date.pdf',
+            values: [{ fieldName: 'Customer', value: saved }],
+          },
+        },
+      ])
+    await sidebar.fill('02/03/2026')
+    await page.evaluate(() => (window as FixtureWindow).formCloseFixture.finishSave())
+    await expect(save).toBeEnabled()
+    await expect(page).toHaveTitle('• First.pdf — 900PDF')
+    for (const editor of [viewer, sidebar]) {
+      await expect(editor).toHaveAttribute('type', 'text')
+      await expect(editor).toHaveValue('02/03/2026')
+    }
+    await page.getByRole('button', { name: 'Reset', exact: true }).click()
+    for (const editor of [viewer, sidebar]) {
+      await expect(editor).toHaveAttribute('type', 'date')
+      await expect(editor).toHaveValue(saved)
+    }
+  })
+}
+
+for (const multiline of [false, true]) {
+  test(`retains all form characters until corrected in a ${multiline ? 'multiline' : 'single-line'} field`, async ({
+    page,
+  }) => {
+    await installPdfFixture(page, undefined, { value: '𠮷A', maxLength: 2, multiline })
+    await page.goto('/')
+    await page.locator('.welcome-open-btn').click()
+    await page.getByRole('tab', { name: 'Forms' }).click()
+    const viewer = formField(page)
+    const sidebar = page.locator('.form-sidebar-input')
+    const save = page.getByRole('button', { name: 'Save Filled Copy' })
+    await expect(viewer).toHaveValue('𠮷A')
+    await expect(sidebar).toHaveValue('𠮷A')
+    await expect(save).toBeEnabled()
+
+    await viewer.fill('')
+    await page.keyboard.insertText('𠮷AB')
+    for (const editor of [viewer, sidebar]) {
+      await expect(editor).toHaveValue('𠮷AB')
+      await expect(editor).toHaveAttribute('aria-invalid', 'true')
+    }
+    await expect(save).toBeDisabled()
+    expect(await callsFor(page, 'save_filled_form')).toEqual([])
+
+    await sidebar.fill('')
+    const session = await page.context().newCDPSession(page)
+    try {
+      await session.send('Input.imeSetComposition', {
+        text: '𠮷B',
+        selectionStart: 3,
+        selectionEnd: 3,
+      })
+      await session.send('Input.insertText', { text: '𠮷B' })
+    } finally {
+      await session.detach()
+    }
+    await expect(viewer).toHaveValue('𠮷B')
+    await expect(sidebar).toHaveValue('𠮷B')
+    await expect(save).toBeEnabled()
+    await page.evaluate(() => (window as FixtureWindow).formCloseFixture.choosePath('filled.pdf'))
+    await save.click()
+    await expect
+      .poll(() => callsFor(page, 'save_filled_form'))
+      .toEqual([
+        {
+          command: 'save_filled_form',
+          args: {
+            docId: FIRST_ID,
+            outputPath: 'filled.pdf',
+            values: [{ fieldName: 'Customer', value: '𠮷B' }],
+          },
+        },
+      ])
+    await page.evaluate(() => (window as FixtureWindow).formCloseFixture.finishSave())
+    await expect(page).toHaveTitle('First.pdf — 900PDF')
+    await expect(viewer).toHaveValue('𠮷B')
+  })
+}
 
 test('the native Close Tab shortcut closes an empty window', async ({ page }) => {
   await installPdfFixture(page)

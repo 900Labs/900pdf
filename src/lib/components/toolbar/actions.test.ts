@@ -306,6 +306,10 @@ describe('toolbar actions', () => {
     await exportCurrentPageAsImage(context)
 
     expect(context.toastStore.toastError).toHaveBeenCalledWith('errors.fileSystem')
+    expect(consoleError).toHaveBeenCalledWith(
+      '[Toolbar] Failed to export page as image:',
+      'FileSystem'
+    )
     expect(context.shellStore.clearLoading).toHaveBeenCalledWith('export-page-image')
     expect(exportingTransitions).toEqual([true, false])
     consoleError.mockRestore()
@@ -524,13 +528,7 @@ describe('toolbar actions', () => {
     await toggleTheme(context)
 
     expect(context.toastStore.toastError).toHaveBeenCalledWith('errors.unknown')
-    expect(consoleError).toHaveBeenCalledWith(
-      '[Toolbar] Failed to toggle theme:',
-      expect.objectContaining({
-        code: 'Unknown',
-        message: 'persist failed',
-      })
-    )
+    expect(consoleError).toHaveBeenCalledWith('[Toolbar] Failed to toggle theme:', 'Unknown')
     consoleError.mockRestore()
   })
 })

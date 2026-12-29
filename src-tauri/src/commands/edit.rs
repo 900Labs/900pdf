@@ -1578,13 +1578,8 @@ fn resolve_blank_page_size(
                     source_path
                 ))
             })?;
-            let page_box = resolve_page_box(document, page_id, b"MediaBox")
-                .or_else(|| resolve_page_box(document, page_id, b"CropBox"))
-                .ok_or_else(|| {
-                    AppError::PdfEngine("Failed to resolve source page size".to_string())
-                })?;
-            let resolved_width = page_box[2] - page_box[0];
-            let resolved_height = page_box[3] - page_box[1];
+            let (resolved_width, resolved_height) =
+                PageSpace::for_page(document, page_id)?.displayed_size();
             validate_page_size(resolved_width, resolved_height)?;
             Ok((resolved_width, resolved_height))
         }
@@ -1656,30 +1651,6 @@ fn apply_crop_margins(
     }
 
     Ok(cropped)
-}
-
-fn resolve_page_box(
-    document: &LopdfDocument,
-    page_id: LopdfObjectId,
-    box_name: &[u8],
-) -> Option<[f64; 4]> {
-    let mut current_id = page_id;
-
-    for _ in 0..16 {
-        let dictionary = document.get_object(current_id).ok()?.as_dict().ok()?;
-        if let Ok(object) = dictionary.get(box_name) {
-            if let Some(page_box) = pdf_box_from_object(object) {
-                return Some(page_box);
-            }
-        }
-
-        current_id = match dictionary.get(b"Parent").ok()? {
-            LopdfObject::Reference(parent_id) => *parent_id,
-            _ => return None,
-        };
-    }
-
-    None
 }
 
 fn pdf_box_from_object(object: &LopdfObject) -> Option<[f64; 4]> {
