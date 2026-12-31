@@ -1,0 +1,160 @@
+name: Desktop downloads
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/unsigned-installers.yml"
+      - "scripts/release/unsigned*"
+      - "scripts/release/build_privacy.py"
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Reviewed main commit (full SHA)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-downloads-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: v1.0.0
+  RELEASE_COMMIT: ${{ github.sha }}
+
+jobs:
+  plan:
+    name: Check download version
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require the reviewed commit and green main CI before staging downloads
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEWED_SHA: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$REVIEWED_SHA" = "$RELEASE_COMMIT"
+          test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/branches/main" --jq 'select(.protected) | .commit.sha')" = "$RELEASE_COMMIT"
+          runs=$(gh api --method GET "$repo/actions/workflows/ci.yml/runs" \
+            -f branch=main -f event=push -f head_sha="$RELEASE_COMMIT")
+          run=$(jq -er --arg sha "$RELEASE_COMMIT" '
+            .workflow_runs[0] | select(.head_sha == $sha and .head_branch == "main" and
+              .event == "push" and .conclusion == "success") | .id' <<< "$runs")
+          gh api "$repo/actions/runs/$run/jobs" | jq -e '
+            [.jobs[] | select(.conclusion == "success") | .name] as $passed |
+            (["CI (ubuntu-24.04)", "CI (windows-latest)", "CI (macos-latest)", "Playwright e2e"] - $passed) == []'
+
+      - name: Require the source version and all four targets
+        id: plan
+        run: |
+          set -euo pipefail
+          python3 scripts/release/verify.py version "$RELEASE_TAG"
+          matrix=$(python3 scripts/release/verify.py matrix all)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  packages:
+    name: Download (${{ matrix.label }})
+    needs: plan
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      TAURI_TARGET: ${{ matrix.target }}
+      PDFIUM_TARGET: ${{ matrix.pdfium_target }}
+      PDFIUM_STAGING_DIR: src-tauri/resources/pdfium-bundle
+      RELEASE_TARGET: ${{ matrix.label }}
+      OCR_LINUX_BASELINE: ${{ matrix.label == 'linux-x64' && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Linux packaging and offline launch tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev libgtk-3-dev binutils squashfs-tools \
+            xvfb xauth xdotool imagemagick dbus-daemon iproute2 util-linux libfuse2t64 fuse3 poppler-utils
+
+      - name: Configure reproducible source paths
+        run: python -B scripts/release/build_privacy.py configure
+
+      - name: Build from the selected commit without signing credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add "$TAURI_TARGET"
+          npm ci --include=optional --no-audit --no-fund
+          bash scripts/install-pdfium.sh
+          npm run tauri build -- --target "$TAURI_TARGET" --no-bundle -- --locked
+          npm run guardrails:bundle:ci
+          python -B scripts/release/build_privacy.py check
+
+      - name: Test unsigned Debian package and AppImage offline
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          npm run tauri bundle -- --target "$TAURI_TARGET" --bundles deb,appimage
+          python -B scripts/release/appimage.py
+          bash scripts/release/unsigned-linux.sh
+
+      - name: Test unsigned Windows MSI and installed files
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/release/unsigned-windows.ps1
+
+      - name: Test ad hoc macOS app and disk image
+        if: runner.os == 'macOS'
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+        run: |
+          npm run tauri bundle -- --target "$TAURI_TARGET" --bundles dmg \
+            --config '{"bundle":{"macOS":{"hardenedRuntime":false}}}'
+          python -B scripts/release/unsigned_macos.py
+
+      - name: Record verified bytes and source identity
+        shell: bash
+        run: python -B scripts/release/unsigned_assets.py record staged "$RELEASE_TARGET" "$RELEASE_TAG" "$RELEASE_COMMIT"
+
+      # Pull requests test the same bytes and never upload installers.
+      - name: Retain verified files briefly for manual publication
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-${{ matrix.label }}
+          path: staged/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

@@ -121,7 +121,12 @@ Before claiming a product supports a platform, verify:
 
 ## 900PDF Release Targets
 
-900PDF release verification targets:
+[900PDF 1.0.0](docs/INSTALL.md) ships without trusted publisher signatures.
+Windows and Linux packages are unsigned. The Mac apps have ad hoc signatures
+and no notarization. See the [checks on those files](docs/RELEASE.md#desktop-downloads-for-100)
+for the scope of automated testing.
+
+Release targets for full platform support and publisher-signed packages
 
 | Platform | Versions | Architectures | Required release evidence |
 | --- | --- | --- | --- |

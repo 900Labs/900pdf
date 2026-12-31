@@ -311,7 +311,7 @@ def verify_macos_minimum(info, executable, library, *additional_binaries):
                 f"Missing or incompatible macOS deployment target on {binary.name}")
 
     # A compatible minimum alone cannot detect an invalid Mach-O link-edit layout.
-    run("xcrun", "dyld_info", "-validate_only", *binaries)
+    run("xcrun", "dyld_info", "-validate_only", *binaries, capture_output=True)
 
 
 def verify_macos(installer, scratch, label, version):

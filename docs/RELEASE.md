@@ -1,29 +1,69 @@
 # Release preparation
 
+## Desktop downloads for 1.0.0
+
+The [v1.0.0 release](https://github.com/900Labs/900pdf/releases/tag/v1.0.0)
+uses the [Desktop downloads workflow](../.github/workflows/unsigned-installers.yml).
+This exception applies only to `v1.0.0`. It builds from a reviewed commit on
+protected main without publisher credentials. The [installer guide](INSTALL.md)
+explains SHA-256 verification, platform requirements and security warnings.
+
+| Platform | Checks on the release files |
+| --- | --- |
+| Windows x64 | Inspect the unsigned MSI, extract it, install it, verify the installed executable and resources, run text export and OCR and remove the app. |
+| macOS Intel and Apple Silicon | Mount each disk image read-only. Copy the app and eject the image. Check ad hoc signing, PDF association, architecture, renderer, resources, export and OCR. No Developer ID or notarization. |
+| Linux x64 | Test the unsigned Debian package and AppImage separately on Ubuntu 24.04 and in clean offline Ubuntu 22.04, Ubuntu 24.04 and Debian 12 containers. Check viewer pixels, OCR and the order of 112 pages using Poppler. |
+
+These are automated checks on hosted systems. The [installed desktop checks](#installed-desktop-checks)
+track separate work on physical hardware, older systems, print devices and
+desktop integration. A successful build cannot guarantee that local security
+policies will permit execution.
+
+### Publishing the five files
+
+1. Merge through a reviewed pull request. Require green CI on the exact
+   commit on main. Confirm the application version with
+   `python3 scripts/release/verify.py version v1.0.0`.
+2. Run **Desktop downloads** on main with the full reviewed commit ID.
+   The workflow enforces all four main jobs. Pull requests exercise the
+   packaging scripts without uploading. A manual run on main retains
+   each verified artifact for one day. Treat these artifacts as public. The workflow cannot publish a release.
+3. Check all four targets and the run's source commit. Download the four
+   `unsigned-*` artifacts from that run, one directory per target.
+   Use the [collector](../scripts/release/unsigned_assets.py) to compare
+   filenames, versions, commit IDs, file sizes and hashes. For example,
+   with the exact commit ID in `commit` and the run ID in `run`
+
+   ```sh
+   gh run download "$run" --pattern 'unsigned-*' --dir downloads
+   python3 scripts/release/unsigned_assets.py collect downloads dist-release v1.0.0 "$commit"
+   python3 scripts/release/unsigned_assets.py verify dist-release v1.0.0
+   ```
+
+4. Review the release notes and privacy checks. Use an annotated tag on
+   that commit and attach only the five verified installers and `checksums.txt`
+   to a draft. Keep the verification manifests out of release assets. The signed workflow excludes
+   `v1.0.0` so tagging this version does not build a second set of files.
+5. Download the draft into a new directory. Run the same `verify` command
+   there and compare all files with the collected originals. Publish after
+   the comparisons pass. Repeat using the public downloads. Keep the tag
+   and files fixed once published.
+
 ## Source candidate
 
-The 1.0.0 feature set is frozen. Use the reviewed commit on protected
-`main` to identify a candidate. The version in the application stays
-at 1.0.0 throughout testing. No tag or installer is needed to test the
-[public source](../README.md#quick-start).
-
-1. Confirm all four push checks on the exact commit. Rebuild the frontend
-   and backend together. Run the [workflow audit](POST_MVP_SPRINT_LEDGER.md#candidate-workflow-audit)
-   and the [contributor checks](../CONTRIBUTING.md#running-tests).
-2. Record the commit and results, including skipped checks. Test revisions
-   again after any change. Keep sensitive logs and local paths private.
-3. Review the [candidate notes](../CHANGELOG.md), remaining limitations and
-   [platform evidence](../COMPATIBILITY_MATRIX.md#900pdf-release-targets).
-   Use [installer rehearsals](#installer-rehearsals) for disposable keys.
-4. Keep production signing, a version tag and distribution separate from
-   rehearsals. Do not tag a rehearsal. Pushing a tag beginning with `v`
-   starts the production workflow.
+For future releases, use a reviewed commit on protected main to identify
+the candidate. Rebuild the frontend and backend together. Run the
+[workflow audit](POST_MVP_SPRINT_LEDGER.md#candidate-workflow-audit)
+and [contributor checks](../CONTRIBUTING.md#running-tests).
+Record skipped tests, review [platform evidence](../COMPATIBILITY_MATRIX.md#900pdf-release-targets)
+and keep sensitive logs and local paths private. Use [installer rehearsals](#installer-rehearsals)
+for disposable credentials. Never distribute a test-signed build.
 
 ## Installer drafts
 
-The Release workflow verifies a pushed version tag and requires successful main branch CI for the exact tagged commit. The tag and the versions in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json` must agree. Use `python3 scripts/release/verify.py version v1.0.0` to check the current version locally without credentials. WiX limits major and minor to 255 and patch to 65535. If the version has a prerelease or build suffix, WiX accepts one numeric suffix up to 65535 and stores it as the fourth MSI version component.
+For version tags matching `v*` other than `v1.0.0`, the Release workflow verifies a pushed version tag and requires successful main branch CI for the exact tagged commit. The tag and the versions in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json` must agree. Use `python3 scripts/release/verify.py version v1.0.0` to check the current version locally without credentials. WiX limits major and minor to 255 and patch to 65535. If the version has a prerelease or build suffix, WiX accepts one numeric suffix up to 65535 and stores it as the fourth MSI version component.
 
-Before tagging, choose the intended downloads. The repository Actions variable `RELEASE_PROFILE` controls the selection and persists across runs. Its default is `all`. Preview a selection with `python3 scripts/release/verify.py matrix linux-windows`.
+Before tagging a publisher-signed release, choose the intended downloads. The repository Actions variable `RELEASE_PROFILE` controls the selection and persists across runs. Its default is `all`. Preview a selection with `python3 scripts/release/verify.py matrix linux-windows`.
 
 | Profile | Required installers |
 | --- | --- |
@@ -32,7 +72,7 @@ Before tagging, choose the intended downloads. The repository Actions variable `
 | `linux-only` | Both Linux packages |
 | `windows-only` | Windows MSI |
 
-Without Developer ID credentials, choose a profile that excludes macOS. No profile offers an unsigned download. An unknown profile, missing signing credentials for a selected platform or failed verification stops the draft. Confirm the selection again before each tag.
+Without Developer ID credentials, choose a profile that excludes macOS. These profiles require trusted signing. Missing credentials never trigger the separate 1.0.0 workflow. An unknown profile, missing signing credentials for a selected platform or failed verification stops the draft. Confirm the selection again before each tag.
 
 Preflight records one selection for the builds and the draft. Each runner verifies its installers. The final job requires exactly the selected artifact sets, rehashes the downloads against the per-platform verification records and creates a draft with `checksums.txt`. It refuses an existing release or draft for the tag. Publication is a separate owner action.
 
@@ -55,11 +95,11 @@ The [Installer checks workflow](../.github/workflows/installer-checks.yml) runs 
 
 - The [Linux rehearsal](#linux-package-rehearsal) tests both formats on the Ubuntu runner and in six offline containers. It uses a disposable GPG key for this run only.
 - On Windows x64, the runner imports a temporary PFX and signs the MSI, application, OCR helper and PDFium. It checks the untrusted signer, requires the production verifier to reject the MSI, installs it quietly, compares the installed files, exports text through the installed executable and uninstalls it. The rehearsal skips the timestamp service and leaves the trusted roots unchanged.
-- Both Mac runners verify and mount their DMGs read-only, check the app identity and PDF association, validate the executable and renderer, export text through the mounted app and detach the image. The rehearsal uses ad hoc signatures without Hardened Runtime because the app and PDFium have no shared Developer ID team. Production keeps Hardened Runtime. Developer ID signing, notarization and Gatekeeper acceptance remain separate checks.
+- Both Mac runners verify and mount their DMGs read-only, check the app identity and PDF association, copy the app and detach the image. They validate the relocated executable and renderer, export text and run OCR. The rehearsal uses ad hoc signatures without Hardened Runtime because the app and PDFium have no shared Developer ID team. Developer ID builds keep Hardened Runtime. Developer ID signing, notarization and Gatekeeper acceptance remain separate checks.
 
 The Mac and Windows command-line tests check the exact exported text and unchanged source bytes. Finder, Explorer and graphical startup need separate desktop checks.
 
-Use these jobs only on disposable hosted runners. Record any failures before tagging. A passing run still requires a production signature and installed testing for every platform offered for download.
+Use these jobs only on disposable hosted runners. Record any failures before tagging. For publisher-signed releases, repeat installed tests with the final signed packages. The [1.0.0 downloads](#desktop-downloads-for-100) use separate verification.
 
 ### Linux package rehearsal
 
@@ -92,7 +132,7 @@ the version from the checkout. Leave the Release workflow and tag list alone.
 
 Record the commit, run, platform results and package hashes. These hashes
 identify disposable test builds only. Repeat the [installed system checks](#installed-linux-compatibility)
-with the final signed files before offering downloads.
+on the final files before offering publisher-signed downloads.
 
 ## Debug package checks
 
@@ -104,7 +144,7 @@ Use the npm Tauri commands on macOS. Their launcher sets `CARGO_PROFILE_RELEASE_
 
 ## Installed desktop checks
 
-Use the signed candidate and record its SHA-256, OS version, architecture and reader for each run. Keep print-to-file and physical output results separate.
+Use the exact candidate and record its SHA-256, OS version, architecture and reader for each run. Keep print-to-file and physical output results separate.
 
 - **Windows 10 and 11 x64.** Test a clean system with and without WebView2. [Tauri's default installer](https://v2.tauri.app/distribute/windows-installer/#downloaded-bootstrapper) can need the network when this runtime is missing. For an offline setup, obtain the [Microsoft Evergreen Standalone Installer](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution#offline-deployment) for x64 separately, install it first, then run the MSI offline. Open a PDF from Explorer, try a second file with the app running, save a filled copy and reopen both.
 - **macOS 12 and newer, Intel and Apple Silicon.** Both pinned PDFium builds require macOS 12. On the oldest target, record the system WebView version, open a PDF from Finder, switch languages and undo and redo a freehand stroke. Edit two forms and test Close Tab, window close, Command-Q and Dock Quit. Cancel must leave drafts intact. Retry with Save Filled Copy, reopen the output, then verify Discard and clean quit.
@@ -145,6 +185,8 @@ For a PEM copy of a known signing certificate, run `openssl x509 -in certificate
 
 ## What the installer checks cover
 
+The following checks apply to the publisher-signed Release workflow. For 1.0.0, use the [desktop downloads checks](#desktop-downloads-for-100).
+
 - Linux checks the Debian version and architecture, and extracts both the Debian package and AppImage. The AppImage includes a verified GPG signature over the AppImage digest with the signature and public key sections zeroed. Both Linux downloads have detached `.asc` signatures over the finished file bytes, verified against the pinned primary key. Use `gpg --verify installer.asc installer` with the independently trusted public key.
 - Windows checks the MSI version, verifies the trusted timestamped Authenticode signature on the MSI, extracts it through Windows Installer, and verifies timestamped Authenticode signatures on the application executable, `900pdf-ocr.exe` and bundled PDFium DLL. All four signatures must use the pinned leaf certificate. Tauri signs the staged OCR executable before copying its bytes into the MSI.
 - macOS verifies the Developer ID chain, Team ID and pinned leaf certificate for the DMG, contained application, PDFium library and `900PDF.app/Contents/MacOS/900pdf-ocr`. The application and DMG each need a valid stapled Apple notarization ticket. The macOS packaging hook signs a verified copy of PDFium immediately before Tauri bundles it. English OCR data, the PDF font and OCR notices are under `900PDF.app/Contents/Resources/ocr`.
@@ -158,7 +200,7 @@ The bundling workflow can contact the package registries, timestamp service and 
 
 Both Linux downloads use the system GTK 3 and WebKitGTK 4.1 runtime. On Ubuntu 24.04 install `libwebkit2gtk-4.1-0` and its dependencies before going offline. Normal AppImage mounting also needs FUSE. On a machine without FUSE, extract the verified AppImage with `--appimage-extract` and launch `squashfs-root/AppRun` in a fresh directory.
 
-The release and rehearsal workflows run `python3 scripts/release/appimage.py` after Tauri creates both packages and before any signing. This requires `squashfs-tools` and the same `TAURI_TARGET` as the build. The script combines the unsigned Type 2 runtime with Tauri’s AppImage application files, icons, desktop entry, pinned PDFium, OCR helper, language data and notices. This keeps the download within budget by leaving WebKitGTK and GTK to the distribution. A plain local Tauri bundle includes additional system libraries and can exceed the release limit.
+The desktop download, signed release and rehearsal workflows run `python3 scripts/release/appimage.py` after Tauri creates both packages and before any signing. This requires `squashfs-tools` and the same `TAURI_TARGET` as the build. The script combines the unsigned Type 2 runtime with Tauri’s AppImage application files, icons, desktop entry, pinned PDFium, OCR helper, language data and notices. This keeps the download within budget by leaving WebKitGTK and GTK to the distribution. A plain local Tauri bundle includes additional system libraries and can exceed the release limit.
 
 The release workflow builds Linux x64 packages on Ubuntu 24.04. Before advertising support for Ubuntu 22.04 or Debian 12, test both the signed Debian package and the AppImage in clean x64 environments for each distribution. Record the installer checksum, OS version and results.
 

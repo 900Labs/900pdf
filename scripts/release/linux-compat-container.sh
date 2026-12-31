@@ -2,7 +2,10 @@
 set -euo pipefail
 umask 022
 
+[[ $# == 4 || ( $# == 5 && $5 == --unsigned ) ]] || { echo 'Unexpected delivery arguments' >&2; exit 1; }
 base=$1 format=$2 version=$3 checksums_sha256=$4
+shift 4
+delivery_options=("$@")
 . /etc/os-release
 [[ "$ID:$VERSION_ID" == "$base" && $(dpkg --print-architecture) == amd64 ]] || {
     echo "Expected $base amd64, got $ID:$VERSION_ID $(dpkg --print-architecture)" >&2
@@ -49,7 +52,7 @@ chmod 0755 "$scratch"
 viewer=(setpriv --reuid 65534 --regid 65534 --clear-groups env -i PATH=/usr/bin:/bin)
 # Neither the expected version nor the manifest digest comes from the mounted files.
 check_delivery() {
-    python3 -B /probe/check_linux_delivery.py /probe/collected "$version" "$checksums_sha256"
+    python3 -B /probe/check_linux_delivery.py /probe/collected "$version" "$checksums_sha256" "${delivery_options[@]}"
 }
 check_delivery
 sha256sum /probe/rehearsal.pdf > "$scratch/fixture.sha256"

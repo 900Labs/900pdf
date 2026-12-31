@@ -1165,6 +1165,12 @@ test command with `TMPDIR="$PWD/.tmp"`.
 
 ### Installer verification
 
+- [Desktop downloads for 1.0.0](RELEASE.md#desktop-downloads-for-100) build
+  unsigned Windows and Linux packages and ad hoc signed Mac apps. Verify
+  installed files and bundled notices, run offline document checks and
+  compare the five downloads with the hashes from the reviewed build.
+  Keep signing rehearsals separate from these checks.
+
 - The [installer workflow](../.github/workflows/installer-checks.yml) exercises
   optimized builds on all four runners. Disposable keys test Linux signatures
   and Windows packaging. The Mac jobs check disk images without Developer ID.

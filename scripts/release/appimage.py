@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 
+from notices import stage_notices, verify_notices
 from verify import (
     STAGED_OCR, STAGED_PDFIUM, appimage_sections, check_size, ocr_resource_files, output,
     require, require_binary_arch, run, sha256, staged_ocr_sidecar, verify_ocr, verify_pdfium,
@@ -45,6 +46,7 @@ def prepare_appdir(source, root):
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source / path, root / path)
     shutil.copy2(sidecar, (root / binary).with_name("900pdf-ocr"))
+    stage_notices(root / "usr/lib/900PDF")
     shutil.copytree(STAGED_PDFIUM, root / "usr/lib/900PDF/pdfium")
     shutil.copytree(STAGED_OCR, root / "usr/lib/900PDF/ocr")
     icon, = [line.removeprefix("Icon=") for line in entry.splitlines() if line.startswith("Icon=")]
@@ -64,6 +66,7 @@ def check_payload(installer, scratch, root):
     require((extracted / "AppRun").samefile(executable) and os.access(executable, os.X_OK),
             "Wrong AppImage launcher")
     require(sha256(executable) == sha256(root / "AppRun"), "AppImage executable changed")
+    verify_notices(extracted / "usr/lib/900PDF")
     verify_pdfium(extracted / "usr/lib/900PDF/pdfium", "linux-x64")
     verify_ocr(executable, extracted / "usr/lib/900PDF/ocr", "linux-x64")
 

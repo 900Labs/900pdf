@@ -65,8 +65,13 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def check_delivery(directory, version, pin):
-    names = asset_names(version)
+def unsigned_names(version):
+    return [name for name in asset_names(version) if not name.endswith(".asc")]
+
+
+def check_delivery(directory, version, pin, *, unsigned=False):
+    # The caller explicitly selects the unsigned inventory. Never infer it from missing signatures.
+    names = unsigned_names(version) if unsigned else asset_names(version)
     require_inventory(directory, [*names, "checksums.txt"])
     checksums = directory / "checksums.txt"
     if not re.fullmatch(r"[a-f0-9]{64}", pin) or sha256(checksums) != pin:
@@ -78,18 +83,22 @@ def check_delivery(directory, version, pin):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("directory", type=Path)
     parser.add_argument("version")
     parser.add_argument("checksums_sha256")
+    parser.add_argument("--unsigned", action="store_true")
     args = parser.parse_args()
     try:
-        check_delivery(args.directory, args.version, args.checksums_sha256)
+        check_delivery(args.directory, args.version, args.checksums_sha256, unsigned=args.unsigned)
     except ValueError as error:
         parser.exit(1, f"Linux delivery check failed: {error}\n")
     except OSError:
         parser.exit(1, "Could not read the Linux delivery files.\n")
-    print(f"Verified both Linux {args.version} packages and both detached signature files against checksums.txt.")
+    if args.unsigned:
+        print(f"Verified both unsigned Linux {args.version} packages against checksums.txt.")
+    else:
+        print(f"Verified both Linux {args.version} packages and both detached signature files against checksums.txt.")
 
 
 if __name__ == "__main__":

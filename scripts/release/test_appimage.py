@@ -67,6 +67,7 @@ class AppImageTests(unittest.TestCase):
                 patch.object(appimage, "staged_ocr_sidecar", return_value=sidecar):
             appimage.prepare_appdir(source.parent, root)
             verify.assert_called_once_with(staged, "linux-x64")
+        appimage.verify_notices(root / "usr/lib/900PDF")
         self.assertEqual((root / "usr/lib/900PDF/pdfium/LICENSE").read_bytes(), b"notice")
         self.assertEqual((root / "usr/bin/900pdf-ocr").read_bytes(), b"pinned executable")
         self.assertEqual((root / "usr/lib/900PDF/ocr/tessdata/eng.traineddata").read_bytes(), b"model")

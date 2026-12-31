@@ -125,3 +125,48 @@ try {
 }
 
 Write-Host 'Windows signing configuration tests passed.'
+
+# Parse the release entry point without invoking installers or requiring credentials.
+$parseErrors = $null
+$null = [System.Management.Automation.Language.Parser]::ParseFile(
+    (Join-Path $PSScriptRoot 'unsigned-windows.ps1'), [ref]$null, [ref]$parseErrors)
+Assert-Equal $parseErrors.Count 0 'unsigned MSI script parse errors'
+. "$PSScriptRoot/windows-installer.ps1"
+
+function Assert-Rejected($Check, $Description) {
+    try { & $Check } catch { return }
+    throw "Accepted unexpected $Description"
+}
+
+$unsigned = @{ Status = 'NotSigned'; SignerCertificate = $null; TimeStamperCertificate = $null }
+Assert-UnsignedSignature $unsigned
+foreach ($status in @('NotTrusted', 'HashMismatch', 'Valid', 'UnknownError')) {
+    $changed = $unsigned.Clone()
+    $changed.Status = $status
+    Assert-Rejected { Assert-UnsignedSignature $changed } 'signature status'
+}
+foreach ($field in @('SignerCertificate', 'TimeStamperCertificate')) {
+    $changed = $unsigned.Clone()
+    $changed[$field] = 'present'
+    Assert-Rejected { Assert-UnsignedSignature $changed } 'signature metadata'
+}
+
+$fixture = @{
+    ProductName = '900PDF'
+    ProductVersion = '1.0.0'
+    ProductLanguage = '1033'
+    Manufacturer = 'ninehundredlabs'
+    Template = 'x64;1033'
+    ProductCode = [Guid]::NewGuid().ToString('B')
+    UpgradeCode = '{4BC29612-2320-5387-A7FC-FC4DCF5F671F}'
+}
+Assert-UnsignedMsiMetadata $fixture '1.0.0'
+foreach ($field in $fixture.Keys) {
+    $changed = $fixture.Clone()
+    $changed[$field] = ''
+    Assert-Rejected { Assert-UnsignedMsiMetadata $changed '1.0.0' } "MSI $field"
+}
+Assert-Rejected { Assert-UnsignedMsiMetadata $fixture '1.0.1' } 'MSI version'
+$fixture.UpgradeCode = [Guid]::NewGuid().ToString('B')
+Assert-Rejected { Assert-UnsignedMsiMetadata $fixture '1.0.0' } 'MSI upgrade identity'
+Write-Host 'Unsigned Windows package policy checks passed.'

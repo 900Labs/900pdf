@@ -1,11 +1,13 @@
 # Changelog
 
-## 1.0.0 source release candidate
+## 1.0.0
 
-**Unreleased.** The feature set is frozen for testing. Build from the
-[setup instructions](README.md#quick-start) and work on copies. No installer
-has been published. The [release checklist](docs/RELEASE.md) tracks the
-remaining distribution checks.
+The first desktop release includes a Windows x64 MSI, disk images for both
+Mac architectures, and Linux x64 Debian and AppImage packages.
+[Download 1.0.0](https://github.com/900Labs/900pdf/releases/tag/v1.0.0)
+and [verify your file](docs/INSTALL.md) before opening it.
+Windows and Linux packages are unsigned. Mac apps use ad hoc signatures
+without Developer ID or notarization. Some systems may block these downloads.
 
 ### What you can do
 
@@ -48,6 +50,10 @@ remaining distribution checks.
 
 ### Installer testing
 
+- [Desktop download checks](docs/RELEASE.md#desktop-downloads-for-100) cover
+  the actual five packages. The release includes SHA-256 checksums.
+  The bundled license files include the 900PDF and Tao notices.
+
 - [Linux rehearsals](docs/RELEASE.md#linux-package-rehearsal) verify package
   signatures on the build runner. Offline containers check the hashes of
   both packages and their signatures before use. The packaged app and
@@ -75,7 +81,7 @@ remaining distribution checks.
 ### Development history
 
 The [pre-freeze changelog](https://github.com/900Labs/900pdf/blob/f69ad7197da0aac1e5bd97d56013b9648aecd59e/CHANGELOG.md)
-preserves the development entries leading up to this candidate. See the
+preserves the development entries leading up to 1.0.0. See the
 [workflow ledger](docs/POST_MVP_SPRINT_LEDGER.md) for detailed checks and
 the [roadmap](README.md#roadmap) for later work.
 

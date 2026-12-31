@@ -2,7 +2,17 @@
 
 900PDF is a free, open source PDF viewer and editor for the desktop. Read a document, fill in a form, mark up a draft or combine several PDFs offline. You don’t need an account or a subscription.
 
-> **[1.0.0 source release candidate](CHANGELOG.md)** · The feature set is frozen for testing. [Build from source](#quick-start) on Windows, macOS or Linux. There are no published installers yet. Work on copies of important documents and check the result in another reader before sharing.
+**[Download 900PDF 1.0.0](https://github.com/900Labs/900pdf/releases/tag/v1.0.0)** · [Installation and checksums](docs/INSTALL.md) · [Release notes](CHANGELOG.md) · [Build from source](#quick-start)
+
+| Platform | Choose a download |
+| --- | --- |
+| Windows x64 | [MSI installer](https://github.com/900Labs/900pdf/releases/download/v1.0.0/900PDF_1.0.0_windows-x64.msi) |
+| macOS | [Apple Silicon](https://github.com/900Labs/900pdf/releases/download/v1.0.0/900PDF_1.0.0_macos-arm64.dmg) or [Intel](https://github.com/900Labs/900pdf/releases/download/v1.0.0/900PDF_1.0.0_macos-x64.dmg) |
+| Linux x64 | [Debian package](https://github.com/900Labs/900pdf/releases/download/v1.0.0/900PDF_1.0.0_linux-x64.deb) or [AppImage](https://github.com/900Labs/900pdf/releases/download/v1.0.0/900PDF_1.0.0_linux-x64.AppImage) |
+
+**Before installing** · These downloads have no trusted publisher signature. Windows and Linux packages are unsigned. The Mac apps are ad hoc signed and lack Apple notarization. Windows or macOS may warn or block installation. [Check the SHA-256 digest](docs/INSTALL.md#check-your-download) before opening your file.
+
+Work on copies of important documents and check the result in another reader before sharing.
 
 ## Why we built it
 
@@ -218,15 +228,9 @@ With the desktop executable on your path, run `ninehundredpdf batch --plan plan.
 
 ## Roadmap
 
-### Before the first release
+### After 1.0.0
 
-The [1.0.0 candidate](docs/RELEASE.md#source-candidate) is open for testing. We are focusing on fixes, compatibility and packaging. The [installer rehearsal](https://github.com/900Labs/900pdf/actions/runs/52524274577) tested all four build targets. Linux and Windows used temporary signing credentials. The Mac checks ran without a Developer ID.
-
-- **Linux** · Both Linux packages rendered a PDF and exported text offline on Ubuntu 24.04 x64. The [Linux rehearsal](docs/RELEASE.md#linux-package-rehearsal) checks the transferred files, installed Debian package and extracted AppImage in clean offline containers on Ubuntu 22.04, Ubuntu 24.04 and Debian 12. It also checks page order in a second reader.
-- **Windows** · On the hosted Windows x64 runner, the checks signed the MSI with a temporary certificate, installed the app, verified the files and uninstalled it.
-- **macOS** · On Intel and Apple Silicon Macs, the checks mounted the disk images read-only and inspected the app and renderer.
-
-Before offering downloads, we still need production signatures and installed tests for each platform we ship, including notarization for macOS. Target systems include Windows 10 and 11, macOS 12 and newer, Ubuntu 22.04 and 24.04, and Debian 12. Older systems, low-memory hardware and physical printing still need testing. See the [release checklist](docs/RELEASE.md) and [compatibility matrix](COMPATIBILITY_MATRIX.md#900pdf-release-targets).
+We plan to add trusted publisher signatures for Windows and Linux and Developer ID signing and notarization for macOS. We also want to test more desktop configurations, older hardware and physical printers. See the [release checklist](docs/RELEASE.md) and [compatibility matrix](COMPATIBILITY_MATRIX.md#900pdf-release-targets) for coverage.
 
 ### Planned for 1.1
 

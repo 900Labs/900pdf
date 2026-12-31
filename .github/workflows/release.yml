@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+      - "!v1.0.0"
 
 concurrency:
   group: release
