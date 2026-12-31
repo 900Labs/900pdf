@@ -2,13 +2,20 @@
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
-function Assert-UnsignedPayload($Executable, $ExpectedHash) {
+function Assert-UnsignedPayload($Executable, $ExpectedHash, $Stage) {
     $root = Split-Path -Parent $Executable
-    foreach ($path in @($Executable, (Join-Path $root '900pdf-ocr.exe'),
-            (Join-Path $root 'pdfium/windows-x86_64/pdfium.dll'))) {
-        Assert-UnsignedSignature (Get-AuthenticodeSignature -LiteralPath $path)
+    $files = [ordered]@{
+        application = $Executable
+        OCR = Join-Path $root '900pdf-ocr.exe'
+        PDFium = Join-Path $root 'pdfium/windows-x86_64/pdfium.dll'
     }
-    & python -B "$PSScriptRoot/unsigned_windows.py" $Executable $ExpectedHash *> $null
+    foreach ($name in $files.Keys) {
+        $script:phase = "$Stage $name Authenticode check"
+        Assert-UnsignedSignature (Get-AuthenticodeSignature -LiteralPath $files[$name])
+    }
+    $script:phase = "$Stage payload verification"
+    # The helper reports static check names. Keep tracebacks and paths private.
+    & python -B "$PSScriptRoot/unsigned_windows.py" $Executable $ExpectedHash 2> $null
     if ($LASTEXITCODE -ne 0) { throw 'Unexpected MSI payload' }
 }
 
@@ -41,7 +48,11 @@ try {
         if (Test-Path -LiteralPath $path) { throw 'Expected a fresh build directory' }
     }
     Assert-UnsignedSignature (Get-AuthenticodeSignature -LiteralPath $binary)
-    $expectedHash = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+    $phase = 'pre-bundle MSI marker verification'
+    $expectedHash = & python -B "$PSScriptRoot/unsigned_windows.py" expected-hash $binary 2> $null
+    if ($LASTEXITCODE -ne 0 -or $expectedHash -cnotmatch '\A[a-f0-9]{64}\z') {
+        throw 'Could not derive the expected MSI application hash'
+    }
 
     $phase = 'unsigned MSI bundling'
     & npm.cmd run tauri bundle -- --target $env:TAURI_TARGET --bundles msi *> $null
@@ -64,12 +75,13 @@ try {
     $scratch = Join-Path $env:RUNNER_TEMP "900pdf-msi-$([Guid]::NewGuid())"
     New-Item -ItemType Directory -Path $scratch | Out-Null
     try {
-        $phase = 'administrative extraction and unsigned file checks'
+        $phase = 'administrative extraction'
         $extracted = Join-Path $scratch 'extracted files'
         Invoke-Msi '/a' $msi (Join-Path $scratch 'extract.log') "TARGETDIR=`"$extracted`""
+        $phase = 'extracted application lookup'
         $apps = @(Get-ChildItem -LiteralPath $extracted -Recurse -Filter 'ninehundredpdf.exe' -File)
         if ($apps.Count -ne 1) { throw 'Expected a single application' }
-        Assert-UnsignedPayload $apps[0].FullName $expectedHash
+        Assert-UnsignedPayload $apps[0].FullName $expectedHash 'extracted'
 
         $install = Join-Path $scratch 'installed files'
         $app = Join-Path $install 'ninehundredpdf.exe'
@@ -77,7 +89,7 @@ try {
             $phase = 'installation and installed byte checks'
             Invoke-Msi '/i' $msi (Join-Path $scratch 'install.log') "INSTALLDIR=`"$install`""
             if ([WindowsInstallerState]::MsiQueryProductStateW($product) -ne 5) { throw 'Missing registration' }
-            Assert-UnsignedPayload $app $expectedHash
+            Assert-UnsignedPayload $app $expectedHash 'installed'
             $phase = 'installed text export and offline OCR'
             & python -B "$PSScriptRoot/smoke_packaged_export.py" $app windows-x64 *> $null
             if ($LASTEXITCODE -ne 0) { throw 'Installed workflow failed' }

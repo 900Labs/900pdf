@@ -26,7 +26,8 @@ class BuildPrivacyTests(unittest.TestCase):
             with patch.dict(os.environ, {"GITHUB_ENV": str(env)}, clear=True), patch(
                 "build_privacy.roots", return_value={"runner/project folder": "source", "runner": "home"}
             ):
-                configure()
+                with patch("build_privacy.sys.platform", "linux"):
+                    configure()
                 recorded = env.read_text().split("=", 1)[1].strip()
                 self.assertEqual(recorded.split("\x1f"), [
                     "--remap-path-prefix=runner=home",
@@ -35,3 +36,16 @@ class BuildPrivacyTests(unittest.TestCase):
                 for name in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"):
                     with patch.dict(os.environ, {name: "unexpected"}), self.assertRaises(ValueError):
                         configure()
+
+    def test_only_apple_linker_omits_absolute_debug_map_paths(self):
+        with tempfile.TemporaryDirectory() as root:
+            env = Path(root) / "build.env"
+            for platform in ("darwin", "win32", "linux"):
+                with self.subTest(platform=platform), patch("build_privacy.sys.platform", platform), patch.dict(
+                    os.environ, {"GITHUB_ENV": str(env)}, clear=True
+                ), patch("build_privacy.roots", return_value={"runner": "home"}):
+                    env.write_text("")
+                    configure()
+                    flags = env.read_text().split("=", 1)[1].strip().split("\x1f")
+                    self.assertTrue(any(f.startswith("--remap-path-prefix=") for f in flags))
+                    self.assertEqual("-Clink-arg=-Wl,-S" in flags, platform == "darwin")

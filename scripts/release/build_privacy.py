@@ -26,6 +26,10 @@ def configure():
     # Cargo separates arguments with the unit separator. Rust uses the last matching prefix.
     flags = [f"--remap-path-prefix={path}={label}" for path, label in
              sorted(roots().items(), key=lambda item: len(item[0]))]
+    if sys.platform == "darwin":
+        # Omit the Apple linker debug map, which can record absolute object
+        # paths even with Rust remapping. Keep post-link stripping disabled.
+        flags.append("-Clink-arg=-Wl,-S")
     if os.environ.get("CARGO_ENCODED_RUSTFLAGS") or os.environ.get("RUSTFLAGS"):
         raise ValueError("Unexpected compiler flags on the release runner")
     with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as env:
@@ -50,9 +54,12 @@ def main():
     else:
         suffix = ".exe" if os.name == "nt" else ""
         executable = Path("src-tauri/target") / os.environ["TAURI_TARGET"] / "release" / ("ninehundredpdf" + suffix)
-        check(executable.read_bytes(), roots())
         helper = Path("src-tauri/binaries") / ("900pdf-ocr-" + os.environ["TAURI_TARGET"] + suffix)
-        check(helper.read_bytes(), roots())
+        for name, path in (("viewer", executable), ("OCR helper", helper)):
+            try:
+                check(path.read_bytes(), roots())
+            except ValueError as error:
+                raise ValueError(f"{name} failed the build directory check") from error
         print("Viewer and OCR helper passed the build directory check.")
 
 

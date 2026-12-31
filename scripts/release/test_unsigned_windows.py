@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from notices import stage_notices
-from unsigned_windows import verify_payload
+from unsigned_windows import expected_msi_sha256, verify_payload
 import verify
 
 
@@ -39,6 +39,25 @@ class UnsignedWindowsTests(unittest.TestCase):
         (notices / "licenses/example").write_bytes(b"synthetic notice")
         shutil.copytree(verify.PDFIUM, self.app.parent / "pdfium")
         stage_notices(self.app.parent)
+
+    def test_only_the_expected_tauri_msi_marker_change_is_accepted(self):
+        original = self.app.read_bytes()
+        unknown = b"__TAURI_BUNDLE_TYPE_VAR_UNK"
+        msi = b"__TAURI_BUNDLE_TYPE_VAR_MSI"
+        self.app.write_bytes(original + unknown + msi)
+        expected = expected_msi_sha256(self.app)
+        self.assertEqual(self.app.read_bytes(), original + unknown + msi)
+        with self.assertRaisesRegex(ValueError, "expected MSI build"):
+            verify_payload(self.app, expected)
+        self.app.write_bytes(original + msi + msi)
+        verify_payload(self.app, expected)
+        self.app.write_bytes(original + msi + msi + b"changed")
+        with self.assertRaisesRegex(ValueError, "expected MSI build"):
+            verify_payload(self.app, expected)
+        for markers in (b"", unknown * 2):
+            self.app.write_bytes(original + markers)
+            with self.assertRaisesRegex(ValueError, "unique Tauri bundle marker"):
+                expected_msi_sha256(self.app)
 
     def test_exact_unsigned_payload_and_installed_bytes(self):
         verify_payload(self.app, self.digest)
