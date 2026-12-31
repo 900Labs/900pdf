@@ -169,4 +169,17 @@ foreach ($field in $fixture.Keys) {
 Assert-Rejected { Assert-UnsignedMsiMetadata $fixture '1.0.1' } 'MSI version'
 $fixture.UpgradeCode = [Guid]::NewGuid().ToString('B')
 Assert-Rejected { Assert-UnsignedMsiMetadata $fixture '1.0.0' } 'MSI upgrade identity'
+
+$shortcut = @{
+    TargetPath = Join-Path ([Environment]::SystemDirectory) 'msiexec.exe'
+    Arguments = "/x $($fixture.ProductCode)"
+}
+Assert-MsiUninstallShortcut $shortcut $fixture.ProductCode
+foreach ($arguments in @("/i $($fixture.ProductCode)", "/x $($fixture.UpgradeCode)", "$($shortcut.Arguments) /quiet")) {
+    $changed = $shortcut.Clone()
+    $changed.Arguments = $arguments
+    Assert-Rejected { Assert-MsiUninstallShortcut $changed $fixture.ProductCode } 'uninstall arguments'
+}
+$shortcut.TargetPath = Join-Path $PSScriptRoot 'msiexec.exe'
+Assert-Rejected { Assert-MsiUninstallShortcut $shortcut $fixture.ProductCode } 'uninstall target'
 Write-Host 'Unsigned Windows package policy checks passed.'

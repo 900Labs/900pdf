@@ -1,6 +1,7 @@
 """Check an unsigned Windows app against the original build and resource inputs."""
 import hashlib
 from pathlib import Path
+import stat
 import sys
 
 from notices import verify_notices
@@ -17,7 +18,7 @@ def expected_msi_sha256(build):
     return hashlib.sha256(packaged).hexdigest()
 
 
-def verify_payload(executable, expected_sha256, report=lambda message: None):
+def verify_payload(executable, expected_sha256, *, installed=False, report=lambda message: None):
     root = executable.parent
     label = "windows-x64"
     report("Checking the MSI application hash and architecture.")
@@ -33,13 +34,24 @@ def verify_payload(executable, expected_sha256, report=lambda message: None):
     report("Checking application notices.")
     verify_notices(root)
     report("Checking the application file inventory.")
-    require({name.split("/")[0] for name in files_below(root)} == {
-        "ninehundredpdf.exe", "900pdf-ocr.exe", "pdfium", "ocr", "licenses",
-    }, "Unexpected Windows application files")
+    files = files_below(root)
+    expected = {"ninehundredpdf.exe", "900pdf-ocr.exe", "pdfium", "ocr", "licenses"}
+    if installed:
+        # WiX creates this shortcut during installation only. PowerShell checks
+        # its target and arguments against the product code from the MSI.
+        shortcut = "Uninstall 900PDF.lnk"
+        require(shortcut in files, "Missing installed uninstall shortcut")
+        info = files[shortcut].lstat()
+        require(info.st_size > 0 and info.st_nlink == 1
+                and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                "Invalid installed uninstall shortcut")
+        expected.add(shortcut)
+    require({entry.name for entry in root.iterdir()} == expected, "Unexpected Windows application files")
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "expected-hash":
         print(expected_msi_sha256(Path(sys.argv[2])))
     else:
-        verify_payload(Path(sys.argv[1]), sys.argv[2], report=print)
+        require(sys.argv[3] in ("extracted", "installed"), "Unknown Windows inventory stage")
+        verify_payload(Path(sys.argv[1]), sys.argv[2], installed=sys.argv[3] == "installed", report=print)

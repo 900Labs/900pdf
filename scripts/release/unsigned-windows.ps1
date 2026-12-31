@@ -15,7 +15,7 @@ function Assert-UnsignedPayload($Executable, $ExpectedHash, $Stage) {
     }
     $script:phase = "$Stage payload verification"
     # The helper reports static check names. Keep tracebacks and paths private.
-    & python -B "$PSScriptRoot/unsigned_windows.py" $Executable $ExpectedHash 2> $null
+    & python -B "$PSScriptRoot/unsigned_windows.py" $Executable $ExpectedHash $Stage 2> $null
     if ($LASTEXITCODE -ne 0) { throw 'Unexpected MSI payload' }
 }
 
@@ -90,6 +90,16 @@ try {
             Invoke-Msi '/i' $msi (Join-Path $scratch 'install.log') "INSTALLDIR=`"$install`""
             if ([WindowsInstallerState]::MsiQueryProductStateW($product) -ne 5) { throw 'Missing registration' }
             Assert-UnsignedPayload $app $expectedHash 'installed'
+            $phase = 'uninstall shortcut target and product code'
+            # WScript reads the existing link. Never run or save the shortcut.
+            $shell = New-Object -ComObject WScript.Shell
+            try {
+                $shortcut = $shell.CreateShortcut((Join-Path $install 'Uninstall 900PDF.lnk'))
+                try { Assert-MsiUninstallShortcut $shortcut $product }
+                finally { $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcut) }
+            } finally {
+                $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)
+            }
             $phase = 'installed text export and offline OCR'
             & python -B "$PSScriptRoot/smoke_packaged_export.py" $app windows-x64 *> $null
             if ($LASTEXITCODE -ne 0) { throw 'Installed workflow failed' }

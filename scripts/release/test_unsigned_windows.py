@@ -73,6 +73,27 @@ class UnsignedWindowsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unexpected Windows application files"):
             verify_payload(self.app, self.digest)
 
+    def test_only_installed_inventory_requires_the_exact_uninstall_shortcut(self):
+        shortcut = self.app.with_name("Uninstall 900PDF.lnk")
+        with self.assertRaisesRegex(ValueError, "Missing installed uninstall shortcut"):
+            verify_payload(self.app, self.digest, installed=True)
+        shortcut.write_bytes(b"synthetic link")
+        verify_payload(self.app, self.digest, installed=True)
+        with self.assertRaisesRegex(ValueError, "Unexpected Windows application files"):
+            verify_payload(self.app, self.digest)
+        extra = self.app.with_name("Uninstall Other.lnk")
+        extra.write_bytes(b"unexpected")
+        with self.assertRaisesRegex(ValueError, "Unexpected Windows application files"):
+            verify_payload(self.app, self.digest, installed=True)
+        extra.unlink()
+        shortcut.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "Invalid installed uninstall shortcut"):
+            verify_payload(self.app, self.digest, installed=True)
+        shortcut.unlink()
+        shortcut.hardlink_to(self.app)
+        with self.assertRaisesRegex(ValueError, "Invalid installed uninstall shortcut"):
+            verify_payload(self.app, self.digest, installed=True)
+
     def test_signed_staging_bytes_cannot_replace_the_unsigned_pdfium(self):
         library = "windows-x86_64/pdfium.dll"
         shutil.copyfile(verify.STAGED_PDFIUM / library, self.app.parent / "pdfium" / library)

@@ -66,3 +66,10 @@ function Assert-UnsignedMsiMetadata($Properties, $Version) {
         throw 'Unexpected Windows Installer product identity, version, architecture or language'
     }
 }
+
+function Assert-MsiUninstallShortcut($Shortcut, $ProductCode) {
+    $target = Join-Path ([Environment]::SystemDirectory) 'msiexec.exe'
+    if ($Shortcut.TargetPath -ine $target -or $Shortcut.Arguments -cne "/x $ProductCode") {
+        throw 'Unexpected Windows uninstall shortcut target or product'
+    }
+}
