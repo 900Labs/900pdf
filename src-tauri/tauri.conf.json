@@ -32,7 +32,11 @@
     "targets": "all",
     "icon": ["icons/icon.png", "icons/icon.ico", "icons/icon.icns"],
     "resources": {
-      "resources/pdfium-bundle/": "pdfium/"
+      "resources/pdfium-bundle/": "pdfium/",
+      "../LICENSE": "licenses/LICENSE",
+      "../NOTICE": "licenses/NOTICE",
+      "vendor/tao/LICENSE": "licenses/TAO-LICENSE",
+      "resources/TAO-NOTICE.txt": "licenses/TAO-NOTICE.txt"
     },
     "fileAssociations": [
       {

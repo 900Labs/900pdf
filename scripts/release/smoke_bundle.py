@@ -6,6 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from notices import verify_notices
 from verify import output, require, require_binary_arch, run, sha256, verify_macos_minimum, verify_pdfium
 
 
@@ -49,6 +50,7 @@ def inspect_bundle(bundle, scratch):
         raise ValueError(f"Unsupported package host: {sys.platform}")
 
     require_binary_arch(executable, label)
+    verify_notices(resources.parent)
     library = verify_pdfium(resources, label)
     require_binary_arch(library, label)
     if sys.platform == "darwin":

@@ -106,18 +106,22 @@ fn candidate_library_paths(library_name: &Path) -> Vec<PathBuf> {
         }
     }
 
-    let resources_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
-    push_unique_path(
-        &mut candidates,
-        resources_dir
-            .join(platform_resource_subdir())
-            .join(library_name),
-    );
-    push_unique_path(&mut candidates, resources_dir.join(library_name));
-    push_unique_path(
-        &mut candidates,
-        resources_dir.join("pdfium").join(library_name),
-    );
+    // A packaged app must never embed or load libraries from its build checkout.
+    #[cfg(debug_assertions)]
+    {
+        let resources_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+        push_unique_path(
+            &mut candidates,
+            resources_dir
+                .join(platform_resource_subdir())
+                .join(library_name),
+        );
+        push_unique_path(&mut candidates, resources_dir.join(library_name));
+        push_unique_path(
+            &mut candidates,
+            resources_dir.join("pdfium").join(library_name),
+        );
+    }
 
     candidates
 }
@@ -180,4 +184,26 @@ fn platform_resource_subdir() -> &'static str {
 )))]
 fn platform_resource_subdir() -> &'static str {
     "pdfium"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_debug_builds_search_the_source_tree() {
+        let name = Path::new("renderer-probe");
+        let resources = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("resources");
+        let candidates = candidate_library_paths(name);
+        for directory in [
+            resources.join(platform_resource_subdir()),
+            resources.join("pdfium"),
+            resources,
+        ] {
+            assert_eq!(
+                candidates.contains(&directory.join(name)),
+                cfg!(debug_assertions)
+            );
+        }
+    }
 }

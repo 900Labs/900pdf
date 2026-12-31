@@ -13,7 +13,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     throw 'The Windows MSI rehearsal requires the hosted runner administrator for per-machine installation'
 }
 
-$version = & python -B scripts/release/verify.py version $env:RELEASE_TAG
+$version = & python -B scripts/release/verify.py version $env:RELEASE_TAG 2> $null
 if ($LASTEXITCODE -ne 0) { throw 'Release version check failed' }
 
 $targetRoot = 'src-tauri/target'
@@ -27,7 +27,7 @@ $tools = Join-Path $targetRoot '.tauri'
 $configPath = 'src-tauri/tauri.windows.signing.json'
 $pfxPath = Join-Path $env:RUNNER_TEMP '900pdf-windows-signing.pfx'
 foreach ($path in @($bundle, $wix, $tools, $configPath, $pfxPath)) {
-    if (Test-Path -LiteralPath $path) { throw "Rehearsal requires a fresh build directory. Found $path" }
+    if (Test-Path -LiteralPath $path) { throw 'Rehearsal requires a fresh build directory' }
 }
 if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'Run the Windows x64 no-bundle release build first' }
 if (-not (Test-Path -LiteralPath $sidecar -PathType Leaf)) { throw 'Stage the Windows x64 OCR executable before rehearsal' }
@@ -63,9 +63,6 @@ public static class RehearsalWinTrust {
     [DllImport("wintrust.dll", ExactSpelling = true)]
     private static extern uint WinVerifyTrust(IntPtr window, ref Guid action, ref TrustData data);
 
-    [DllImport("msi.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
-    public static extern int MsiQueryProductStateW(string productCode);
-
     public static uint Verify(string path) {
         var action = new Guid("00AAC56B-CD44-11D0-8CC2-00C04FC295EE");
         var file = new FileInfo { Size = (uint)Marshal.SizeOf<FileInfo>() };
@@ -88,50 +85,16 @@ public static class RehearsalWinTrust {
 
 function Assert-RehearsalSignature($Path, $Fingerprint) {
     $result = '{0:X8}' -f [RehearsalWinTrust]::Verify($Path)
-    if ($result -ne '800B0109') { throw "Expected untrusted rehearsal signer on $Path (WinVerifyTrust $result)" }
+    if ($result -ne '800B0109') { throw "Expected untrusted rehearsal signer (WinVerifyTrust $result)" }
     $signature = Get-AuthenticodeSignature -LiteralPath $Path
     if ($signature.SignatureType -ne 'Authenticode' -or -not $signature.SignerCertificate -or
         $signature.SignerCertificate.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256) -ne $Fingerprint -or
         $signature.TimeStamperCertificate) {
-        throw "Unexpected signer or timestamp on $Path"
+        throw 'Unexpected signer or timestamp on a rehearsal binary'
     }
 }
 
-function Invoke-Msi($Operation, $MsiPath, $Log, $Property = '') {
-    $process = Start-Process msiexec.exe -ArgumentList "$Operation `"$MsiPath`" /qn /norestart /log `"$Log`" $Property" -Wait -PassThru
-    if ($process.ExitCode -ne 0) {
-        if (Test-Path -LiteralPath $Log) { Get-Content -LiteralPath $Log -Tail 80 | Out-Host }
-        throw "Windows Installer $Operation failed (exit $($process.ExitCode))"
-    }
-}
-
-function Get-MsiProperties($MsiPath) {
-    $installer = New-Object -ComObject WindowsInstaller.Installer
-    $db = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($MsiPath, 0))
-    try {
-        $properties = @{}
-        $summary = $db.GetType().InvokeMember('SummaryInformation', 'GetProperty', $null, $db, @(0))
-        try { $properties.Template = $summary.GetType().InvokeMember('Property', 'GetProperty', $null, $summary, @(7)) }
-        finally { $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($summary) }
-        foreach ($name in @('ProductCode', 'ProductVersion')) {
-            $query = 'SELECT `Value` FROM `Property` WHERE `Property` = ''{0}''' -f $name
-            $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @($query))
-            try {
-                $null = $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null)
-                $record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
-                try { $properties[$name] = $record.GetType().InvokeMember('StringData', 'GetProperty', $null, $record, @(1)) }
-                finally { $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($record) }
-            } finally {
-                $null = $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null)
-                $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
-            }
-        }
-        return $properties
-    } finally {
-        $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)
-        $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)
-    }
-}
+. "$PSScriptRoot/windows-installer.ps1"
 
 $id = [Guid]::NewGuid().ToString('N')
 $scratch = Join-Path $env:RUNNER_TEMP "900pdf-windows-rehearsal-$id"
@@ -171,7 +134,7 @@ try {
     $config.bundle.windows.tsp = $false
     $config.bundle.useLocalToolsDir = $true
     $config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $configPath -Encoding utf8
-    & npm.cmd run tauri bundle -- --target $env:TAURI_TARGET --bundles msi --config $configPath
+    & npm.cmd run tauri bundle -- --target $env:TAURI_TARGET --bundles msi --config $configPath *> $null
     if ($LASTEXITCODE -ne 0) { throw 'Tauri could not sign and bundle the rehearsal MSI' }
     $packages = @(Get-ChildItem -LiteralPath (Join-Path $bundle 'msi') -Filter '*.msi' -File)
     if ($packages.Count -ne 1) { throw 'Expected exactly one rehearsal MSI' }
@@ -179,9 +142,11 @@ try {
     Assert-RehearsalSignature $msi $fingerprint
 
     $rejected = $false
-    try { & "$PSScriptRoot/windows.ps1" -Mode verify -Installer $msi -Scratch $scratch -Version $version }
+    try { & "$PSScriptRoot/windows.ps1" -Mode verify -Installer $msi -Scratch $scratch -Version $version *> $null }
     catch {
-        if ($_.Exception.Message -notlike 'SignTool did not verify *') { throw }
+        if ($_.Exception.Message -notlike 'SignTool did not verify *') {
+            throw 'Unexpected production verification failure'
+        }
         $rejected = $true
     }
     if (-not $rejected) { throw 'The release verifier accepted the rehearsal MSI' }
@@ -190,7 +155,7 @@ try {
     if ($properties.ProductVersion -ne ($version -replace '[-+]', '.')) { throw 'Unexpected MSI ProductVersion' }
     if ($properties.Template -notlike 'x64;*') { throw 'MSI template does not target x64' }
     $product = $properties.ProductCode
-    if ([RehearsalWinTrust]::MsiQueryProductStateW($product) -ne -1) { throw 'This MSI product is already registered' }
+    if ([WindowsInstallerState]::MsiQueryProductStateW($product) -ne -1) { throw 'This MSI product is already registered' }
 
     $extracted = Join-Path $scratch 'extracted files'
     Invoke-Msi '/a' $msi (Join-Path $scratch 'extract.log') "TARGETDIR=`"$extracted`""
@@ -205,11 +170,12 @@ try {
     $install = Join-Path $scratch 'installed files'
     try {
         Invoke-Msi '/i' $msi (Join-Path $scratch 'install.log') "INSTALLDIR=`"$install`""
-        if ([RehearsalWinTrust]::MsiQueryProductStateW($product) -ne 5) { throw 'MSI did not register the installed application' }
+        if ([WindowsInstallerState]::MsiQueryProductStateW($product) -ne 5) { throw 'MSI did not register the installed application' }
         @'
 import sys
 from pathlib import Path
 sys.path.insert(0, 'scripts/release')
+from notices import verify_notices
 from verify import check_size, files_below, require, require_binary_arch, sha256, verify_ocr, verify_pdfium
 
 msi, app, installed = map(Path, sys.argv[1:4])
@@ -230,18 +196,20 @@ require(sha256(installed / app.name) == sha256(app), 'Installed executable bytes
 extracted_ocr = verify_ocr(app, app.parent / 'ocr', label)
 installed_ocr = verify_ocr(installed / app.name, installed / 'ocr', label)
 require(sha256(installed_ocr) == sha256(extracted_ocr), 'Installed OCR executable bytes differ')
-print(f'Checked {msi.name} ({msi.stat().st_size:,} bytes), x64 executable, PDFium and OCR, notices and installed files')
-print(f'MSI SHA-256: {sha256(msi)}')
-'@ | & python -B - $msi $app.FullName $install $version
+verify_notices(app.parent)
+verify_notices(installed)
+'@ | & python -B - $msi $app.FullName $install $version *> $null
         if ($LASTEXITCODE -ne 0) { throw 'MSI package or installed-file verification failed' }
-        & python -B "$PSScriptRoot/smoke_packaged_export.py" (Join-Path $install $app.Name) windows-x64
+        $digest = (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash
+        Write-Host "Verified rehearsal MSI ($($packages[0].Length) bytes). SHA-256 $digest"
+        & python -B "$PSScriptRoot/smoke_packaged_export.py" (Join-Path $install $app.Name) windows-x64 *> $null
         if ($LASTEXITCODE -ne 0) { throw 'Installed 900PDF text export or offline OCR failed' }
     } finally {
-        if ([RehearsalWinTrust]::MsiQueryProductStateW($product) -ne -1) {
+        if ([WindowsInstallerState]::MsiQueryProductStateW($product) -ne -1) {
             Invoke-Msi '/x' $msi (Join-Path $scratch 'uninstall.log')
         }
     }
-    if ([RehearsalWinTrust]::MsiQueryProductStateW($product) -ne -1 -or
+    if ([WindowsInstallerState]::MsiQueryProductStateW($product) -ne -1 -or
         (Test-Path -LiteralPath (Join-Path $install 'ninehundredpdf.exe')) -or
         (Test-Path -LiteralPath (Join-Path $install '900pdf-ocr.exe')) -or
         (Test-Path -LiteralPath (Join-Path $install 'ocr')) -or

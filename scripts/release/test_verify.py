@@ -97,7 +97,7 @@ class ReleaseGateTests(unittest.TestCase):
         with mock.patch.object(verify, "output", return_value=compatible), mock.patch.object(verify, "run") as run:
             check()
             run.assert_called_once_with("xcrun", "dyld_info", "-validate_only",
-                                        Path("ninehundredpdf"), Path("libpdfium.dylib"))
+                                        Path("ninehundredpdf"), Path("libpdfium.dylib"), capture_output=True)
             run.side_effect = subprocess.CalledProcessError(1, "dyld_info")
             with self.assertRaises(subprocess.CalledProcessError):
                 check()

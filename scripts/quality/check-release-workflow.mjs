@@ -48,7 +48,43 @@ check(
     !/secrets(?:\.|\[)|: write|upload-artifact|gh release|pull_request_target/i.test(rehearsal) &&
     !workflow.includes('scripts/release/rehearse')
 )
+const downloads = fs
+  .readFileSync('.github/workflows/unsigned-installers.yml', 'utf8')
+  .replace(/\r\n?/g, '\n')
+check(
+  'Only v1.0.0 uses the separate desktop downloads workflow',
+  workflow.includes('tags:\n      - "v*"\n      - "!v1.0.0"') &&
+    downloads.includes('RELEASE_TAG: v1.0.0\n') &&
+    !workflow.includes('scripts/release/unsigned')
+)
+check(
+  'Desktop downloads require reviewed main and never use publisher credentials',
+  downloads.includes('permissions:\n  contents: read') &&
+    downloads.includes('test "$GITHUB_REF" = refs/heads/main') &&
+    downloads.includes('test "$REVIEWED_SHA" = "$RELEASE_COMMIT"') &&
+    downloads.includes('.conclusion == "success"') &&
+    downloads.includes('head_sha="$RELEASE_COMMIT"') &&
+    downloads.includes('needs: plan') &&
+    !/secrets(?:\.|\[)|: write|gh release|pull_request_target|rehearse-/.test(downloads)
+)
+check(
+  'Only a manual run can upload the checked files from the staging directory',
+  (downloads.match(/uses: actions\/upload-artifact@/g) ?? []).length === 1 &&
+    downloads.includes(
+      "if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'\n        uses: actions/upload-artifact@"
+    ) &&
+    downloads.includes('path: staged/\n          if-no-files-found: error') &&
+    downloads.includes('verify.py matrix all') &&
+    downloads.includes('build_privacy.py check') &&
+    downloads.includes('unsigned_assets.py record staged') &&
+    downloads.indexOf('unsigned_assets.py record') <
+      downloads.indexOf('uses: actions/upload-artifact@') &&
+    ['unsigned-linux.sh', 'unsigned-windows.ps1', 'unsigned_macos.py'].every(name =>
+      downloads.includes('scripts/release/' + name)
+    )
+)
 const linuxCheck = fs.readFileSync('scripts/release/rehearse-linux.sh', 'utf8')
+const installSmoke = fs.readFileSync('scripts/release/linux-install-smoke.sh', 'utf8')
 const guests = fs.readFileSync('scripts/release/linux-compat.sh', 'utf8')
 const guestCheck = fs
   .readFileSync('scripts/release/linux-compat-container.sh', 'utf8')
@@ -63,7 +99,9 @@ check(
     linuxCheck.includes('--profile linux-only') &&
     linuxCheck.indexOf('verify.py verify') >= 0 &&
     linuxCheck.indexOf('verify.py verify') < linuxCheck.indexOf('verify.py collect') &&
-    linuxCheck.indexOf('verify.py collect') < linuxCheck.indexOf('dpkg --install') &&
+    linuxCheck.indexOf('verify.py collect') < linuxCheck.indexOf('linux-install-smoke.sh') &&
+    !linuxCheck.includes('--unsigned') &&
+    installSmoke.includes('dpkg --install') &&
     rehearsal.includes('poppler-utils')
 )
 check(
@@ -91,6 +129,7 @@ const ci = fs.readFileSync('.github/workflows/ci.yml', 'utf8')
 for (const [name, source] of [
   ['CI', ci],
   ['Installer checks', rehearsal],
+  ['Desktop downloads', downloads],
   ['Release', workflow],
 ]) {
   // The workflows use one block-style uses field per action step.
